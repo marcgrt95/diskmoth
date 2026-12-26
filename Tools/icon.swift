@@ -1,3 +1,4 @@
+// Achtung, dieses Skript überschreibt den Mondfalter mit dem alten Icon. Quellen unter Docs/logo/.
 // Zeichnet das App-Symbol: eine Kurve freien Platzes mit einem markierten Einbruch.
 // Aufruf: swift Tools/icon.swift Resources/AppIcon.icns
 import AppKit

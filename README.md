@@ -1,4 +1,7 @@
-# DiskMoth
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Docs/lockup-dark.svg">
+  <img src="Docs/lockup-light.svg" alt="DiskMoth" width="280">
+</picture>
 
 [English quick start](#english-quick-start) · [Erste Schritte](#in-drei-schritten-starten) · [Für Entwickler](#entwicklung)
 
