@@ -7,7 +7,7 @@ build_dir="$(cd "$build_dir" && pwd -P)"
 app="$build_dir/DiskMoth.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 /bin/cp Resources/Info.plist "$app/Contents/Info.plist"
-/bin/cp Resources/index.html Resources/style.css Resources/panel.js Resources/AppIcon.icns "$app/Contents/Resources/"
+/bin/cp Resources/index.html Resources/style.css Resources/panel.js Resources/AppIcon.icns Resources/MenuBarTemplate.png Resources/MenuBarTemplate@2x.png "$app/Contents/Resources/"
 if [[ "${OTHER_SWIFT_FLAGS:-} ${OTHER_CFLAGS:-} ${CFLAGS:-} ${SWIFTFLAGS:-}" == *SP_*CLONE* ]]; then
     echo "Entferne die Testoptionen, bevor du die App baust." >&2
     exit 2

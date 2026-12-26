@@ -1,4 +1,7 @@
-# DiskMoth
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Docs/lockup-dark.svg">
+  <img src="Docs/lockup-light.svg" alt="DiskMoth" width="280">
+</picture>
 
 [English quick start](#english-quick-start) · [Erste Schritte](#in-drei-schritten-starten) · [Für Entwickler](#entwicklung)
 
@@ -6,7 +9,10 @@ DiskMoth ist eine kostenlose App für macOS ab Version 13. Sie zeigt dir, wie vi
 
 Prüfe die Vorschläge und entscheide selbst, was weg kann. DiskMoth zeigt dir vor dem Löschen die genauen Pfade. Backups verwaltest du in der jeweiligen App.
 
-![Aufräumen und Verlauf mit Beispieldaten](https://github.com/marcgrt95/diskmoth/releases/download/v4.2.0/DiskMoth.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/user-attachments/assets/43b1ef89-9381-4e48-961d-a48dd8490a98">
+  <img src="https://github.com/user-attachments/assets/99dba6ec-5d24-4f57-b455-4e6fe15ea46a" alt="DiskMoth mit Mondfalter in der Seitenleiste. Die Ansicht Aufräumen zeigt den Speicherverlauf und Vorschläge mit Beispieldaten.">
+</picture>
 
 ## In drei Schritten starten
 

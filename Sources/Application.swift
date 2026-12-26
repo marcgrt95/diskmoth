@@ -23,7 +23,10 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         // Never two symbols: whoever comes second shows the first one and leaves.
         if let pid = (try? Archive(create:false))?.owner(), pid != getpid() { yield(pid) }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "internaldrive", accessibilityDescription: "DiskMoth")
+        let symbol = NSImage(named: "MenuBarTemplate")
+        symbol?.isTemplate = true
+        symbol?.accessibilityDescription = "DiskMoth"
+        status.button?.image = symbol ?? NSImage(systemSymbolName: "internaldrive", accessibilityDescription: "DiskMoth")
         status.button?.target = self
         status.button?.action = #selector(show)
         status.button?.toolTip = "DiskMoth"
