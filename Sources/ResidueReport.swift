@@ -53,47 +53,47 @@ struct ResidueReport: Codable {
     let sharedNames: Int
 
     static let kinds: [String:[String]] = [
-        "environment":["Python-Umgebung","Prüfe die Python-Version, die zugehörige Lockdatei und die lokalen Pakete."],
-        "copy":["Temporäre Projektkopie","Prüfe, woher die Kopie stammt und ob du alle Änderungen gesichert hast."],
-        "partial":["Unvollständige Übertragung","Prüfe im ursprünglichen Programm, ob der Download noch läuft oder sich fortsetzen lässt."],
-        "model":["Lokales KI-Modell","Prüfe, welche Projekte das Modell nutzen, ob du es offline brauchst und ob du es erneut laden kannst."],
-        "godot":["Godot-Importe und Editorcache","Prüfe die Quelldateien und die Projektdatei. Godot kann die importierten Dateien neu erzeugen."],
-        "xcode":["Xcode- und Swift-Zwischenstände","Prüfe das Projekt und laufende Builds. Kannst du die Dateien in Xcode neu erstellen?"],
-        "web":["Web-Builds und Caches","Prüfe, ob ein Build die Dateien erneut erzeugen kann oder ein Server sie noch nutzt."],
-        "packages":["Installierte Pakete und Umgebungen","Prüfe die Lockdatei, die lokalen Pakete und ob die Installation noch funktioniert."],
-        "python":["Python- und Testcaches","Vergleiche den Bytecode und die zwischengespeicherten Testdaten mit den vorhandenen Quelldateien."],
-        "compiled":["Build-Ordner","Prüfe das Build-Skript, den Git-Status und lokal hinzugefügte Dateien."],
-        "binary":["Kompilierte Dateien","Vergleiche die Dateien mit dem Build. Hier können auch eingebundene Bibliotheken liegen."],
-        "bundle":["Apps, Symbole und Testresultate","Prüfe, ob die Abnahme noch aussteht und ob du die Dateien oder Debug-Symbole aufbewahren musst."],
-        "archive":["Pakete und Exporte","Prüfe, ob du eine weitere Kopie des Exports hast. DiskMoth hat den Inhalt des Archivs nicht geprüft."],
-        "tests":["Testberichte und Screenshots","Prüfe, ob hier Referenzbilder liegen oder noch eine Abnahme aussteht."],
-        "review":["Prüfläufe und Artefakte","Prüfe die Abnahme, deine Änderungen und welche Belege dir danach noch bleiben."],
-        "scratch":["Temporäre Arbeitsdaten","Prüfe, ob hier eigene Dateien oder Versuche liegen, die du noch brauchst."],
-        "logs":["Protokolle und Profile","Prüfe, ob die Fehlersuche oder die Abnahme noch läuft."],
-        "tool-cache":["Werkzeug-Caches","Prüfe die Dateien im Paketmanager. Andere Projekte brauchen möglicherweise dieselben Daten."],
-        "git":["Git-Historie","Verwalte diese Daten nur mit Git. Entferne keine einzelnen Objekte."],
-        "other":["Weitere Projektdateien","Behalte die Quelldateien und alles, was du nicht zuordnen kannst."],
-        "managed":["Verwaltete Daten und Sicherungen","Prüfe die Daten nur im zugehörigen Programm."],
-        "protected":["Geschützte Inhalte","Behalte persönliche und sensible Inhalte."]
+        "environment":[dm("Python-Umgebung"),dm("Prüfe die Python-Version, die zugehörige Lockdatei und die lokalen Pakete.")],
+        "copy":[dm("Temporäre Projektkopie"),dm("Prüfe, woher die Kopie stammt und ob du alle Änderungen gesichert hast.")],
+        "partial":[dm("Unvollständige Übertragung"),dm("Prüfe im ursprünglichen Programm, ob der Download noch läuft oder sich fortsetzen lässt.")],
+        "model":[dm("Lokales KI-Modell"),dm("Prüfe, welche Projekte das Modell nutzen, ob du es offline brauchst und ob du es erneut laden kannst.")],
+        "godot":[dm("Godot-Importe und Editorcache"),dm("Prüfe die Quelldateien und die Projektdatei. Godot kann die importierten Dateien neu erzeugen.")],
+        "xcode":[dm("Xcode- und Swift-Zwischenstände"),dm("Prüfe das Projekt und laufende Builds. Kannst du die Dateien in Xcode neu erstellen?")],
+        "web":[dm("Web-Builds und Caches"),dm("Prüfe, ob ein Build die Dateien erneut erzeugen kann oder ein Server sie noch nutzt.")],
+        "packages":[dm("Installierte Pakete und Umgebungen"),dm("Prüfe die Lockdatei, die lokalen Pakete und ob die Installation noch funktioniert.")],
+        "python":[dm("Python- und Testcaches"),dm("Vergleiche den Bytecode und die zwischengespeicherten Testdaten mit den vorhandenen Quelldateien.")],
+        "compiled":[dm("Build-Ordner"),dm("Prüfe das Build-Skript, den Git-Status und lokal hinzugefügte Dateien.")],
+        "binary":[dm("Kompilierte Dateien"),dm("Vergleiche die Dateien mit dem Build. Hier können auch eingebundene Bibliotheken liegen.")],
+        "bundle":[dm("Apps, Symbole und Testresultate"),dm("Prüfe, ob die Abnahme noch aussteht und ob du die Dateien oder Debug-Symbole aufbewahren musst.")],
+        "archive":[dm("Pakete und Exporte"),dm("Prüfe, ob du eine weitere Kopie des Exports hast. DiskMoth hat den Inhalt des Archivs nicht geprüft.")],
+        "tests":[dm("Testberichte und Screenshots"),dm("Prüfe, ob hier Referenzbilder liegen oder noch eine Abnahme aussteht.")],
+        "review":[dm("Prüfläufe und Artefakte"),dm("Prüfe die Abnahme, deine Änderungen und welche Belege dir danach noch bleiben.")],
+        "scratch":[dm("Temporäre Arbeitsdaten"),dm("Prüfe, ob hier eigene Dateien oder Versuche liegen, die du noch brauchst.")],
+        "logs":[dm("Protokolle und Profile"),dm("Prüfe, ob die Fehlersuche oder die Abnahme noch läuft.")],
+        "tool-cache":[dm("Werkzeug-Caches"),dm("Prüfe die Dateien im Paketmanager. Andere Projekte brauchen möglicherweise dieselben Daten.")],
+        "git":[dm("Git-Historie"),dm("Verwalte diese Daten nur mit Git. Entferne keine einzelnen Objekte.")],
+        "other":[dm("Weitere Projektdateien"),dm("Behalte die Quelldateien und alles, was du nicht zuordnen kannst.")],
+        "managed":[dm("Verwaltete Daten und Sicherungen"),dm("Prüfe die Daten nur im zugehörigen Programm.")],
+        "protected":[dm("Geschützte Inhalte"),dm("Behalte persönliche und sensible Inhalte.")]
     ]
 
     static let reasons = [
-        "reference":"Ein anderer Arbeitsordner verweist auf diese Daten.",
-        "git_pending":"DiskMoth prüft den Git-Stand im Hintergrund weiter. Bis dahin bleiben die Dateien geschützt.",
-        "git_unknown":"DiskMoth konnte den Git-Index nicht vollständig prüfen. Kläre den Git-Stand und miss erneut.",
-        "versioned":"Git verwaltet Dateien in diesem Ordner.",
-        "copy":"Änderungen an dieser temporären Projektkopie gibt es möglicherweise nur hier.",
-        "activity":"Bei der Prüfung war das Projekt in Gebrauch oder kurz zuvor geändert worden.",
-        "incomplete":"Der Scan konnte den Bereich nicht vollständig erfassen.",
-        "policy":"Eine Schutzregel greift oder eine Abnahme steht noch aus.",
-        "linked":"Mindestens eine Datei besitzt mehrere Hardlinks.",
-        "reserved":"Geschützter Bestand.",
-        "selected":"Die Auswahl enthält diese Daten bereits. Prüfe sie vor dem Löschen erneut.",
-        "unverified":"DiskMoth hat noch nicht erneut geprüft, ob die Dateien in Gebrauch sind.",
-        "unknown_age":"Zeitstempel fehlen oder liegen in der Zukunft.",
-        "new":"Seit dem Erstellen oder der letzten Änderung sind weniger als sieben Tage vergangen.",
-        "inspect":"Alter und Dateityp geben nur Hinweise. Prüfe Nutzung, Git-Stand und Inhalt einzeln.",
-        "changed":"Seit dem Scan wurde hier aufgeräumt. Miss erneut."
+        "reference":dm("Ein anderer Arbeitsordner verweist auf diese Daten."),
+        "git_pending":dm("DiskMoth prüft den Git-Stand im Hintergrund weiter. Bis dahin bleiben die Dateien geschützt."),
+        "git_unknown":dm("DiskMoth konnte den Git-Index nicht vollständig prüfen. Kläre den Git-Stand und miss erneut."),
+        "versioned":dm("Git verwaltet Dateien in diesem Ordner."),
+        "copy":dm("Änderungen an dieser temporären Projektkopie gibt es möglicherweise nur hier."),
+        "activity":dm("Bei der Prüfung war das Projekt in Gebrauch oder kurz zuvor geändert worden."),
+        "incomplete":dm("Der Scan konnte den Bereich nicht vollständig erfassen."),
+        "policy":dm("Eine Schutzregel greift oder eine Abnahme steht noch aus."),
+        "linked":dm("Mindestens eine Datei besitzt mehrere Hardlinks."),
+        "reserved":dm("Geschützter Bestand."),
+        "selected":dm("Die Auswahl enthält diese Daten bereits. Prüfe sie vor dem Löschen erneut."),
+        "unverified":dm("DiskMoth hat noch nicht erneut geprüft, ob die Dateien in Gebrauch sind."),
+        "unknown_age":dm("Zeitstempel fehlen oder liegen in der Zukunft."),
+        "new":dm("Seit dem Erstellen oder der letzten Änderung sind weniger als sieben Tage vergangen."),
+        "inspect":dm("Alter und Dateityp geben nur Hinweise. Prüfe Nutzung, Git-Stand und Inhalt einzeln."),
+        "changed":dm("Seit dem Scan wurde hier aufgeräumt. Miss erneut.")
     ]
 
     init?(scan: Scan, index: ResidueIndex?, advice: Advice?, protection: Protection, options: [CleanupPlan.Option], actions: [ActionRecord]) {
@@ -308,7 +308,7 @@ extension StorageView {
     }
 
     func leftovers(_ args: AgentRequest) throws -> AgentResponse {
-        guard let scan, let index = archive.residue(for:scan), let report = residues(using:index) else { throw AgentError("inventory_missing","Projektbestand fehlt. In DiskMoth neu messen.",3) }
+        guard let scan, let index = archive.residue(for:scan), let report = residues(using:index) else { throw AgentError("inventory_missing",dm("Projektbestand fehlt. In DiskMoth neu messen."),3) }
         let filtered = report.filtered(args)
         func size(_ row: ResidueReport.Row) -> Int64 { args.state == "mixed" ? row.oldBytes30 : row.allocatedBytes }
         let key = digest(["leftovers",report.id,stateDigest,String(index.gitRevision ?? 0),String(report.summary.evidenceAt ?? 0),
@@ -337,9 +337,9 @@ extension StorageView {
         response["matchingBytes"] = filtered.reduce(Int64(0)) { $0 + size($1) }
         response["skippedLinks"] = report.skippedLinks
         response["sharedNames"] = report.sharedNames
-        response["quality"] = "Belegte Blöcke je Gruppe, ohne separat ausgewiesene Untergruppen. Keine Löschfreigabe. Speichergewinn unbekannt."
+        response["quality"] = dm("Belegte Blöcke je Gruppe, ohne separat ausgewiesene Untergruppen. Keine Löschfreigabe. Speichergewinn unbekannt.")
         if args.state == "mixed" {
-            response["quality"] = "Summen zählen nur Dateien ab 30 Tagen in gemischten Gruppen. allocatedBytes pro Einzelgruppe umfasst auch neuere Dateien. Keine Löschfreigabe."
+            response["quality"] = dm("Summen zählen nur Dateien ab 30 Tagen in gemischten Gruppen. allocatedBytes pro Einzelgruppe umfasst auch neuere Dateien. Keine Löschfreigabe.")
         }
         var warnings = [String]()
         if report.summary.inspectionLimited { warnings.append("inspection_limited") }

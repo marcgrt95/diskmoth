@@ -31,7 +31,7 @@ struct Reserve: Codable {
     var basis = "Full P90 per registered run, including active runs. No capacity reservation."
 
     static func mode(_ target: Int64) -> String {
-        [0:"Ohne Ziel",100*gb:"Alltag",150*gb:"Coding",200*gb:"Videoschnitt",300*gb:"Großproduktion"][target] ?? "Eigenes Ziel"
+        [0:dm("Ohne Ziel"),100*gb:dm("Alltag"),150*gb:"Coding",200*gb:dm("Videoschnitt"),300*gb:dm("Großproduktion")][target] ?? dm("Eigenes Ziel")
     }
 
     static func read(_ db: AgentStore, now: Int, free: Int64?, target: Int64,
@@ -107,11 +107,11 @@ struct Reserve: Codable {
 
     var message: String {
         switch next {
-        case "below_target": return "Schon jetzt unter dem Speicherziel."
-        case "within_estimate": return "Reserve reicht im geschätzten Szenario."
-        case "wait_then_recheck": return "Parallele Aufgaben abwarten und neu prüfen."
-        case "review_space": return "Vor dem Start Speicher prüfen."
-        default: return "Bedarf offen. Reserve vor dem Start prüfen."
+        case "below_target": return dm("Schon jetzt unter dem Speicherziel.")
+        case "within_estimate": return dm("Reserve reicht im geschätzten Szenario.")
+        case "wait_then_recheck": return dm("Parallele Aufgaben abwarten und neu prüfen.")
+        case "review_space": return dm("Vor dem Start Speicher prüfen.")
+        default: return dm("Bedarf offen. Reserve vor dem Start prüfen.")
         }
     }
 }
@@ -200,7 +200,7 @@ extension Reserve {
             ? (target == nil ? "insufficient_space" : "below_target") : "within_estimate"
         let line = projectedFree.map { format($0)+" erwartet. "+message } ?? message
         return Decision.make(planned?.projectID ?? "capacity",at,projectedFree==nil ? "unknown":"estimated",reason,
-            line+(match==nil ? "":" Geprüfter Darstellungstest verfügbar. Vor Nutzung sperren."),fields)
+            line+(match==nil ? "":dm(" Geprüfter Darstellungstest verfügbar. Vor Nutzung sperren.")),fields)
     }
 }
 

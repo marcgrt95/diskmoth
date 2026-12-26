@@ -56,7 +56,7 @@ struct StackCheckpoint {
 
     static let space = StackIndex.checkpointRefs+"/"
 
-    static func refuse(_ code: String) -> AgentError { AgentError(code,"DiskMoth kann die Zwischenstände nicht sicher vom übrigen Projekt trennen.",4) }
+    static func refuse(_ code: String) -> AgentError { AgentError(code,dm("DiskMoth kann die Zwischenstände nicht sicher vom übrigen Projekt trennen."),4) }
 
     static func git(_ repo: String,_ arguments: [String],timeout: Double = 300,input: Data? = nil) throws -> Data {
         guard let result = execute("/usr/bin/git",["--no-optional-locks","--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
@@ -389,7 +389,7 @@ struct StackCheckpoint {
             let claims = try db.rows("""
                 SELECT path FROM plan_claims UNION SELECT targetKey FROM clone_items WHERE state NOT IN ('completed','failed')
                 """).map { $0[0] }
-            guard !claims.contains(where:{ overlaps($0,repo) }) else { throw AgentError("candidate_reserved","Der Ordner ist schon für einen anderen Vorgang reserviert.",4) }
+            guard !claims.contains(where:{ overlaps($0,repo) }) else { throw AgentError("candidate_reserved",dm("Der Ordner ist schon für einen anderen Vorgang reserviert."),4) }
             try db.run("INSERT INTO clone_plans VALUES(?,?,3,?,?,?,'needs_recovery',?,?,NULL,1,?)",
                        [plan,finding.id,String(try db.revision()),report.action,String(now+86400),String(now),report.before.map(String.init),String(now)])
             try db.run("""
@@ -469,7 +469,7 @@ struct StackCheckpoint {
             }
         } catch {
             try? StackRun.recover(db,archive:service.archive,plan:plan)
-            throw error as? AgentError ?? AgentError("needs_recovery","Das Löschen wurde unterbrochen. DiskMoth schließt es beim nächsten Start ab.",4)
+            throw error as? AgentError ?? AgentError("needs_recovery",dm("Das Löschen wurde unterbrochen. DiskMoth schließt es beim nächsten Start ab."),4)
         }
         report.after = service.capacityReading()
         try db.transaction {

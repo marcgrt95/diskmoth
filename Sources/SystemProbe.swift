@@ -191,7 +191,7 @@ func readSystem() -> SystemReading {
         }
     }
 
-    let dataSnapshots = snapshots(at: dataRoot, name: "Daten")
+    let dataSnapshots = snapshots(at: dataRoot, name: dm("Daten"))
     let systemSnapshots = snapshots(at: "/", name: "macOS")
     let allSnapshots = dataSnapshots.flatMap { data in systemSnapshots.map { data + $0 } }
 
@@ -444,11 +444,11 @@ struct Activity {
         let own = getpid()
         for process in processes where process.pid != own {
             if let cwd = process.cwd, isUnder(cwd, path), seen.insert(process.pid).inserted {
-                result.append("\(process.name) (PID \(process.pid)) hat dort sein Arbeitsverzeichnis")
+                result.append(dm("\(process.name) (PID \(process.pid)) hat dort sein Arbeitsverzeichnis"))
             }
         }
         for file in open where file.pid != own && isUnder(file.path, path) && seen.insert(file.pid).inserted {
-            result.append("\(file.process) (PID \(file.pid)) hält dort Dateien geöffnet")
+            result.append(dm("\(file.process) (PID \(file.pid)) hält dort Dateien geöffnet"))
         }
         return result
     }

@@ -88,7 +88,7 @@ final class MergeStage {
         device = st.st_dev
         guard ok, sp_apfs(fd) == 1, sp_uuid(fd,&uuid) == 1 else {
             volume = ""
-            throw AgentError("unsupported","Die Ablage von DiskMoth liegt nicht auf einem lokalen APFS-Volume.",4)
+            throw AgentError("unsupported",dm("Die Ablage von DiskMoth liegt nicht auf einem lokalen APFS-Volume."),4)
         }
         volume = String(cString:uuid)
     }
@@ -186,18 +186,18 @@ final class MergeRun {
         try slim(db)
         let view = service.view()
         guard let found = try MergePackage.read(view,db:db,limit:room(db)) else {
-            throw AgentError("index_missing","Der Vergleich gleicher Dateien fehlt noch.",3)
+            throw AgentError("index_missing",dm("Der Vergleich gleicher Dateien fehlt noch."),3)
         }
         let known = TwinRules.ignored(found.items.flatMap { [$0.source.path,$0.target.path] })
         let items = found.items.filter { known.contains($0.source.path) && known.contains($0.target.path) }
         let package = MergePackage(items:items,held:found.held,at:found.at,indexedAt:found.indexedAt,
                                    revision:found.revision,coverage:found.coverage)
         guard !package.items.isEmpty else {
-            throw AgentError("nothing_ready","Der Bestand hat sich geändert. Du kannst gerade keine Kopien zusammenlegen.",4)
+            throw AgentError("nothing_ready",dm("Der Bestand hat sich geändert. Du kannst gerade keine Kopien zusammenlegen."),4)
         }
         guard confirm(package) else { return nil }
         guard try db.revision() == package.revision else {
-            throw AgentError("policy_changed","Die Schutzregeln haben sich geändert. Prüfe die Auswahl erneut.",4)
+            throw AgentError("policy_changed",dm("Die Schutzregeln haben sich geändert. Prüfe die Auswahl erneut."),4)
         }
         let run = try MergeRun(package,view,db:db,service:service,cancelled:cancelled,progress:progress,checkpoint:checkpoint)
         return try run.start()
@@ -235,7 +235,7 @@ final class MergeRun {
                 !claims.contains { overlaps($0,item.source.path) || overlaps($0,item.target.path) }
             }
             if free.count < package.items.count { report.skipped["reserved"] = package.items.count-free.count }
-            guard !free.isEmpty else { throw AgentError("candidate_reserved","Alle Kopien sind schon für andere Vorgänge reserviert.",4) }
+            guard !free.isEmpty else { throw AgentError("candidate_reserved",dm("Alle Kopien sind schon für andere Vorgänge reserviert."),4) }
             try db.run("INSERT INTO clone_plans VALUES(?,?,2,?,?,?,'active',?,?,NULL,1,?)",
                        [plan,package.id,String(package.revision),report.action,String(now+86400),String(now),
                         report.before.map(String.init),String(now)])
@@ -269,7 +269,7 @@ final class MergeRun {
         } catch {
             // The journal decides per file. An error never triggers another swap here.
             try? Self.recover(db,archive:service.archive,plan:plan)
-            throw error as? AgentError ?? AgentError("needs_recovery","Das Zusammenlegen wurde unterbrochen. Alle Dateien sind vollständig.",4)
+            throw error as? AgentError ?? AgentError("needs_recovery",dm("Das Zusammenlegen wurde unterbrochen. Alle Dateien sind vollständig."),4)
         }
         try finish()
         return report
@@ -331,7 +331,7 @@ final class MergeRun {
             if cancelled() { try drop([e],"cancelled"); continue }
             if let reason = stageClone(e) {
                 try discard(e,reason)
-                if reason == "no_space" { throw AgentError("no_space","Der Speicherplatz reicht nicht aus, um die Kopie auf dem APFS-Laufwerk anzulegen. Schaffe zuerst etwas Platz.",4) }
+                if reason == "no_space" { throw AgentError("no_space",dm("Der Speicherplatz reicht nicht aus, um die Kopie auf dem APFS-Laufwerk anzulegen. Schaffe zuerst etwas Platz."),4) }
             } else { ready.append(e) }
         }
         fsync(stage.fd)

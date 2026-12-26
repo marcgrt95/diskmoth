@@ -52,8 +52,8 @@ extension StorageView {
             var result = check
             result.eligibleForDialog = false
             result.reasons = [evidence == "current"
-                ? "Der Pfad oder sein Inhalt stimmt mit keiner aktuellen Dialogauswahl überein. Erneut messen."
-                : "Aktuelle Belege für den Dialog fehlen. In DiskMoth erneut messen."]
+                ? dm("Der Pfad oder sein Inhalt stimmt mit keiner aktuellen Dialogauswahl überein. Erneut messen.")
+                : dm("Aktuelle Belege für den Dialog fehlen. In DiskMoth erneut messen.")]
             result.policy = PolicyDecision(verdict:"protected",reasonCodes:["refresh_required"])
             return result
         }

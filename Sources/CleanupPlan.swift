@@ -38,8 +38,8 @@ struct CleanupPlan: Codable {
     static func bundle(for path: String, measure: Measure) -> (String, String) {
         let grouped = measure.kind.hasPrefix("godot-") || ["review-run","legacy-test","build"].contains(measure.kind)
         let project = grouped ? ProjectRoot(path)?.name : nil
-        let name = ["cache": "Paket-Caches", "derived": "Xcode-Zwischendateien", "tmp": "Temporäre Tests",
-                    "build": "Projektpakete"][measure.kind] ?? measure.title
+        let name = ["cache": dm("Paket-Caches"), "derived": dm("Xcode-Zwischendateien"), "tmp": dm("Temporäre Tests"),
+                    "build": dm("Projektpakete")][measure.kind] ?? measure.title
         return (measure.kind + ":" + (project ?? ""), project.map { $0 + " · " + name } ?? name)
     }
 

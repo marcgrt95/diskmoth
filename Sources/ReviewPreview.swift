@@ -50,10 +50,10 @@ struct ReviewPreview {
 
     @MainActor static func show(_ preview: ReviewPreview?, item: CleanupInbox.Output) {
         let alert = NSAlert()
-        alert.messageText = preview == nil ? "Vorschau nicht verfügbar" : "Prüfausgabe · \(item.purpose)"
+        alert.messageText = preview == nil ? dm("Vorschau nicht verfügbar") : dm("Prüfausgabe · \(item.purpose)")
         alert.informativeText = preview.map { p in
-            "\(p.count) Einträge · \(p.images.count) Miniaturen\n" + p.names.joined(separator:"\n") + "\n\n" + item.path
-        } ?? "Der Ordner hat sich geändert oder lässt sich gerade nicht prüfen."
+            dm("\(p.count) Einträge · \(p.images.count) Miniaturen\n") + p.names.joined(separator:"\n") + "\n\n" + item.path
+        } ?? dm("Der Ordner hat sich geändert oder lässt sich gerade nicht prüfen.")
         if let preview, !preview.images.isEmpty {
             let stack = NSStackView()
             stack.orientation = .horizontal
@@ -68,7 +68,7 @@ struct ReviewPreview {
             }
             alert.accessoryView = stack
         }
-        alert.addButton(withTitle:"Schließen")
+        alert.addButton(withTitle:dm("Schließen"))
         alert.runModal()
     }
 }

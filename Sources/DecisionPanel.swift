@@ -7,7 +7,7 @@ struct PendingDialog: Codable, Equatable {
     static func list(_ db: AgentStore, now: Int) throws -> [PendingDialog] {
         try db.rows("SELECT id FROM plans WHERE state='queued' AND expiresAt>? ORDER BY createdAt,id LIMIT 10",[String(now)]).map { r in
             let p = try db.plan(r[0])
-            return PendingDialog(id:p.id,title:p.title,source:p.source ?? (p.manual == true ? "App":"CLI oder MCP"),
+            return PendingDialog(id:p.id,title:p.title,source:p.source ?? (p.manual == true ? "App":dm("CLI oder MCP")),
                                  count:p.items.count,expiresAt:p.expiresAt,estimate:p.estimate)
         }
     }
@@ -94,7 +94,7 @@ struct DecisionPanel: Codable {
                 catch { changed = true }
             }
             var report = try read(.reviews,AgentRequest(state:"pending"),service:service)
-            report.error = changed ? "Geänderte Fälle bleiben gesperrt. Prüfe sie erneut.":"DiskMoth hat die Abnahme gespeichert und prüft die Belege vor der Auswahl erneut."
+            report.error = changed ? dm("Geänderte Fälle bleiben gesperrt. Prüfe sie erneut."):dm("DiskMoth hat die Abnahme gespeichert und prüft die Belege vor der Auswahl erneut.")
             return report
         }
         guard previous.operation == "resolution", let id = data["resolutionID"] as? String, let rev = data["revision"] as? Int else { throw AgentError.invalid }
@@ -110,7 +110,7 @@ struct DecisionPanel: Codable {
                   Set(selected).count == selected.count,
                   Set(selected).isSubset(of:Set(list.compactMap { $0["candidateId"] as? String })) else { throw AgentError.invalid }
             let plan = try service.prepare(AgentRequest(candidates:selected,snapshot:snapshot,requestID:randomID("app_"),
-                revision:rev,resolution:id),store:db,manualID:randomID("p_"),title:"Auswahl zum Speicherziel")
+                revision:rev,resolution:id),store:db,manualID:randomID("p_"),title:dm("Auswahl zum Speicherziel"))
             guard !plan.final else { throw AgentError.conflict }
             _ = try db.queue(plan.id,now:service.clock())
         } else { throw AgentError.invalid }

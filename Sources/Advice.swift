@@ -248,33 +248,33 @@ final class Adviser {
         let high = visible.reduce(Int64(0)) { $0 + $1.bytes }
         let low = visible.reduce(Int64(0)) { $0 + ($1.privateBytes ?? 0) }
         let measured = visible.allSatisfy { $0.privateBytes != nil }
-        if high == 0 { return Estimate(low: 0, high: 0, open: false, basis: "Alle Pfade sind derzeit geschützt.") }
+        if high == 0 { return Estimate(low: 0, high: 0, open: false, basis: dm("Alle Pfade sind derzeit geschützt.")) }
         if !measured {
             return Estimate(low: nil, high: high, open: true,
-                            basis: "Der Scan zeigt die belegten Blöcke. Ob Klone oder Snapshots dieselben Blöcke nutzen, ist ungeprüft.")
+                            basis: dm("Der Scan zeigt die belegten Blöcke. Ob Klone oder Snapshots dieselben Blöcke nutzen, ist ungeprüft."))
         }
         if low * 10 < high * 7 {
             return Estimate(low: low, high: high, open: true,
-                            basis: "Nur \(format(low)) von \(format(high)) gehören allein diesen Dateien. Klone oder Snapshots nutzen den Rest mit. Wie viel Platz du sparst, ist offen.")
+                            basis: dm("Nur \(format(low)) von \(format(high)) gehören allein diesen Dateien. Klone oder Snapshots nutzen den Rest mit. Wie viel Platz du sparst, ist offen."))
         }
         return Estimate(low: low, high: high, open: false,
-                        basis: "Laut APFS nutzen nur diese Dateien die Blöcke. Beim Löschen gibt APFS sie direkt frei.")
+                        basis: dm("Laut APFS nutzen nur diese Dateien die Blöcke. Beim Löschen gibt APFS sie direkt frei."))
     }
 
     private func judge(_ path: String, _ activity: Activity, now: Int, base: String = "neu erzeugbar") -> (String, [String]) {
         let users = activity.users(of: path)
         if !users.isEmpty {
-            return ("geschützt", ["In Benutzung: " + users.prefix(2).joined(separator: "; ")
-                                  + (users.count > 2 ? " und \(users.count - 2) weitere" : "") + "."])
+            return ("geschützt", [dm("In Benutzung: ") + users.prefix(2).joined(separator: "; ")
+                                  + (users.count > 2 ? dm(" und \(users.count - 2) weitere") : "") + "."])
         }
         guard let seconds = age(path, now: now) else {
-            return ("sichten", ["Das Änderungsdatum des Ordners ist nicht verfügbar."])
+            return ("sichten", [dm("Das Änderungsdatum des Ordners ist nicht verfügbar.")])
         }
         if seconds < quietPeriod {
-            return ("geschützt", ["Letzte Änderung vor \(max(1, seconds / 60)) Min. DiskMoth wartet, bis sich \(quietPeriod / 60) Min. lang nichts mehr ändert."])
+            return ("geschützt", [dm("Letzte Änderung vor \(max(1, seconds / 60)) Min. DiskMoth wartet, bis sich \(quietPeriod / 60) Min. lang nichts mehr ändert.")])
         }
         if base == "neu erzeugbar" && (!activity.processListRead || !activity.openFilesRead) {
-            return ("sichten", ["DiskMoth konnte nicht alle laufenden Prozesse prüfen. Prüfe den Pfad in DiskMoth erneut."])
+            return ("sichten", [dm("DiskMoth konnte nicht alle laufenden Prozesse prüfen. Prüfe den Pfad in DiskMoth erneut.")])
         }
         return (base, [])
     }
@@ -297,7 +297,7 @@ final class Adviser {
         measure.members.sort { ($0.verdict == "geschützt" ? 0 : 1, $0.bytes) > ($1.verdict == "geschützt" ? 0 : 1, $1.bytes) }
         if Discovery.reviewKinds.contains(measure.kind) {
             measure.expected = 0
-            measure.estimate = Estimate(low:nil, high:nil, open:true, basis:"Nur belegte Blöcke. Kein Löschvorschlag.")
+            measure.estimate = Estimate(low:nil, high:nil, open:true, basis:dm("Nur belegte Blöcke. Kein Löschvorschlag."))
             return
         }
         let basis = measure.estimate.low ?? (measure.estimate.open ? (measure.estimate.high ?? 0) / 2 : measure.estimate.high ?? 0)
@@ -318,24 +318,24 @@ final class Adviser {
     /// the first-parent history proves that the project state was published.
     private func godotBlock(_ root: String, activity: Activity, godot: Bool = true) -> String? {
         let users = activity.users(of: root)
-        if let user = users.first { return "Worktree in Benutzung: " + user }
-        guard activity.processListRead, activity.openFilesRead else { return "DiskMoth konnte nicht alle laufenden Prozesse prüfen." }
-        guard (quiet(root) ?? quietPeriod) >= quietPeriod else { return "Im Worktree gab es kürzlich Änderungen." }
+        if let user = users.first { return dm("Worktree in Benutzung: ") + user }
+        guard activity.processListRead, activity.openFilesRead else { return dm("DiskMoth konnte nicht alle laufenden Prozesse prüfen.") }
+        guard (quiet(root) ?? quietPeriod) >= quietPeriod else { return dm("Im Worktree gab es kürzlich Änderungen.") }
         guard let top = git(root, ["rev-parse", "--show-toplevel"]), top.status == 0, top.text == root,
               GodotOutput.regular(root + "/.git"),
               let state = git(root, ["status", "--porcelain", "--untracked-files=normal"]), state.status == 0 else {
-            return "Der Git-Worktree lässt sich nicht zuverlässig prüfen."
+            return dm("Der Git-Worktree lässt sich nicht zuverlässig prüfen.")
         }
-        guard state.text.isEmpty else { return "Im Worktree gibt es lokale Änderungen." }
+        guard state.text.isEmpty else { return dm("Im Worktree gibt es lokale Änderungen.") }
         guard !godot || git(root, ["ls-files", "--error-unmatch", "game/project.godot"])?.status == 0 else {
-            return "Die Godot-Projektdatei ist nicht in Git gesichert."
+            return dm("Die Godot-Projektdatei ist nicht in Git gesichert.")
         }
         let main = "refs/remotes/origin/main"
         if git(root, ["merge-base", "--is-ancestor", "HEAD", main])?.status == 0 { return nil }
         guard let tree = git(root, ["rev-parse", "HEAD^{tree}"]), tree.status == 0,
               let history = git(root, ["log", "--first-parent", "-256", "--format=%T", main]),
               history.status == 0, history.text.split(separator: "\n").contains(Substring(tree.text)) else {
-            return "Der lokale Git-Stand ist in origin/main nicht belegt."
+            return dm("Der lokale Git-Stand ist in origin/main nicht belegt.")
         }
         return nil
     }
@@ -368,7 +368,7 @@ final class Adviser {
             guard !known.contains(path), GodotOutput.locate(path) != nil,
                   let value = RunMeasurement.measure([path],budget:min(2,deadline.timeIntervalSinceNow))[path],
                   let bytes = value.bytes, value.state == "present" else { continue }
-            dirs.append(Entry(path:path,bytes:bytes,newBytes:0,group:"Builds und Tests",kind:"dir"))
+            dirs.append(Entry(path:path,bytes:bytes,newBytes:0,group:dm("Builds und Tests"),kind:"dir"))
         }
         let root = scan.root
 
@@ -385,8 +385,8 @@ final class Adviser {
             ("/Library/Caches/pypoetry", "Poetry", "poetry cache clear --all .", ["poetry"]),
             ("/Library/Caches/pip", "pip", "pip cache purge", ["pip", "pip3"]),
             ("/Library/Caches/CocoaPods", "CocoaPods", "pod cache clean --all", ["pod"]),
-            ("/.gradle/caches", "Gradle", "./gradlew --stop, danach den Ordner löschen", ["gradle", "GradleDaemon"]),
-            ("/Library/Caches/ms-playwright", "Playwright-Browser", "npx playwright uninstall --all", ["playwright", "Google Chrome for Testing"]),
+            ("/.gradle/caches", "Gradle", dm("./gradlew --stop, danach den Ordner löschen"), ["gradle", "GradleDaemon"]),
+            ("/Library/Caches/ms-playwright", dm("Playwright-Browser"), "npx playwright uninstall --all", ["playwright", "Google Chrome for Testing"]),
             ("/Library/Caches/deno", "Deno", "deno clean", ["deno"]),
             ("/Library/Caches/Homebrew", "Homebrew", "brew cleanup -s", ["brew"]),
             ("/Library/Caches/Yarn", "Yarn", "yarn cache clean", ["yarn"]),
@@ -453,7 +453,7 @@ final class Adviser {
                 drafts.append(Draft(kind: "models", entry: entry))
             } else if let workspace = ProjectRoot(path), workspace.worktree != nil, workspace.path == path, GodotOutput.regular(path + "/.git") {
                 drafts.append(Draft(kind: "worktree", entry: entry))
-            } else if ["Builds und Tests", "Abhängigkeiten", "Prüfartefakte"].contains(entry.group),
+            } else if [dm("Builds und Tests"), dm("Abhängigkeiten"), dm("Prüfartefakte")].contains(entry.group),
                       let project = ProjectRoot(path), project.worktree == nil, project.path != path, entry.bytes >= 200 * mib,
                       ["node_modules", ".venv", ".next", ".build", ".turbo", "test-results", "playwright-report",
                        "blob-report", "artifacts", ".artifacts", "builds"].contains(name) {
@@ -490,7 +490,7 @@ final class Adviser {
             guard let part = contained[path] else { return nil }
             let rest = max(0,draft.entry.bytes - part)
             return Member(path:path,bytes:rest,verdict:"geschützt",
-                reasons:["Nur der Rest außerhalb der einzeln erfassten Unterordner. Gesamtgröße " + format(draft.entry.bytes) + ". Den übergeordneten Ordner behalten."])
+                reasons:[dm("Nur der Rest außerhalb der einzeln erfassten Unterordner. Gesamtgröße ") + format(draft.entry.bytes) + dm(". Den übergeordneten Ordner behalten.")])
         }
         drafts.removeAll { contained[$0.entry.path] != nil }
         // Diagnostic rows may describe material within a protected folder.
@@ -517,9 +517,9 @@ final class Adviser {
         func of(_ kind: String) -> [Entry] { chosen.filter { $0.kind == kind }.map(\.entry).sorted { $0.bytes > $1.bytes } }
         var measures: [Measure] = []
         if !contextRows.isEmpty {
-            measures.append(measure("container","container","Übergeordnete Ordner",verdict:"geschützt",action:"none",
-                reason:"Die Unterordner werden getrennt geprüft.",step:"Nur einzelne Unterordner prüfen.",
-                how:[],consequences:"Der restliche Inhalt bleibt erhalten.",members:contextRows))
+            measures.append(measure("container","container",dm("Übergeordnete Ordner"),verdict:"geschützt",action:"none",
+                reason:dm("Die Unterordner werden getrennt geprüft."),step:dm("Nur einzelne Unterordner prüfen."),
+                how:[],consequences:dm("Der restliche Inhalt bleibt erhalten."),members:contextRows))
         }
 
         // Device backups: one decision per device.
@@ -534,31 +534,31 @@ final class Adviser {
             var reasons: [String] = []
             if activity.isRunning(["AppleMobileBackup", "MobileBackup"]) || !activity.users(of: entry.path).isEmpty {
                 verdict = "geschützt"
-                reasons.append("Ein Backup läuft gerade oder der Ordner ist geöffnet.")
+                reasons.append(dm("Ein Backup läuft gerade oder der Ordner ist geöffnet."))
             }
             let members = [Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons,
                                   label: label.isEmpty ? nil : label)]
             var item = measure("backup", "backup:" + entry.path,
-                               "Lokales Backup" + (device.map { " von „\($0)“" } ?? " (Gerät unbekannt)"),
+                               dm("Lokales Backup") + (device.map { dm(" von „\($0)“") } ?? dm(" (Gerät unbekannt)")),
                                verdict: verdict, action: "app",
-                               reason: "Dieses lokale Backup stammt aus dem Finder. Nur mit dem Gerät kannst du es neu erstellen.",
-                               step: "Lösche das Backup im Finder unter „Backups verwalten“ nur, wenn du das Gerät in iCloud gesichert hast oder nicht mehr brauchst.",
-                               how: ["Verbinde das Gerät per Kabel und wähle es in der Seitenleiste des Finders aus.",
-                                     "Klicke unter „Allgemein“ auf „Backups verwalten …“.",
-                                     "Markiere das Backup" + (device.map { " „\($0)“" } ?? "") + (date.map { " vom " + clock(epoch($0), day: true) } ?? "") + " und wähle „Backup löschen“.",
-                                     "Ohne Gerät: Systemeinstellungen → Allgemein → Speicher → iOS-Dateien"],
-                               consequences: "Der gesicherte Stand" + (date.map { " vom " + clock(epoch($0), day: true) } ?? "") + " geht verloren. Ohne iCloud-Backup oder neues lokales Backup kannst du dieses Gerät nicht wiederherstellen.",
+                               reason: dm("Dieses lokale Backup stammt aus dem Finder. Nur mit dem Gerät kannst du es neu erstellen."),
+                               step: dm("Lösche das Backup im Finder unter „Backups verwalten“ nur, wenn du das Gerät in iCloud gesichert hast oder nicht mehr brauchst."),
+                               how: [dm("Verbinde das Gerät per Kabel und wähle es in der Seitenleiste des Finders aus."),
+                                     dm("Klicke unter „Allgemein“ auf „Backups verwalten …“."),
+                                     dm("Markiere das Backup") + (device.map { " „\($0)“" } ?? "") + (date.map { dm(" vom ") + clock(epoch($0), day: true) } ?? "") + dm(" und wähle „Backup löschen“."),
+                                     dm("Ohne Gerät: Systemeinstellungen → Allgemein → Speicher → iOS-Dateien")],
+                               consequences: dm("Der gesicherte Stand") + (date.map { dm(" vom ") + clock(epoch($0), day: true) } ?? "") + dm(" geht verloren. Ohne iCloud-Backup oder neues lokales Backup kannst du dieses Gerät nicht wiederherstellen."),
                                members: members)
             if let date {
                 let days = (now - epoch(date)) / 86_400
-                item.evidence.append("Letztes Backup: \(clock(epoch(date), day: true))" + (days > 0 ? ", vor \(days) Tagen." : ", heute."))
+                item.evidence.append(dm("Letztes Backup: \(clock(epoch(date), day: true))") + (days > 0 ? dm(", vor \(days) Tagen.") : dm(", heute.")))
             } else {
-                item.evidence.append("DiskMoth kann die Datei Info.plist im Backup nicht lesen. Gerät und Datum findest du im Finder.")
+                item.evidence.append(dm("DiskMoth kann die Datei Info.plist im Backup nicht lesen. Gerät und Datum findest du im Finder."))
             }
-            if let product { item.evidence.append("Gerät: \(product).") }
-            if (info?["Product Version"] as? String) != nil { item.evidence.append("iOS-Version im Backup: \(info?["Product Version"] as? String ?? "").") }
+            if let product { item.evidence.append(dm("Gerät: \(product).")) }
+            if (info?["Product Version"] as? String) != nil { item.evidence.append(dm("iOS-Version im Backup: \(info?["Product Version"] as? String ?? "").")) }
             item.estimate = estimate(members)
-            item.estimate.basis = "Belegte Dateiblöcke laut Scan. Backups teilen in der Regel keine Blöcke mit anderen Dateien."
+            item.estimate.basis = dm("Belegte Dateiblöcke laut Scan. Backups teilen in der Regel keine Blöcke mit anderen Dateien.")
             item.members = members
             measures.append(item)
         }
@@ -567,27 +567,27 @@ final class Adviser {
         if let docker {
             let running = activity.isRunning(["com.docker.backend", "Docker Desktop"])
             let inUse = !activity.users(of: docker.path).isEmpty || running
-            var item = measure("docker", "docker", "Docker-Image-Datei verkleinern", verdict: "sichten", action: "app",
-                               reason: "Docker.raw enthält alle Images, Container, Volumes und den Build-Cache. Wenn du die Datei löschst, geht alles verloren.",
-                               step: ProviderRegistry.owner(docker.path)?.step ?? "Im lokalen Docker Desktop prüfen.",
-                               how: ["Dateien → App-Speicher → Docker öffnen",
-                                     "Nur beim laufenden lokalen Dienst die Auskunft aktualisieren",
-                                     "Images und Build-Cache getrennt prüfen. Container, Volumes und geteilte Layer behalten."],
-                               consequences: "Entfernte Images musst du neu laden oder bauen. Volumes enthalten oft Datenbanken. Löschst du das Volume, gehen sie verloren.",
+            var item = measure("docker", "docker", dm("Docker-Image-Datei verkleinern"), verdict: "sichten", action: "app",
+                               reason: dm("Docker.raw enthält alle Images, Container, Volumes und den Build-Cache. Wenn du die Datei löschst, geht alles verloren."),
+                               step: ProviderRegistry.owner(docker.path)?.step ?? dm("Im lokalen Docker Desktop prüfen."),
+                               how: [dm("Dateien → App-Speicher → Docker öffnen"),
+                                     dm("Nur beim laufenden lokalen Dienst die Auskunft aktualisieren"),
+                                     dm("Images und Build-Cache getrennt prüfen. Container, Volumes und geteilte Layer behalten.")],
+                               consequences: dm("Entfernte Images musst du neu laden oder bauen. Volumes enthalten oft Datenbanken. Löschst du das Volume, gehen sie verloren."),
                                members: [Member(path: docker.path, bytes: docker.bytes, verdict: "sichten",
-                                                reasons: inUse ? ["Docker läuft und nutzt die Datei."] : [],
+                                                reasons: inUse ? [dm("Docker läuft und nutzt die Datei.")] : [],
                                                 label: "Docker.raw", logical: docker.logical)])
             if let logical = docker.logical {
-                item.evidence.append("Sparse-Datei: \(format(logical)) adressiert, \(format(docker.bytes)) belegt. Nur der belegte Teil kostet Platz.")
+                item.evidence.append(dm("Sparse-Datei: \(format(logical)) adressiert, \(format(docker.bytes)) belegt. Nur der belegte Teil kostet Platz."))
             }
             let reclaimable = running ? ProviderRegistry.dockerReport():nil
             let provider = SearchHistory.docker(reclaimable)
             item.members[0].providerState = provider.state
             item.members[0].providerFingerprint = provider.fingerprint
-            item.evidence.append(reclaimable.map { "Docker meldet: \($0)." }
-                                 ?? "Docker läuft nicht. Erst wenn Docker läuft, zeigt dir docker system df, wie viel Platz du sparen kannst.")
+            item.evidence.append(reclaimable.map { dm("Docker meldet: \($0).") }
+                                 ?? dm("Docker läuft nicht. Erst wenn Docker läuft, zeigt dir docker system df, wie viel Platz du sparen kannst."))
             item.estimate = Estimate(low: nil, high: docker.bytes, open: true,
-                                     basis: "Wie viel Platz du sparst, hängt davon ab, was du in Docker löschst. Höchstens der belegte Teil der Datei kann frei werden.")
+                                     basis: dm("Wie viel Platz du sparst, hängt davon ab, was du in Docker löschst. Höchstens der belegte Teil der Datei kann frei werden."))
             measures.append(item)
         }
 
@@ -603,13 +603,13 @@ final class Adviser {
             let render = source.media == .render && hasLibrary
             let reason: String
             if !hasLibrary {
-                reason = "DiskMoth konnte die Mediathekdatei am gemessenen Pfad nicht bestätigen. Öffne die Mediathek in Final Cut."
+                reason = dm("DiskMoth konnte die Mediathekdatei am gemessenen Pfad nicht bestätigen. Öffne die Mediathek in Final Cut.")
             } else if render {
-                reason = "Der Scan hat den Renderordner im Ereignis gemessen."
+                reason = dm("Der Scan hat den Renderordner im Ereignis gemessen.")
             } else if source.media == .transcoded {
-                reason = "Der Scan weist Proxy-Medien und optimierte Medien hier nicht einzeln aus."
+                reason = dm("Der Scan weist Proxy-Medien und optimierte Medien hier nicht einzeln aus.")
             } else {
-                reason = "Ob alle zugehörigen Originalclips erreichbar sind, lässt sich nur in der Mediathek prüfen."
+                reason = dm("Ob alle zugehörigen Originalclips erreichbar sind, lässt sich nur in der Mediathek prüfen.")
             }
             libraryMedia[key, default: []].append(Member(path: entry.path, bytes: entry.bytes,
                 verdict: render ? "neu erzeugbar" : "sichten", reasons: [reason], label: source.event.lastPathComponent))
@@ -619,32 +619,32 @@ final class Adviser {
             let library = key.library.deletingPathExtension().lastPathComponent
             let render = media == .render
             let canRender = render && members.allSatisfy { $0.verdict == "neu erzeugbar" }
-            let open = "Öffne „" + library + "“ in Final Cut Pro. Falls Final Cut eine Aktualisierung verlangt, prüfe sie zuerst."
+            let open = dm("Öffne „") + library + dm("“ in Final Cut Pro. Falls Final Cut eine Aktualisierung verlangt, prüfe sie zuerst.")
             var how = [open]
             if render {
-                how.append("Wähle die Mediathek und unter Ablage den Befehl für generierte Mediathekdateien.")
-                how.append("Wähle ausschließlich „Renderdateien löschen“ und „Alle“. Bestätige die Auswahl.")
+                how.append(dm("Wähle die Mediathek und unter Ablage den Befehl für generierte Mediathekdateien."))
+                how.append(dm("Wähle ausschließlich „Renderdateien löschen“ und „Alle“. Bestätige die Auswahl."))
             } else {
-                how.append("Prüfe für die betroffenen Clips, ob alle Ursprungsdateien erreichbar sind. Verbinde fehlende Originalmedien erneut.")
+                how.append(dm("Prüfe für die betroffenen Clips, ob alle Ursprungsdateien erreichbar sind. Verbinde fehlende Originalmedien erneut."))
                 if media != .transcoded {
-                    how.append("Wenn du diese Arbeitskopien entbehren kannst, öffne unter Ablage den Dialog für generierte Ereignisdateien und wähle nur „" + media.title + " löschen“.")
+                    how.append(dm("Wenn du diese Arbeitskopien entbehren kannst, öffne unter Ablage den Dialog für generierte Ereignisdateien und wähle nur „") + media.title + dm(" löschen“."))
                 }
             }
             var item = measure("fcp", "fcp:" + media.rawValue + ":" + key.library.path,
-                               media.title + (render ? " löschen" : " prüfen") + " · " + library,
+                               media.title + (render ? dm(" löschen") : dm(" prüfen")) + " · " + library,
                                verdict: canRender ? "neu erzeugbar" : "sichten", action: "app",
-                               reason: render ? "Final Cut berechnet Renderdateien für die Wiedergabe der Timeline."
-                                              : "Final Cut kann Arbeitskopien aus erreichbaren Originalmedien erneut erzeugen.",
-                               step: render ? "Wähle in Final Cut nur die Renderdateien dieser Mediathek aus."
-                                            : "Prüfe vor dem Aufräumen die Originalclips in Final Cut.",
+                               reason: render ? dm("Final Cut berechnet Renderdateien für die Wiedergabe der Timeline.")
+                                              : dm("Final Cut kann Arbeitskopien aus erreichbaren Originalmedien erneut erzeugen."),
+                               step: render ? dm("Wähle in Final Cut nur die Renderdateien dieser Mediathek aus.")
+                                            : dm("Prüfe vor dem Aufräumen die Originalclips in Final Cut."),
                                how: how,
-                               consequences: render ? "Die Timeline muss bei Bedarf neu rendern."
-                                                    : "Ohne erreichbare Originale kann eine entfernte Arbeitskopie beim Schnitt fehlen.",
+                               consequences: render ? dm("Die Timeline muss bei Bedarf neu rendern.")
+                                                    : dm("Ohne erreichbare Originale kann eine entfernte Arbeitskopie beim Schnitt fehlen."),
                                members: members)
             item.evidence = [key.library.path]
             if !canRender {
                 item.estimate = Estimate(low: nil, high: members.reduce(0) { $0 + $1.bytes }, open: true,
-                                         basis: "Der Scan zeigt die belegten Blöcke. Der mögliche Gewinn hängt von der Prüfung in Final Cut ab.")
+                                         basis: dm("Der Scan zeigt die belegten Blöcke. Der mögliche Gewinn hängt von der Prüfung in Final Cut ab."))
             }
             measures.append(item)
         }
@@ -673,12 +673,12 @@ final class Adviser {
                     if !name.isEmpty { remotes.insert(name) }
                     if state.dirty > 0 && verdict != "geschützt" {
                         verdict = "sichten"
-                        reasons.append("Lokal geänderte Dateien im Git-Repository · \(state.dirty)")
+                        reasons.append(dm("Lokal geänderte Dateien im Git-Repository · \(state.dirty)"))
                     } else if !state.pushed && verdict != "geschützt" {
                         verdict = "sichten"
-                        reasons.append("Einige Commits auf „\(state.branch)“ fehlen auf allen Remote-Branches.")
+                        reasons.append(dm("Einige Commits auf „\(state.branch)“ fehlen auf allen Remote-Branches."))
                     } else if verdict != "geschützt" {
-                        reasons.append("Die Git-Kopie hat keine lokalen Änderungen. Der Stand ist auch im Remote-Repository gespeichert.")
+                        reasons.append(dm("Die Git-Kopie hat keine lokalen Änderungen. Der Stand ist auch im Remote-Repository gespeichert."))
                     }
                 }
                 let inside = dirs.filter { isUnder($0.path, entry.path) && $0.path != entry.path }
@@ -691,7 +691,7 @@ final class Adviser {
                 let share = top.reduce(0) { $0 + $1.bytes }
                 if entry.bytes > 0 && share * 10 >= entry.bytes * 3 {
                     let names = Array(Set(top.map { ($0.path as NSString).lastPathComponent })).sorted().prefix(3).joined(separator: ", ")
-                    reasons.append("\(share * 100 / entry.bytes) % sind installierte Pakete und Build-Ausgaben (\(names)).")
+                    reasons.append(dm("\(share * 100 / entry.bytes) % sind installierte Pakete und Build-Ausgaben (\(names))."))
                 }
                 if verdict == "neu erzeugbar" {
                     let known = Set(["node_modules", "npm-cache", "playwright-browsers", ".next", "_cacache", ".turbo",
@@ -700,27 +700,27 @@ final class Adviser {
                     if let contents, !contents.isEmpty, contents.allSatisfy({ name in
                         known.contains(name) && DirectoryStamp.read(entry.path + "/" + name) != nil
                     }) {
-                        reasons.append("Der Ordner enthält nur bekannte Paket- und Build-Ordner.")
+                        reasons.append(dm("Der Ordner enthält nur bekannte Paket- und Build-Ordner."))
                     } else {
                         verdict = "sichten"
-                        reasons.append("Der Ordner kann eigene Dateien oder einen Git-Stand enthalten.")
+                        reasons.append(dm("Der Ordner kann eigene Dateien oder einen Git-Stand enthalten."))
                     }
                 }
                 return Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons)
             }
             let origin = remotes.sorted().joined(separator: ", ")
-            let title = group.key.isEmpty ? "Weitere temporäre Ordner"
-                : "Temporäre Prüfordner „\(group.key)…“" + (origin.isEmpty ? "" : " von \(origin)")
+            let title = group.key.isEmpty ? dm("Weitere temporäre Ordner")
+                : dm("Temporäre Prüfordner „\(group.key)…“") + (origin.isEmpty ? "" : dm(" von \(origin)"))
             var item = measure("tmp", "tmp:" + group.key, title, verdict: "neu erzeugbar", action: "delete",
-                               reason: "Hier liegen Arbeitsordner von Tests und Prüfungen. Nach Abschluss des jeweiligen Laufs brauchst du sie dafür nicht mehr.",
-                               step: "Hier kannst du ungenutzte Prüfordner löschen. Sonst räumt macOS /private/tmp erst beim Neustart oder nach drei Tagen ohne Zugriff auf.",
-                               how: ["Wähle die Ordner aus und bestätige die Pfade im Löschdialog.",
-                                     "Direkt vor dem Löschen prüft DiskMoth erneut, ob ein Programm die Ordner nutzt."],
-                               consequences: "Die Testbuilds, Pakete und Berichte dieser Läufe gehen verloren. Ein neuer Lauf legt sie wieder an. Aktive und kürzlich geänderte Ordner bleiben erhalten.",
+                               reason: dm("Hier liegen Arbeitsordner von Tests und Prüfungen. Nach Abschluss des jeweiligen Laufs brauchst du sie dafür nicht mehr."),
+                               step: dm("Hier kannst du ungenutzte Prüfordner löschen. Sonst räumt macOS /private/tmp erst beim Neustart oder nach drei Tagen ohne Zugriff auf."),
+                               how: [dm("Wähle die Ordner aus und bestätige die Pfade im Löschdialog."),
+                                     dm("Direkt vor dem Löschen prüft DiskMoth erneut, ob ein Programm die Ordner nutzt.")],
+                               consequences: dm("Die Testbuilds, Pakete und Berichte dieser Läufe gehen verloren. Ein neuer Lauf legt sie wieder an. Aktive und kürzlich geänderte Ordner bleiben erhalten."),
                                members: members)
             let active = members.filter { $0.verdict == "geschützt" }.count
-            item.evidence.append("\(members.count) Ordner, davon \(active) aktiv oder kürzlich geändert und deshalb geschützt.")
-            if !origin.isEmpty { item.evidence.append("Die enthaltenen Git-Klone zeigen auf \(origin).") }
+            item.evidence.append(dm("\(members.count) Ordner, davon \(active) aktiv oder kürzlich geändert und deshalb geschützt."))
+            if !origin.isEmpty { item.evidence.append(dm("Die enthaltenen Git-Klone zeigen auf \(origin).")) }
             measures.append(item)
         }
 
@@ -732,25 +732,25 @@ final class Adviser {
                 var (verdict, reasons) = judge(entry.path, activity, now: now)
                 if building {
                     verdict = "geschützt"
-                    reasons.append("Ein Xcode-Build läuft gerade.")
+                    reasons.append(dm("Ein Xcode-Build läuft gerade."))
                 } else if let plist = NSDictionary(contentsOfFile: entry.path + "/info.plist"),
                           let workspace = plist["WorkspacePath"] as? String, !workspace.isEmpty {
-                    reasons.append("Build-Daten für \((workspace as NSString).lastPathComponent).")
+                    reasons.append(dm("Build-Daten für \((workspace as NSString).lastPathComponent)."))
                 } else if verdict != "geschützt" {
                     verdict = "sichten"
-                    reasons.append("Xcode konnte dem Ordner kein Projekt zuordnen.")
+                    reasons.append(dm("Xcode konnte dem Ordner kein Projekt zuordnen."))
                 }
                 return Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons)
             }
-            var item = measure("derived", "derived", "Xcode DerivedData leeren", verdict: "neu erzeugbar", action: "delete",
-                               reason: "Xcode legt hier Zwischenergebnisse, Indizes und Modul-Caches ab. Beim nächsten Build entstehen sie neu.",
-                               step: "Lösche ungenutzte DerivedData-Ordner nur, wenn kein Build läuft.",
-                               how: ["In Xcode: Settings → Locations → Pfeil neben „Derived Data“ öffnet den Ordner",
-                                     "Oder im Projekt: Product → Clean Build Folder",
-                                     "Wähle hier die Ordner aus und bestätige die Pfade im Löschdialog."],
-                               consequences: "Der nächste Build und die Indizierung dauern länger.",
+            var item = measure("derived", "derived", dm("Xcode DerivedData leeren"), verdict: "neu erzeugbar", action: "delete",
+                               reason: dm("Xcode legt hier Zwischenergebnisse, Indizes und Modul-Caches ab. Beim nächsten Build entstehen sie neu."),
+                               step: dm("Lösche ungenutzte DerivedData-Ordner nur, wenn kein Build läuft."),
+                               how: [dm("In Xcode: Settings → Locations → Pfeil neben „Derived Data“ öffnet den Ordner"),
+                                     dm("Oder im Projekt: Product → Clean Build Folder"),
+                                     dm("Wähle hier die Ordner aus und bestätige die Pfade im Löschdialog.")],
+                               consequences: dm("Der nächste Build und die Indizierung dauern länger."),
                                members: members)
-            item.evidence.append(building ? "Ein Xcode-Build läuft. Genutzte Ordner sind geschützt." : "Derzeit läuft kein xcodebuild.")
+            item.evidence.append(building ? dm("Ein Xcode-Build läuft. Genutzte Ordner sind geschützt.") : dm("Derzeit läuft kein xcodebuild."))
             measures.append(item)
         }
 
@@ -764,20 +764,20 @@ final class Adviser {
                 let booted = (plist?["state"] as? Int) == 3 || !activity.users(of: entry.path).isEmpty
                 let udid = (entry.path as NSString).lastPathComponent
                 return Member(path: entry.path, bytes: entry.bytes, verdict: booted ? "geschützt" : "sichten",
-                              reasons: booted ? ["Der Simulator läuft oder hält Dateien geöffnet."]
-                                              : ["Enthält installierte Apps und Testdaten dieses Simulators."],
+                              reasons: booted ? [dm("Der Simulator läuft oder hält Dateien geöffnet.")]
+                                              : [dm("Enthält installierte Apps und Testdaten dieses Simulators.")],
                               label: [name, runtime].compactMap { $0 }.joined(separator: ", "),
                               command: "xcrun simctl delete \(udid)")
             }
-            var item = measure("simulator", "simulator", "Nicht mehr gebrauchte Simulatoren löschen", verdict: "sichten", action: "command",
-                               reason: "Jeder Simulator hat ein eigenes Dateisystem mit Apps und Daten.",
-                               step: "Lösche Simulatoren, die du nicht mehr brauchst, in Xcode oder mit simctl.",
-                               how: ["Unter „Simulatoren“ kannst du das Gerät zurücksetzen. Das Gerät bleibt erhalten, die Apps und Daten werden gelöscht.",
-                                     "Xcode → Window → Devices and Simulators → Simulators → Rechtsklick → Delete",
-                                     "Im Terminal: xcrun simctl delete unavailable entfernt Simulatoren ohne passende Runtime",
-                                     "Einzelnen Simulator löschen: xcrun simctl delete UDID (steht beim Pfad)",
-                                     "Runtimes selbst: Xcode → Settings → Components"],
-                               consequences: "Du verlierst die Apps und Testdaten des Simulators. In Xcode kannst du den Simulator neu anlegen.",
+            var item = measure("simulator", "simulator", dm("Nicht mehr gebrauchte Simulatoren löschen"), verdict: "sichten", action: "command",
+                               reason: dm("Jeder Simulator hat ein eigenes Dateisystem mit Apps und Daten."),
+                               step: dm("Lösche Simulatoren, die du nicht mehr brauchst, in Xcode oder mit simctl."),
+                               how: [dm("Unter „Simulatoren“ kannst du das Gerät zurücksetzen. Das Gerät bleibt erhalten, die Apps und Daten werden gelöscht."),
+                                     dm("Xcode → Window → Devices and Simulators → Simulators → Rechtsklick → Delete"),
+                                     dm("Im Terminal: xcrun simctl delete unavailable entfernt Simulatoren ohne passende Runtime"),
+                                     dm("Einzelnen Simulator löschen: xcrun simctl delete UDID (steht beim Pfad)"),
+                                     dm("Runtimes selbst: Xcode → Settings → Components")],
+                               consequences: dm("Du verlierst die Apps und Testdaten des Simulators. In Xcode kannst du den Simulator neu anlegen."),
                                members: members)
             item.command = "xcrun simctl delete unavailable"
             measures.append(item)
@@ -791,17 +791,17 @@ final class Adviser {
                 var (verdict, reasons) = judge(entry.path, activity, now: now)
                 if verdict != "geschützt", activity.isRunning(rule.processes) {
                     verdict = "geschützt"
-                    reasons = ["\(rule.tool) läuft gerade."]
+                    reasons = [dm("\(rule.tool) läuft gerade.")]
                 }
                 return Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons,
                               label: rule.tool, command: rule.command)
             }
-            let item = measure("cache", "cache", "Paket-Caches leeren", verdict: "neu erzeugbar", action: "delete",
-                               reason: "Hier liegen heruntergeladene Pakete und Browser. Der Paketmanager lädt sie bei Bedarf erneut.",
-                               step: "Leere den Cache mit dem passenden Befehl oder lösche hier ungenutzte Cache-Ordner.",
-                               how: ["Den Befehl für das jeweilige Programm findest du beim Pfad.",
-                                     "Wähle hier die Ordner aus und bestätige die Pfade im Löschdialog."],
-                               consequences: "Bei der nächsten Installation lädt der Paketmanager die Pakete neu. Das dauert länger und braucht eine Internetverbindung.",
+            let item = measure("cache", "cache", dm("Paket-Caches leeren"), verdict: "neu erzeugbar", action: "delete",
+                               reason: dm("Hier liegen heruntergeladene Pakete und Browser. Der Paketmanager lädt sie bei Bedarf erneut."),
+                               step: dm("Leere den Cache mit dem passenden Befehl oder lösche hier ungenutzte Cache-Ordner."),
+                               how: [dm("Den Befehl für das jeweilige Programm findest du beim Pfad."),
+                                     dm("Wähle hier die Ordner aus und bestätige die Pfade im Löschdialog.")],
+                               consequences: dm("Bei der nächsten Installation lädt der Paketmanager die Pakete neu. Das dauert länger und braucht eine Internetverbindung."),
                                members: members)
             measures.append(item)
         }
@@ -821,22 +821,22 @@ final class Adviser {
                 let name = root.contains("/.codex/worktrees/") ? (folder.deletingLastPathComponent as NSString).lastPathComponent : folder.lastPathComponent
                 var member = Member(path: entry.path, bytes: entry.bytes, verdict: "geschützt", reasons: [], label: name + " · " + output.title)
                 if output == .review {
-                    member.reasons = ["Abnahmebelege einzeln prüfen."] + GodotOutput.reviewDetails(entry.path)
+                    member.reasons = [dm("Abnahmebelege einzeln prüfen.")] + GodotOutput.reviewDetails(entry.path)
                     if let block = blocks[root] { member.reasons.insert(block, at: 0) }
                 } else if let block = blocks[root] {
                     member.reasons = [block]
                 } else if scan.denied.contains(where: { isUnder($0.path, entry.path) || isUnder(entry.path, $0.path) }) {
-                    member.reasons = ["Der Scan konnte diesen Ordner nicht vollständig lesen."]
+                    member.reasons = [dm("Der Scan konnte diesen Ordner nicht vollständig lesen.")]
                 } else if output != .builds, let reason = judge(entry.path, activity, now: now).1.first {
                     member.reasons = [reason]
                 } else if !ignoredByGit(entry.path) {
-                    member.reasons = ["Git ignoriert diesen Ordner nicht."]
+                    member.reasons = [dm("Git ignoriert diesen Ordner nicht.")]
                 } else if let tracked = git(root, ["ls-files", "--", output.rawValue]), tracked.status == 0, tracked.text.isEmpty {
                     let problem = output.inspect(entry.path, cutoff: now - quietPeriod)
                     let split = output == .builds && (problem != nil || contexts.contains(entry.path) ||
                         policy.decision(entry.path,kind:kind,eligible:true).reasonCodes.contains(where:{ ["keep","pending_review","retained","deferred"].contains($0) }))
                     if split {
-                        member.reasons = [problem ?? "Nur einzeln geprüfte Exporte kommen infrage."]
+                        member.reasons = [problem ?? dm("Nur einzeln geprüfte Exporte kommen infrage.")]
                         if DirectoryStamp.read(entry.path) != nil,
                            let names = try? files.contentsOfDirectory(atPath:entry.path), Set(names).count == names.count {
                             for child in names.sorted() where child.hasSuffix(".app") {
@@ -845,7 +845,7 @@ final class Adviser {
                                       judge(path,activity,now:now).0 == "neu erzeugbar",
                                       GodotOutput.inspectExport(path,cutoff:now-quietPeriod) == nil,
                                       let package = ArtifactInspector.member(path,kind:kind,label:name,
-                                        reason:"DiskMoth hat den Godot-Export einzeln geprüft. Der Worktree hat keine lokalen Änderungen. Der Stand ist in origin/main enthalten.",
+                                        reason:dm("DiskMoth hat den Godot-Export einzeln geprüft. Der Worktree hat keine lokalen Änderungen. Der Stand ist in origin/main enthalten."),
                                         cutoff:now-quietPeriod,deadline:deadline) else { continue }
                                 members.append(package)
                             }
@@ -856,11 +856,11 @@ final class Adviser {
                         member.reasons = [reason]
                     } else {
                         member.verdict = "neu erzeugbar"
-                        member.reasons = ["Der Worktree hat keine lokalen Änderungen. Der Stand ist in origin/main enthalten. " +
-                            (output == .imports ? "Godot importiert die Projektdateien erneut." : "Hier liegen nur Godot-Exporte. Prüfe vorher, ob du sie für die Abnahme brauchst.")]
+                        member.reasons = [dm("Der Worktree hat keine lokalen Änderungen. Der Stand ist in origin/main enthalten. ") +
+                            (output == .imports ? dm("Godot importiert die Projektdateien erneut.") : dm("Hier liegen nur Godot-Exporte. Prüfe vorher, ob du sie für die Abnahme brauchst."))]
                     }
                 } else {
-                    member.reasons = ["Versionierte Dateien oder unvollständige Git-Prüfung."]
+                    member.reasons = [dm("Versionierte Dateien oder unvollständige Git-Prüfung.")]
                 }
                 members.append(member)
             }
@@ -868,9 +868,9 @@ final class Adviser {
             let review = output == .review
             let item = measure(kind, kind, output.title, verdict: review ? "geschützt" : "neu erzeugbar",
                                action: review ? "none" : "delete",
-                               reason: review ? "Prüfläufe können einmalige Bilder, Videos und Protokolle enthalten." : "Godot erzeugt diese Dateien aus dem Projekt.",
-                               step: review ? "Belege im Finder einzeln ansehen." : "Sieh dir die Belege einzeln im Finder an. Wähle nur Ordner aus, die du nicht mehr brauchst, und bestätige die Pfade.",
-                               how: [], consequences: review ? "Die Belege bleiben im Projekt." : (output == .imports ? "Der nächste Import dauert länger." : "Für einen erneuten Test musst du die App neu exportieren."),
+                               reason: review ? dm("Prüfläufe können einmalige Bilder, Videos und Protokolle enthalten.") : dm("Godot erzeugt diese Dateien aus dem Projekt."),
+                               step: review ? dm("Belege im Finder einzeln ansehen.") : dm("Sieh dir die Belege einzeln im Finder an. Wähle nur Ordner aus, die du nicht mehr brauchst, und bestätige die Pfade."),
+                               how: [], consequences: review ? dm("Die Belege bleiben im Projekt.") : (output == .imports ? dm("Der nächste Import dauert länger.") : dm("Für einen erneuten Test musst du die App neu exportieren.")),
                                members: members)
             measures.append(item)
         }
@@ -883,14 +883,14 @@ final class Adviser {
                   !(scan.referencedPaths ?? []).contains(where:{ overlaps(path,$0) }),
                   judge(path,activity,now:now).0 == "neu erzeugbar",
                   let item = ArtifactInspector.member(path,kind:"legacy-test",label:project.name,
-                      reason:"Testprotokoll, Quelle, Git-Stand und lokale Abnahme stimmen überein.",
+                      reason:dm("Testprotokoll, Quelle, Git-Stand und lokale Abnahme stimmen überein."),
                       cutoff:now-quietPeriod,deadline:deadline,matching:manifest) else { continue }
             accepted.append(item)
         }
         if !accepted.isEmpty {
-            measures.append(measure("legacy-test","legacy-test","Frühere Testläufe",verdict:"neu erzeugbar",action:"delete",
-                reason:"Die Dateien dieses einzelnen Testlaufs sind unverändert.",step:"Prüfe deine Auswahl und die Pfade.",how:[],
-                consequences:"Für neue Testbelege musst du den Test erneut ausführen.",members:accepted))
+            measures.append(measure("legacy-test","legacy-test",dm("Frühere Testläufe"),verdict:"neu erzeugbar",action:"delete",
+                reason:dm("Die Dateien dieses einzelnen Testlaufs sind unverändert."),step:dm("Prüfe deine Auswahl und die Pfade."),how:[],
+                consequences:dm("Für neue Testbelege musst du den Test erneut ausführen."),members:accepted))
         }
 
         var verified = [Member]()
@@ -901,35 +901,35 @@ final class Adviser {
                   Workspace.git(project.path,["ls-files","--",path]) == "",
                   (try? ArtifactInspector.manifest(path,deadline:deadline)) == manifest,
                   let item = ArtifactInspector.member(path,kind:"review-run",label:project.name,
-                      reason:"Abgeschlossener Testlauf mit geprüftem Inhalt und gesichertem Git-Stand.",
+                      reason:dm("Abgeschlossener Testlauf mit geprüftem Inhalt und gesichertem Git-Stand."),
                       cutoff:now-quietPeriod,deadline:deadline,matching:manifest) else { continue }
             verified.append(item)
         }
         if !verified.isEmpty {
-            measures.append(measure("review-run","review-run","Prüfläufe",verdict:"neu erzeugbar",action:"delete",
-                reason:"Die erfasste Ausgabe ist unverändert. Die Aufbewahrungsfrist ist abgelaufen.",
-                step:"Wähle nur Prüfläufe aus, die du nicht mehr brauchst.",how:[],
-                consequences:"Für einen neuen Beleg musst du den Test erneut ausführen.",members:verified))
+            measures.append(measure("review-run","review-run",dm("Prüfläufe"),verdict:"neu erzeugbar",action:"delete",
+                reason:dm("Die erfasste Ausgabe ist unverändert. Die Aufbewahrungsfrist ist abgelaufen."),
+                step:dm("Wähle nur Prüfläufe aus, die du nicht mehr brauchst."),how:[],
+                consequences:dm("Für einen neuen Beleg musst du den Test erneut ausführen."),members:verified))
         }
 
         for (kind,title,reason,step) in [
-            ("git-copy","Git-Arbeitskopien prüfen","Arbeitsdateien können lokale und ignorierte Inhalte enthalten.","Merge, Änderungen und ignorierte Dateien prüfen. Nur gesicherte Dateien mit Git Sparse-Checkout ausblenden."),
-            ("browser-version","Playwright-Versionen prüfen","Browser für automatisierte Tests. Ein anderes Projekt kann dieselbe Version benötigen.","Installation und Nutzung mit Playwright prüfen. Keine pauschale Deinstallation."),
-            ("test-output","Testexporte prüfen","App in einem Ausgabeordner. Die Freigabe zur Abnahme ist offen.","Export und Abschluss des Prüflaufs bestätigen. Andere Belege behalten."),
-            ("export-file","Exportdateien prüfen","Eine ZIP- oder PCK-Datei kann das einzige Ergebnis enthalten.","Inhalt und Sicherung prüfen. Kein automatisches Löschen von Einzeldateien.")
+            ("git-copy",dm("Git-Arbeitskopien prüfen"),dm("Arbeitsdateien können lokale und ignorierte Inhalte enthalten."),dm("Merge, Änderungen und ignorierte Dateien prüfen. Nur gesicherte Dateien mit Git Sparse-Checkout ausblenden.")),
+            ("browser-version",dm("Playwright-Versionen prüfen"),dm("Browser für automatisierte Tests. Ein anderes Projekt kann dieselbe Version benötigen."),dm("Installation und Nutzung mit Playwright prüfen. Keine pauschale Deinstallation.")),
+            ("test-output",dm("Testexporte prüfen"),dm("App in einem Ausgabeordner. Die Freigabe zur Abnahme ist offen."),dm("Export und Abschluss des Prüflaufs bestätigen. Andere Belege behalten.")),
+            ("export-file",dm("Exportdateien prüfen"),dm("Eine ZIP- oder PCK-Datei kann das einzige Ergebnis enthalten."),dm("Inhalt und Sicherung prüfen. Kein automatisches Löschen von Einzeldateien."))
         ] {
             let members = of(kind).map { e -> Member in
                 let path = e.path
                 var (verdict,reasons) = judge(path,activity,now:now,base:"sichten")
                 if let lock = policy.reason(for:path) { verdict = "geschützt"; reasons.append(lock) }
                 else if policy.decision(path,kind:kind,eligible:true).verdict == "protected" {
-                    verdict = "geschützt"; reasons.append("Durch eine Schutzregel gesperrt.")
+                    verdict = "geschützt"; reasons.append(dm("Durch eine Schutzregel gesperrt."))
                 }
                 if !activity.openFilesRead || !activity.processListRead || scan.denied.contains(where:{overlaps(path,$0.path)}) {
-                    verdict = "geschützt"; reasons.append("Prüfung unvollständig.")
+                    verdict = "geschützt"; reasons.append(dm("Prüfung unvollständig."))
                 }
                 if let root = ProjectRoot(path), !activity.users(of:root.path).isEmpty {
-                    verdict = "geschützt"; reasons.append("Projekt in Benutzung.")
+                    verdict = "geschützt"; reasons.append(dm("Projekt in Benutzung."))
                 }
                 if kind == "git-copy", let root = ProjectRoot(path) {
                     if checkedRoots.insert(root.path).inserted {
@@ -938,11 +938,11 @@ final class Adviser {
                     if let block = blocks[root.path] { verdict = "geschützt"; reasons.append(block) }
                     if let result = git(root.path,["ls-files","--", (path as NSString).lastPathComponent]),
                        result.status == 0, !result.text.isEmpty {
-                        reasons.append("Git verwaltet hier Dateien. Die Größe umfasst auch lokale Daten. Mit git sparse-checkout disable kannst du nur Kopien wiederherstellen, die Git verwaltet.")
-                    } else { verdict = "geschützt"; reasons.append("Es ist unklar, ob Git hier Dateien verwaltet.") }
+                        reasons.append(dm("Git verwaltet hier Dateien. Die Größe umfasst auch lokale Daten. Mit git sparse-checkout disable kannst du nur Kopien wiederherstellen, die Git verwaltet."))
+                    } else { verdict = "geschützt"; reasons.append(dm("Es ist unklar, ob Git hier Dateien verwaltet.")) }
                 }
                 if kind == "browser-version", !GodotOutput.regular(path + "/INSTALLATION_COMPLETE") {
-                    verdict = "geschützt"; reasons.append("Installationsbeleg fehlt.")
+                    verdict = "geschützt"; reasons.append(dm("Installationsbeleg fehlt."))
                 }
                 if kind == "test-output", let problem = GodotOutput.inspectExport(path,cutoff:now-quietPeriod) {
                     verdict = "geschützt"; reasons.append(problem)
@@ -951,15 +951,15 @@ final class Adviser {
             }
             if !members.isEmpty {
                 measures.append(measure(kind,kind,title,verdict:"sichten",action:"none",reason:reason,step:step,
-                    how:[],consequences:"Belegte Blöcke zählen nicht zum Löschziel.",members:members))
+                    how:[],consequences:dm("Belegte Blöcke zählen nicht zum Löschziel."),members:members))
             }
         }
         for e in of("jest-cache") {
             var (verdict,reasons) = judge(e.path,activity,now:now)
-            if activity.isRunning(["jest","jest-worker"]) { verdict = "geschützt"; reasons.append("Jest läuft.") }
-            let reason = "Jest erzeugt den Testcache beim nächsten Lauf neu."
-            measures.append(measure("jest-cache","jest-cache","Jest-Testcache",verdict:verdict,action:"delete",
-                reason:reason,step:"Tests beenden und Inhalt prüfen.",how:[],consequences:"Der nächste Testlauf dauert länger.",
+            if activity.isRunning(["jest","jest-worker"]) { verdict = "geschützt"; reasons.append(dm("Jest läuft.")) }
+            let reason = dm("Jest erzeugt den Testcache beim nächsten Lauf neu.")
+            measures.append(measure("jest-cache","jest-cache",dm("Jest-Testcache"),verdict:verdict,action:"delete",
+                reason:reason,step:dm("Tests beenden und Inhalt prüfen."),how:[],consequences:dm("Der nächste Testlauf dauert länger."),
                 members:[Member(path:e.path,bytes:e.bytes,verdict:verdict,reasons:reasons + [reason])]))
         }
 
@@ -973,37 +973,37 @@ final class Adviser {
                     if ignored?.status != 0 || ignored?.text != "" || !activity.processListRead || !activity.openFilesRead ||
                        policy.decision(entry.path,kind:"worktree",eligible:true).verdict == "protected" || state.top != entry.path || state.branch == "HEAD" {
                         verdict = "geschützt"
-                        reasons.append("Lokale oder ignorierte Inhalte, Schutzregel oder unvollständige Prüfung. Arbeitskopie behalten.")
+                        reasons.append(dm("Lokale oder ignorierte Inhalte, Schutzregel oder unvollständige Prüfung. Arbeitskopie behalten."))
                     }
                     if state.dirty > 0 {
                         verdict = "geschützt"
-                        reasons.append("Lokal geänderte oder neue Dateien · \(state.dirty) auf „\(state.branch)“.")
+                        reasons.append(dm("Lokal geänderte oder neue Dateien · \(state.dirty) auf „\(state.branch)“."))
                     } else if !state.pushed {
                         verdict = "geschützt"
-                        reasons.append("Commits auf „\(state.branch)“ liegen auf keinem Remote-Branch.")
+                        reasons.append(dm("Commits auf „\(state.branch)“ liegen auf keinem Remote-Branch."))
                     } else if verdict != "geschützt" && state.merged {
                         verdict = "neu erzeugbar"
                         let quoted = entry.path.replacingOccurrences(of:"'",with:"'\\''")
                         if !state.common.isEmpty && state.common != entry.path && validAgentPath(state.common) && validAgentPath(entry.path) {
                             command = "git -C '" + state.common.replacingOccurrences(of:"'",with:"'\\''") + "' worktree remove '" + quoted + "'"
                         }
-                        reasons.append("Keine lokalen Änderungen. Der Stand liegt im Remote-Repository und ist bereits im Hauptbranch enthalten.")
+                        reasons.append(dm("Keine lokalen Änderungen. Der Stand liegt im Remote-Repository und ist bereits im Hauptbranch enthalten."))
                     } else if verdict != "geschützt" {
-                        reasons.append("Keine lokalen Änderungen. Der Stand liegt im Remote-Repository. „\(state.branch)“ ist noch nicht im Hauptbranch enthalten.")
+                        reasons.append(dm("Keine lokalen Änderungen. Der Stand liegt im Remote-Repository. „\(state.branch)“ ist noch nicht im Hauptbranch enthalten."))
                     }
                 } else if verdict != "geschützt" {
-                    reasons.append("Der Git-Stand ließ sich nicht lesen.")
+                    reasons.append(dm("Der Git-Stand ließ sich nicht lesen."))
                 }
                 return Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons, command: command)
             }
-            var item = measure("worktree", "worktree", "Fertige Git-Worktrees entfernen", verdict: "sichten", action: "command",
-                               reason: "Jeder Arbeitsordner gehört zu einem Branch und enthält auch installierte Pakete. Nach dem Merge können dort noch lokale Belege liegen.",
-                               step: "Entferne Worktrees nach dem Merge mit git worktree remove. Aktive und ungesicherte Worktrees bleiben geschützt.",
-                               how: ["Warte die Abnahme ab. Entferne den Worktree nur mit Git und nur, wenn er keine lokalen oder ignorierten Dateien enthält."],
-                               consequences: "Du entfernst den Arbeitsordner samt node_modules. Branch und Commits bleiben im Repository.",
+            var item = measure("worktree", "worktree", dm("Fertige Git-Worktrees entfernen"), verdict: "sichten", action: "command",
+                               reason: dm("Jeder Arbeitsordner gehört zu einem Branch und enthält auch installierte Pakete. Nach dem Merge können dort noch lokale Belege liegen."),
+                               step: dm("Entferne Worktrees nach dem Merge mit git worktree remove. Aktive und ungesicherte Worktrees bleiben geschützt."),
+                               how: [dm("Warte die Abnahme ab. Entferne den Worktree nur mit Git und nur, wenn er keine lokalen oder ignorierten Dateien enthält.")],
+                               consequences: dm("Du entfernst den Arbeitsordner samt node_modules. Branch und Commits bleiben im Repository."),
                                members: members)
             let safe = members.filter { $0.verdict == "geschützt" }.count
-            item.evidence.append("Worktrees insgesamt · \(members.count). Davon geschützt · \(safe) (laufender Prozess, lokale Änderungen oder ungepushte Commits).")
+            item.evidence.append(dm("Worktrees insgesamt · \(members.count). Davon geschützt · \(safe) (laufender Prozess, lokale Änderungen oder ungepushte Commits)."))
             measures.append(item)
         }
 
@@ -1020,11 +1020,11 @@ final class Adviser {
                 }
                 if verdict != "geschützt", let first = serving.first {
                     verdict = "geschützt"
-                    reasons = ["\(first.name) (PID \(first.pid)) läuft im Projekt \((project as NSString).lastPathComponent)."]
+                    reasons = [dm("\(first.name) (PID \(first.pid)) läuft im Projekt \((project as NSString).lastPathComponent).")]
                 }
                 let root = ProjectRoot(entry.path)
                 if let root, !activity.users(of:root.path).isEmpty || (age(root.path,now:now) ?? 0) < quietPeriod {
-                    verdict = "geschützt"; reasons.append("Projekt aktiv oder kürzlich geändert.")
+                    verdict = "geschützt"; reasons.append(dm("Projekt aktiv oder kürzlich geändert."))
                 }
                 let locks = name == ".venv" ? ["poetry.lock","uv.lock","Pipfile.lock"] :
                     ["package-lock.json","pnpm-lock.yaml","yarn.lock","bun.lock","bun.lockb"]
@@ -1044,39 +1044,39 @@ final class Adviser {
                 if verdict == "neu erzeugbar" {
                     if ["artifacts", ".artifacts", "builds"].contains(name) {
                         verdict = "sichten"
-                        reasons.append(ignored ? "Von Git ignoriert, enthält aber Reports und Testbuilds, die du vielleicht noch brauchst."
-                                               : "Nicht von Git ignoriert. Der Ordner kann versionierte Dateien enthalten.")
+                        reasons.append(ignored ? dm("Von Git ignoriert, enthält aber Reports und Testbuilds, die du vielleicht noch brauchst.")
+                                               : dm("Nicht von Git ignoriert. Der Ordner kann versionierte Dateien enthalten."))
                     } else if (name == "module-cache" || (["node_modules", ".venv", ".next"].contains(name) && pinned)) && marker && ignored,
                               let tracked = git(project, ["ls-files", "--", name]), tracked.status == 0, tracked.text.isEmpty {
-                        reasons.append("Von Git ignoriert und vom Projekt neu erzeugbar.")
+                        reasons.append(dm("Von Git ignoriert und vom Projekt neu erzeugbar."))
                     } else if marker && ["node_modules",".venv",".next"].contains(name) && !pinned {
                         verdict = "sichten"
-                        reasons.append("Die Lockdatei fehlt. Es ist unklar, welche Versionen installiert sind.")
+                        reasons.append(dm("Die Lockdatei fehlt. Es ist unklar, welche Versionen installiert sind."))
                     } else {
                         verdict = "sichten"
-                        reasons.append("Für diesen Ordner fehlen eindeutige Belege oder er kann eigene Dateien enthalten.")
+                        reasons.append(dm("Für diesen Ordner fehlen eindeutige Belege oder er kann eigene Dateien enthalten."))
                     }
                 }
                 return Member(path: entry.path, bytes: entry.bytes, verdict: verdict, reasons: reasons,
                               label: (project as NSString).lastPathComponent + " · " + name)
             }
-            let item = measure("build", "build", "Build-Ausgaben und Pakete in Projekten", verdict: "neu erzeugbar", action: "delete",
-                               reason: "Installierte Abhängigkeiten, Build-Caches und Testausgaben in deinen Projekten.",
-                               step: "Lösche nur Ordner aus Projekten, die gerade ruhen. Projekte mit laufendem Entwicklungsserver oder Build bleiben geschützt.",
-                               how: ["Wähle die Ordner aus und bestätige die Pfade im Löschdialog.",
-                                     "Installiere die Pakete danach im Projekt neu, etwa mit pnpm install oder npm ci."],
-                               consequences: "Bevor du am Projekt weiterarbeitest, musst du die Pakete neu installieren oder das Projekt neu bauen.",
+            let item = measure("build", "build", dm("Build-Ausgaben und Pakete in Projekten"), verdict: "neu erzeugbar", action: "delete",
+                               reason: dm("Installierte Abhängigkeiten, Build-Caches und Testausgaben in deinen Projekten."),
+                               step: dm("Lösche nur Ordner aus Projekten, die gerade ruhen. Projekte mit laufendem Entwicklungsserver oder Build bleiben geschützt."),
+                               how: [dm("Wähle die Ordner aus und bestätige die Pfade im Löschdialog."),
+                                     dm("Installiere die Pakete danach im Projekt neu, etwa mit pnpm install oder npm ci.")],
+                               consequences: dm("Bevor du am Projekt weiterarbeitest, musst du die Pakete neu installieren oder das Projekt neu bauen."),
                                members: members)
             measures.append(item)
         }
 
         if let trash = of("trash").first, trash.bytes >= 200 * mib {
             let members = [Member(path: trash.path, bytes: trash.bytes, verdict: "sichten", reasons: [])]
-            let item = measure("trash", "trash", "Papierkorb entleeren", verdict: "sichten", action: "app",
-                               reason: "Gelöschte Dateien belegen Platz, bis der Papierkorb entleert ist.",
-                               step: "Prüfe den Inhalt im Finder und leere den Papierkorb.",
-                               how: ["Papierkorb im Dock öffnen und den Inhalt durchsehen", "Finder → Papierkorb entleeren …"],
-                               consequences: "Die Dateien sind danach endgültig gelöscht.", members: members)
+            let item = measure("trash", "trash", dm("Papierkorb entleeren"), verdict: "sichten", action: "app",
+                               reason: dm("Gelöschte Dateien belegen Platz, bis der Papierkorb entleert ist."),
+                               step: dm("Prüfe den Inhalt im Finder und leere den Papierkorb."),
+                               how: [dm("Papierkorb im Dock öffnen und den Inhalt durchsehen"), dm("Finder → Papierkorb entleeren …")],
+                               consequences: dm("Die Dateien sind danach endgültig gelöscht."), members: members)
             measures.append(item)
         }
 
@@ -1088,45 +1088,45 @@ final class Adviser {
                     guard let directory = dirByPath[hub + "/" + model.folder] else { return nil }
                     return (model, directory)
                 }
-                let basis = "Mehrere Modellversionen können dieselben Blöcke nutzen. Wie viel Platz auf dem Volume frei wird, zeigt erst die Nachmessung."
+                let basis = dm("Mehrere Modellversionen können dieselben Blöcke nutzen. Wie viel Platz auf dem Volume frei wird, zeigt erst die Nachmessung.")
                 if !rows.isEmpty, rows.count == models?.count {
                     for (model, directory) in rows {
                         let users = activity.users(of: directory.path)
                         let verdict = users.isEmpty ? "sichten" : "geschützt"
                         let member = Member(path: directory.path, bytes: directory.bytes, verdict: verdict,
                                             reasons: users, label: model.name, command: model.preview(in: hub))
-                        var item = measure("hf-model", "hf:" + directory.path, "Modell prüfen · " + model.name,
+                        var item = measure("hf-model", "hf:" + directory.path, dm("Modell prüfen · ") + model.name,
                                            verdict: verdict, action: "command",
-                                           reason: "Hugging Face führt dieses Modell im lokalen Cache.",
-                                           step: "Prüfe die Vorschau für dieses Modell im Terminal.",
-                                           how: ["Führe den angezeigten Befehl mit --dry-run aus.",
-                                                 "Wenn du das Modell entbehren kannst, prüfe die Auswahl in der Cacheverwaltung."],
-                                           consequences: "Für einen späteren Einsatz muss das Modell wieder verfügbar sein. Fertige Audiodateien im Projekt liegen außerhalb des Modellcaches.",
+                                           reason: dm("Hugging Face führt dieses Modell im lokalen Cache."),
+                                           step: dm("Prüfe die Vorschau für dieses Modell im Terminal."),
+                                           how: [dm("Führe den angezeigten Befehl mit --dry-run aus."),
+                                                 dm("Wenn du das Modell entbehren kannst, prüfe die Auswahl in der Cacheverwaltung.")],
+                                           consequences: dm("Für einen späteren Einsatz muss das Modell wieder verfügbar sein. Fertige Audiodateien im Projekt liegen außerhalb des Modellcaches."),
                                            members: [member])
-                        item.evidence = ["hf cache ls meldet " + model.size + " für " + model.name + "."]
+                        item.evidence = [dm("hf cache ls meldet ") + model.size + dm(" für ") + model.name + "."]
                         item.estimate = Estimate(low: nil, high: nil, open: true, basis: basis)
                         measures.append(item)
                     }
                 } else {
                     let list = "hf cache ls --cache-dir " + HuggingFaceModel.quotedCache(hub)
                     let member = Member(path: entry.path, bytes: entry.bytes, verdict: "sichten",
-                                        reasons: ["Der Scan misst hier den gesamten Cache."], command: list)
-                    var item = measure("hf-cache", "models:" + entry.path, "Hugging-Face-Cache prüfen",
-                                       verdict: "sichten", action: "command", reason: "Der Cache kann mehrere Modelle und weitere Downloads enthalten.",
-                                       step: "Prüfe das Modell einzeln in der Cacheverwaltung.",
-                                       how: ["Liste die Einträge mit dem angezeigten Befehl auf.",
-                                             "Prüfe vor dem Entfernen die Vorschau für das gewünschte Modell."],
-                                       consequences: "Für die nächste Nutzung brauchst du das Modell erneut.", members: [member])
-                    item.evidence = models?.map { $0.name + " · " + $0.size + " laut hf. Vorschau mit " + $0.preview(in: hub) } ?? []
+                                        reasons: [dm("Der Scan misst hier den gesamten Cache.")], command: list)
+                    var item = measure("hf-cache", "models:" + entry.path, dm("Hugging-Face-Cache prüfen"),
+                                       verdict: "sichten", action: "command", reason: dm("Der Cache kann mehrere Modelle und weitere Downloads enthalten."),
+                                       step: dm("Prüfe das Modell einzeln in der Cacheverwaltung."),
+                                       how: [dm("Liste die Einträge mit dem angezeigten Befehl auf."),
+                                             dm("Prüfe vor dem Entfernen die Vorschau für das gewünschte Modell.")],
+                                       consequences: dm("Für die nächste Nutzung brauchst du das Modell erneut."), members: [member])
+                    item.evidence = models?.map { $0.name + " · " + $0.size + dm(" laut hf. Vorschau mit ") + $0.preview(in: hub) } ?? []
                     if item.evidence.isEmpty {
                         let prefix = hub + "/models--"
                         let folders = dirByPath.keys.filter {
                             $0.hasPrefix(prefix) && !$0.dropFirst(prefix.count).contains("/")
                         }.sorted()
-                        item.evidence = ["Für einzelne Modelle liegt kein verwertbarer Bericht von hf vor."]
+                        item.evidence = [dm("Für einzelne Modelle liegt kein verwertbarer Bericht von hf vor.")]
                         for folder in folders.prefix(12) {
                             let name = String(folder.dropFirst(prefix.count)).replacingOccurrences(of: "--", with: "/")
-                            item.evidence.append("Modellordner im Scan: " + name + ". Die einzeln freigebbare Größe ist offen.")
+                            item.evidence.append(dm("Modellordner im Scan: ") + name + dm(". Die einzeln freigebbare Größe ist offen."))
                         }
                     }
                     item.estimate = Estimate(low: nil, high: nil, open: true, basis: basis)
@@ -1137,69 +1137,69 @@ final class Adviser {
             let android = entry.path.contains("/.android/") || entry.path.contains("/Android/")
             let members = [Member(path: entry.path, bytes: entry.bytes, verdict: "sichten", reasons: [])]
             let item = measure("models", "models:" + entry.path,
-                               android ? "Android-Emulatoren und Systemabbilder prüfen"
-                                       : "Lokale KI-Modelle prüfen (\(entry.path.replacingOccurrences(of: home, with: "~")))",
+                               android ? dm("Android-Emulatoren und Systemabbilder prüfen")
+                                       : dm("Lokale KI-Modelle prüfen (\(entry.path.replacingOccurrences(of: home, with: "~")))"),
                                verdict: "sichten", action: "app",
-                               reason: android ? "Virtuelle Geräte und Systemabbilder des Android-Emulators."
-                                               : "Hier liegen die heruntergeladenen Modelldaten. Du kannst sie erneut laden. Das dauert allerdings lange.",
-                               step: android ? "Entferne in Android Studio nur Geräte und Abbilder, die du nicht mehr brauchst."
-                                             : "Modelle entfernen, die du nicht mehr nutzt.",
-                               how: android ? ["Android Studio → Device Manager: virtuelles Gerät → Delete",
-                                               "Android Studio → Settings → SDK Manager → SDK Platforms: Abbilder abwählen"]
-                                            : ["Im jeweiligen Werkzeug löschen, damit dessen Index stimmt",
-                                               "Oder den Ordner des einzelnen Modells im Finder entfernen"],
-                               consequences: android ? "Du verlierst die Daten des Emulators und musst die Abbilder neu laden."
-                                                     : "Das Modell muss vor der nächsten Nutzung neu geladen werden.",
+                               reason: android ? dm("Virtuelle Geräte und Systemabbilder des Android-Emulators.")
+                                               : dm("Hier liegen die heruntergeladenen Modelldaten. Du kannst sie erneut laden. Das dauert allerdings lange."),
+                               step: android ? dm("Entferne in Android Studio nur Geräte und Abbilder, die du nicht mehr brauchst.")
+                                             : dm("Modelle entfernen, die du nicht mehr nutzt."),
+                               how: android ? [dm("Android Studio → Device Manager: virtuelles Gerät → Delete"),
+                                               dm("Android Studio → Settings → SDK Manager → SDK Platforms: Abbilder abwählen")]
+                                            : [dm("Im jeweiligen Werkzeug löschen, damit dessen Index stimmt"),
+                                               dm("Oder den Ordner des einzelnen Modells im Finder entfernen")],
+                               consequences: android ? dm("Du verlierst die Daten des Emulators und musst die Abbilder neu laden.")
+                                                     : dm("Das Modell muss vor der nächsten Nutzung neu geladen werden."),
                                members: members)
             measures.append(item)
         }
 
         if let clone = of("chrome").first {
             let members = [Member(path: clone.path, bytes: clone.bytes, verdict: "sichten",
-                                  reasons: activity.isRunning(["Google Chrome"]) ? ["Chrome läuft und nutzt eine dieser Kopien."] : [])]
-            let item = measure("chrome", "chrome", "Chrome-Kopien im temporären Bereich", verdict: "sichten", action: "none",
-                               reason: "Chrome legt beim Start eine Kopie seiner App als APFS-Klon an. Der Ordner sieht groß aus, teilt seine Blöcke aber mit der App.",
-                               step: "Nichts tun. Nach dem Beenden von Chrome und einem Neustart verschwinden alte Kopien.",
-                               how: ["Chrome beenden", "Mac neu starten, falls alte Kopien liegen bleiben"],
-                               consequences: "Keine.", members: members)
+                                  reasons: activity.isRunning(["Google Chrome"]) ? [dm("Chrome läuft und nutzt eine dieser Kopien.")] : [])]
+            let item = measure("chrome", "chrome", dm("Chrome-Kopien im temporären Bereich"), verdict: "sichten", action: "none",
+                               reason: dm("Chrome legt beim Start eine Kopie seiner App als APFS-Klon an. Der Ordner sieht groß aus, teilt seine Blöcke aber mit der App."),
+                               step: dm("Nichts tun. Nach dem Beenden von Chrome und einem Neustart verschwinden alte Kopien."),
+                               how: [dm("Chrome beenden"), dm("Mac neu starten, falls alte Kopien liegen bleiben")],
+                               consequences: dm("Keine."), members: members)
             measures.append(item)
         }
 
         if let vm = of("vm").first {
             let running = activity.isRunning(["Claude.app", "Claude"])
             let members = [Member(path: vm.path, bytes: vm.bytes, verdict: running ? "geschützt" : "sichten",
-                                  reasons: running ? ["Claude läuft und nutzt das VM-Image."] : ["Claude lädt das Image bei Bedarf neu."])]
-            var item = measure("vm", "vm", "VM-Image von Claude", verdict: running ? "geschützt" : "sichten", action: "none",
-                               reason: "Systemabbild der lokalen Arbeitsumgebung von Claude.",
-                               step: "Behalte das Systemabbild, solange du die Umgebung nutzt.",
-                               how: ["Claude verwaltet das Image selbst und lädt es bei Bedarf neu"],
-                               consequences: "Nach dem Löschen lädt Claude rund 1 GB neu und entpackt das Image wieder.", members: members)
-            item.estimate = Estimate(low: nil, high: vm.bytes, open: true, basis: "Wie viel Platz du sparst, ist offen. Claude legt das Systemabbild bei Bedarf neu an.")
+                                  reasons: running ? [dm("Claude läuft und nutzt das VM-Image.")] : [dm("Claude lädt das Image bei Bedarf neu.")])]
+            var item = measure("vm", "vm", dm("VM-Image von Claude"), verdict: running ? "geschützt" : "sichten", action: "none",
+                               reason: dm("Systemabbild der lokalen Arbeitsumgebung von Claude."),
+                               step: dm("Behalte das Systemabbild, solange du die Umgebung nutzt."),
+                               how: [dm("Claude verwaltet das Image selbst und lädt es bei Bedarf neu")],
+                               consequences: dm("Nach dem Löschen lädt Claude rund 1 GB neu und entpackt das Image wieder."), members: members)
+            item.estimate = Estimate(low: nil, high: vm.bytes, open: true, basis: dm("Wie viel Platz du sparst, ist offen. Claude legt das Systemabbild bei Bedarf neu an."))
             measures.append(item)
         }
 
         // Swap lives on its own APFS volume and shares the container's free space.
         var notes: [String] = []
-        if scan.exportsLimited == true { notes.append("Mehr als 4.096 große Exportdateien. Die Liste unter „Pfade einzeln prüfen“ kann unvollständig sein.") }
+        if scan.exportsLimited == true { notes.append(dm("Mehr als 4.096 große Exportdateien. Die Liste unter „Pfade einzeln prüfen“ kann unvollständig sein.")) }
         if let swap = scan.system?.volumes?.first(where: { $0.role == "VM" }), swap.bytes >= 4 * gb {
-            var item = measure("swap", "swap", "Swap durch Neustart freigeben", verdict: "neu erzeugbar", action: "restart",
-                               reason: "macOS lagert Teile des Arbeitsspeichers auf das VM-Volume aus. Dieses teilt sich den freien Platz mit dem Datenvolume.",
-                               step: "Beende Apps, die viel Arbeitsspeicher brauchen, und starte den Mac neu.",
-                               how: ["Aktivitätsanzeige → Speicher: größte Verbraucher beenden", "Apple-Menü → Neustart"],
-                               consequences: "Offene Apps und Sitzungen starten neu. Unter Last wächst der Swap wieder.", members: [])
+            var item = measure("swap", "swap", dm("Swap durch Neustart freigeben"), verdict: "neu erzeugbar", action: "restart",
+                               reason: dm("macOS lagert Teile des Arbeitsspeichers auf das VM-Volume aus. Dieses teilt sich den freien Platz mit dem Datenvolume."),
+                               step: dm("Beende Apps, die viel Arbeitsspeicher brauchen, und starte den Mac neu."),
+                               how: [dm("Aktivitätsanzeige → Speicher: größte Verbraucher beenden"), dm("Apple-Menü → Neustart")],
+                               consequences: dm("Offene Apps und Sitzungen starten neu. Unter Last wächst der Swap wieder."), members: [])
             item.bytes = swap.bytes
             item.estimate = Estimate(low: nil, high: max(0, swap.bytes - gb), open: true,
-                                     basis: "Wie viel Platz du sparst, ist offen. Nach dem Neustart legt macOS wieder Swap an, meist etwa 1 GB.")
-            item.evidence.append("VM-Volume \(swap.id) belegt \(format(swap.bytes)).")
+                                     basis: dm("Wie viel Platz du sparst, ist offen. Nach dem Neustart legt macOS wieder Swap an, meist etwa 1 GB."))
+            item.evidence.append(dm("VM-Volume \(swap.id) belegt \(format(swap.bytes))."))
             measures.append(item)
         }
         let snapshots = scan.system?.snapshots ?? []
         if !snapshots.isEmpty {
             let fixed = snapshots.filter { $0.purgeable == false || $0.name.hasPrefix("com.apple.os.update") }.count
-            notes.append("Lokale Snapshots mit älteren Datenblöcken · \(snapshots.count)" + (fixed > 0 ? ". Davon für macOS-Updates reserviert und nicht von Hand löschbar · \(fixed)" : "") + ". Solange ein Snapshot Daten einer gelöschten Datei enthält, bleibt ihr Platz belegt.")
+            notes.append(dm("Lokale Snapshots mit älteren Datenblöcken · \(snapshots.count)") + (fixed > 0 ? dm(". Davon für macOS-Updates reserviert und nicht von Hand löschbar · \(fixed)") : "") + dm(". Solange ein Snapshot Daten einer gelöschten Datei enthält, bleibt ihr Platz belegt."))
         }
         if let deleted = scan.system?.deleted, deleted.reduce(0, { $0 + $1.bytes }) >= gb {
-            notes.append("Gelöschte, noch geöffnete Dateien belegen \(format(deleted.reduce(0) { $0 + $1.bytes })). Der Platz wird frei, wenn die Prozesse enden.")
+            notes.append(dm("Gelöschte, noch geöffnete Dateien belegen \(format(deleted.reduce(0) { $0 + $1.bytes })). Der Platz wird frei, wenn die Prozesse enden."))
         }
 
         let manifestEnd = Date().addingTimeInterval(max(30,budget))
@@ -1215,7 +1215,7 @@ final class Adviser {
                       let hash, !recent,
                       measures[index].members[row].manifest.map({ $0 == hash }) ?? true else {
                     measures[index].members[row].verdict = "geschützt"
-                    measures[index].members[row].reasons = [recent ? "In diesem Ordner wurden kürzlich Dateien geändert. Ruhezeit abwarten." : Date() >= manifestEnd ? "Zeitlimit erreicht. Diesen Pfad einzeln prüfen und erneut messen." : "Zusätzliche Dateien, Verknüpfungen oder eine Lücke in der Prüfung. Ordner behalten."]
+                    measures[index].members[row].reasons = [recent ? dm("In diesem Ordner wurden kürzlich Dateien geändert. Ruhezeit abwarten.") : Date() >= manifestEnd ? dm("Zeitlimit erreicht. Diesen Pfad einzeln prüfen und erneut messen.") : dm("Zusätzliche Dateien, Verknüpfungen oder eine Lücke in der Prüfung. Ordner behalten.")]
                     continue
                 }
                 measures[index].members[row].manifest = hash
@@ -1235,7 +1235,7 @@ final class Adviser {
                     let path = measures[i].members[j].path
                     guard exclusions.matches(path) else { continue }
                     measures[i].members[j].verdict = "geschützt"
-                    measures[i].members[j].reasons = ["Verknüpfung, versionierte Inhalte oder offene Git-Prüfung. Vor dem Aufräumen den Projektbestand prüfen."]
+                    measures[i].members[j].reasons = [dm("Verknüpfung, versionierte Inhalte oder offene Git-Prüfung. Vor dem Aufräumen den Projektbestand prüfen.")]
                     measures[i].members[j].privateBytes = nil
                     measures[i].members[j].command = nil
                 }
@@ -1267,14 +1267,14 @@ final class Adviser {
                 var decision = protection.decision(item.path, kind: group.kind, eligible: item.verdict == "neu erzeugbar")
                 var reason = protection.reason(for: item.path)
                 if reason == nil && decision.verdict == "protected" && item.verdict == "neu erzeugbar" {
-                    reason = decision.retryAfter.map { "Später prüfen, ab " + clock($0, day: true) } ?? "Durch eine Schutzregel gesperrt."
+                    reason = decision.retryAfter.map { dm("Später prüfen, ab ") + clock($0, day: true) } ?? dm("Durch eine Schutzregel gesperrt.")
                 }
                 if (raw.policyRevision ?? 0) != protection.policyRevision {
-                    reason = "Schutz geändert. Belege neu prüfen."
+                    reason = dm("Schutz geändert. Belege neu prüfen.")
                 }
                 if reason == nil && item.verdict == "neu erzeugbar",
                    item.stamp == nil || DirectoryStamp.read(item.path) != item.stamp {
-                    reason = "Ordner fehlt oder hat sich seit der Prüfung geändert. Erneut messen."
+                    reason = dm("Ordner fehlt oder hat sich seit der Prüfung geändert. Erneut messen.")
                 }
                 if let reason {
                     if decision.verdict != "protected" { decision = PolicyDecision(verdict: "protected", reasonCodes: ["stale"]) }
@@ -1369,18 +1369,18 @@ extension Adviser {
             if let item, Discovery.reviewKinds.contains(item.kind) {
                 reasons = item.member.reasons
             } else if changed {
-                reasons = ["Kein unveränderter, direkter Ordnerpfad. Prüfe den Pfad im Finder."]
+                reasons = [dm("Kein unveränderter, direkter Ordnerpfad. Prüfe den Pfad im Finder.")]
             } else if let item, item.action == "delete" {
                 reasons = item.member.reasons.isEmpty
-                    ? [canDelete ? "Für den Löschdialog geeignet. DiskMoth prüft den Pfad vor dem Löschen erneut."
-                                 : "Für diesen Ordner fehlen belastbare Belege."]
+                    ? [canDelete ? dm("Für den Löschdialog geeignet. DiskMoth prüft den Pfad vor dem Löschen erneut.")
+                                 : dm("Für diesen Ordner fehlen belastbare Belege.")]
                     : item.member.reasons
             } else if let item {
-                reasons = item.member.reasons + ["Verwalte den Ordner im zuständigen Werkzeug."]
+                reasons = item.member.reasons + [dm("Verwalte den Ordner im zuständigen Werkzeug.")]
             } else {
-                if privateAgentPath(path) { reasons = ["Persönlicher oder verwalteter Bereich. Behalten."] }
-                else if scan.entries.contains(where:{ $0.path == path }) { reasons = ["Im Scan erfasst. Für diesen Pfad fehlt eine sichere Löschregel."] }
-                else { reasons = ["Kein Einzeleintrag im Scan. Erneut messen oder die Größe des Pfads prüfen."] }
+                if privateAgentPath(path) { reasons = [dm("Persönlicher oder verwalteter Bereich. Behalten.")] }
+                else if scan.entries.contains(where:{ $0.path == path }) { reasons = [dm("Im Scan erfasst. Für diesen Pfad fehlt eine sichere Löschregel.")] }
+                else { reasons = [dm("Kein Einzeleintrag im Scan. Erneut messen oder die Größe des Pfads prüfen.")] }
             }
             return CleanupCheck(path: path, checkedAt: epoch(), scanAt: scan.at, bytes: item?.member.bytes,
                                 eligibleForDialog: canDelete, reasons: reasons, kind: item?.kind,
@@ -1398,7 +1398,7 @@ func removeConfirmed(_ paths: [String], checks: [CleanupCheck],
     var refused: [String: String] = [:]
     for path in paths {
         guard let check = checks.first(where: { $0.path == path }), check.eligibleForDialog else {
-            refused[path] = checks.first { $0.path == path }?.reasons.first ?? "Für diesen Pfad fehlt die erneute Prüfung."
+            refused[path] = checks.first { $0.path == path }?.reasons.first ?? dm("Für diesen Pfad fehlt die erneute Prüfung.")
             continue
         }
         let list = Protection.read(now:now())
@@ -1406,11 +1406,11 @@ func removeConfirmed(_ paths: [String], checks: [CleanupCheck],
         guard let kind = check.kind, list.decision(path, kind: kind, eligible: true).verdict == "candidate",
               stillValid(), let hash = check.manifest,
               (try? TreeManifest.read(path, kind:kind, remember:{ records.append($0) })) == hash else {
-            refused[path] = list.reason(for: path) ?? "Schutz oder Inhalt geändert."
+            refused[path] = list.reason(for: path) ?? dm("Schutz oder Inhalt geändert.")
             continue
         }
         guard let original = stamps[path], DirectoryStamp.read(path) == original, stillValid() else {
-            refused[path] = "Der Ordner hat sich seit der Bestätigung geändert."
+            refused[path] = dm("Der Ordner hat sich seit der Bestätigung geändert.")
             continue
         }
         do {

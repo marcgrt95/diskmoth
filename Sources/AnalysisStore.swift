@@ -63,7 +63,7 @@ extension AgentStore {
             SELECT projectID FROM sessions WHERE projectID=? OR project=?
             UNION SELECT projectID FROM outcomes WHERE projectID=? OR project=?
             """,[name,name,name,name]).map { $0[0] }
-        guard ids.count <= 1 else { throw AgentError("ambiguous","Eindeutige projectID aus runs verwenden.",4,"runs") }
+        guard ids.count <= 1 else { throw AgentError("ambiguous",dm("Eindeutige projectID aus runs verwenden."),4,"runs") }
         return ids.first
     }
 }

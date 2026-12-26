@@ -26,7 +26,7 @@ enum StackList {
         }
         let data = Data(text.utf8)
         let fd = openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0o600)
-        guard fd >= 0 else { throw AgentError(errno == ENOSPC || errno == EDQUOT ? "disk_full":"store_unavailable","DiskMoth konnte die Liste zum Löschen nicht speichern.",4) }
+        guard fd >= 0 else { throw AgentError(errno == ENOSPC || errno == EDQUOT ? "disk_full":"store_unavailable",dm("DiskMoth konnte die Liste zum Löschen nicht speichern."),4) }
         defer { close(fd) }
         let done = data.withUnsafeBytes { raw -> Bool in
             var at = 0
@@ -41,7 +41,7 @@ enum StackList {
         guard done else {
             let full = errno == ENOSPC || errno == EDQUOT
             unlinkat(dir,name,0)
-            throw AgentError(full ? "disk_full":"store_unavailable","DiskMoth konnte die Liste zum Löschen nicht speichern.",4)
+            throw AgentError(full ? "disk_full":"store_unavailable",dm("DiskMoth konnte die Liste zum Löschen nicht speichern."),4)
         }
         return digest([text])
     }
@@ -222,7 +222,7 @@ final class StackRun {
                         confirm: (StackPackage) -> Bool,cancelled: @escaping () -> Bool = { false },
                         deadline: Int? = nil,progress: @escaping (Step) -> Void = { _ in },checkpoint: @escaping Checkpoint = { _,_,_ in }) throws -> Report? {
         guard package.sound, !package.isEmpty, package.units.count <= maximum, [.pile,.product].contains(package.stack.sign) else {
-            throw AgentError("package_invalid","Dieses Paket lässt sich nicht prüfen.",4)
+            throw AgentError("package_invalid",dm("Dieses Paket lässt sich nicht prüfen."),4)
         }
         let run = try StackRun(db,service,verify:verify,cancelled:cancelled,deadline:deadline,progress:progress,checkpoint:checkpoint)
         guard try db.revision() == package.revision else { throw changedRules }
@@ -242,7 +242,7 @@ final class StackRun {
         guard try db.revision() == package.revision else { throw changedRules }
         return try run.start(shown)
     }
-    private static let changedRules = AgentError("policy_changed","Die Schutzregeln haben sich geändert. Prüfe die Auswahl erneut.",4)
+    private static let changedRules = AgentError("policy_changed",dm("Die Schutzregeln haben sich geändert. Prüfe die Auswahl erneut."),4)
 
     private func step(_ phase: Step.Phase,_ done: Int,_ count: Int? = nil) {
         progress(Step(phase:phase,done:done,total:count ?? total,bytes:report.bytes))
@@ -287,7 +287,7 @@ final class StackRun {
     /// The witness may be an archive that the package does not name as staying.
     private func needed(_ unit: StackUnit) throws -> [StackStay] {
         guard let witness = unit.witness, let seal = unit.witnessSeal, !staying.contains(where:{ $0.path == witness && $0.whole }) else { return staying }
-        guard let object = StackObject.at(AT_FDCWD,witness) else { throw AgentError("witness_changed","Die Fassung zum Vergleichen fehlt.",4) }
+        guard let object = StackObject.at(AT_FDCWD,witness) else { throw AgentError("witness_changed",dm("Die Fassung zum Vergleichen fehlt."),4) }
         return staying+[StackStay(witness,true,look:object.key(stage.volume)+seal)]
     }
     private var expired: Bool { deadline.map { service.clock() >= $0 } ?? false }
@@ -359,7 +359,7 @@ final class StackRun {
         } catch {
             // The journal decides per unit. An error never moves another one here.
             try? Self.recover(db,archive:service.archive,plan:plan)
-            throw error as? AgentError ?? AgentError("needs_recovery","Das Löschen wurde unterbrochen. DiskMoth schließt es beim nächsten Start ab.",4)
+            throw error as? AgentError ?? AgentError("needs_recovery",dm("Das Löschen wurde unterbrochen. DiskMoth schließt es beim nächsten Start ab."),4)
         }
         try finish()
         return report

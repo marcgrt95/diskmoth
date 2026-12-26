@@ -8,7 +8,7 @@ extension StorageService {
         let db = try AgentStore(archive.folder,write:operation.writes)
         switch operation {
         case .refresh:
-            guard let at = archive.latest()?.at else { throw AgentError("scan_missing","Vollscan fehlt.") }
+            guard let at = archive.latest()?.at else { throw AgentError("scan_missing",dm("Vollscan fehlt.")) }
             guard try db.connected(archive) else { throw AgentError.noApp }
             let id = try db.refresh(scanAt:at,now:now)
             try db.signal()
@@ -87,12 +87,12 @@ extension StorageService {
             guard args.kind != nil, args.project != nil else { throw AgentError.invalid }
             selected = available.filter { $0.matches(args) && $0.option.suggested }
             if let worktree = args.worktree, Set(selected.compactMap { $0.project?.path }).count > 1 {
-                throw AgentError("ambiguous","Mehrere Arbeitsordner für \(worktree). Kandidaten einzeln wählen. " +
+                throw AgentError("ambiguous",dm("Mehrere Arbeitsordner für \(worktree). Kandidaten einzeln wählen. ") +
                                  selected.prefix(10).map(\.id).joined(separator:" "),4,"candidates")
             }
         }
-        guard !selected.isEmpty else { throw AgentError("empty_selection","Kein passender Vorschlag.",3,"candidates") }
-        guard selected.count <= 100 else { throw AgentError("narrow_selection","Höchstens 100 Ordner auswählen.",2) }
+        guard !selected.isEmpty else { throw AgentError("empty_selection",dm("Kein passender Vorschlag."),3,"candidates") }
+        guard selected.count <= 100 else { throw AgentError("narrow_selection",dm("Höchstens 100 Ordner auswählen."),2) }
         let checks = adviser.checkCleanup(selected.map(\.path),scan:scan,free:v.free ?? 0)
         var items: [PreparedPlan.Item] = [], refused: [PreparedPlan.Refusal] = []
         for (c,check) in zip(selected,checks) {
@@ -132,9 +132,9 @@ extension AgentStore {
         let tag = (try? String(contentsOf: directory.appendingPathComponent("owner"),encoding:.utf8)) ?? ""
         // The entry still names an earlier run. The app measures already and takes the store next.
         guard tag.hasSuffix("/\(pid)") else {
-            throw AgentError("busy","DiskMoth läuft, hat den Auftragsspeicher aber noch nicht übernommen. Gleich noch einmal versuchen.",4)
+            throw AgentError("busy",dm("DiskMoth läuft, hat den Auftragsspeicher aber noch nicht übernommen. Gleich noch einmal versuchen."),4)
         }
-        guard tag == ownerTag(pid) else { throw AgentError("version_mismatch","Andere App-Version oder anderes Archiv.") }
+        guard tag == ownerTag(pid) else { throw AgentError("version_mismatch",dm("Andere App-Version oder anderes Archiv.")) }
         return true
     }
 }

@@ -152,7 +152,7 @@ final class StackJudge {
             guard package.sound else { throw AgentError.conflict }
             result[keep] = package
         }
-        if cancelled() { throw AgentError("cancelled","Die Prüfung wurde beendet.",4) }
+        if cancelled() { throw AgentError("cancelled",dm("Die Prüfung wurde beendet."),4) }
         return result
     }
 
@@ -162,10 +162,10 @@ final class StackJudge {
         let live = members(stack), at = epoch()
         guard !paths.isEmpty, paths.count <= 500, Set(paths).count == paths.count, stack.sign == .pile || stack.sign == .product,
               Set(paths).isSubset(of:Set(live.map(\.path))) else {
-            throw AgentError("changed","Die Auswahl passt nicht mehr zum Stapel. Wähle die Pakete noch einmal aus.",4)
+            throw AgentError("changed",dm("Die Auswahl passt nicht mehr zum Stapel. Wähle die Pakete noch einmal aus."),4)
         }
         guard !Self.record(stack.place) else {
-            throw AgentError("client_history","Hier liegt der Verlauf deiner Aufgaben. Verwalte ihn im jeweiligen Programm.",4)
+            throw AgentError("client_history",dm("Hier liegt der Verlauf deiner Aufgaben. Verwalte ihn im jeweiligen Programm."),4)
         }
         var gate = try StackGate(v,db:db)
         gate.observe(paths)
@@ -191,7 +191,7 @@ final class StackJudge {
         }
         let gain = units.isEmpty ? nil:try SetGain.read(units.map(\.path),cancelled:cancelled)
         let going = Set(units.map(\.path)), (only,twins,blind) = alone(units.map(\.path),live.map(\.path).filter { !going.contains($0) })
-        if cancelled() { throw AgentError("cancelled","Die Prüfung wurde beendet.",4) }
+        if cancelled() { throw AgentError("cancelled",dm("Die Prüfung wurde beendet."),4) }
         var package = StackPackage(stack:stack,units:units,gain:gain?.gain ?? 0,possible:gain?.possible ?? 0,
                                    held:held,kept:newest.sorted(),unique:Array((blind+only.map(\.path)).prefix(200)),uniqueCount:blind.count+only.count,keep:keep,at:at,revision:gate.revision)
         package.twins = twins

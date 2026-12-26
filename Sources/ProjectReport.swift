@@ -101,11 +101,11 @@ struct ProjectSample {
                 switch word {
                 case ".git": key = "Git"
                 case ".godot" where index + 1 < relative.count && relative[index+1] == "imported":
-                    if index + 2 == relative.count { parts[root.path, default: [:]]["Godot-Importe", default: 0] += entry.bytes }
+                    if index + 2 == relative.count { parts[root.path, default: [:]][dm("Godot-Importe"), default: 0] += entry.bytes }
                     break folders
-                case "node_modules", ".venv", "Pods", ".gradle": key = "Pakete und Umgebungen"
+                case "node_modules", ".venv", "Pods", ".gradle": key = dm("Pakete und Umgebungen")
                 case "builds", ".build", "build", ".next", "dist", ".turbo", "DerivedData": key = "Builds"
-                case "review", "test-results", "playwright-report", "blob-report", "artifacts", ".artifacts", "coverage": key = "Prüfausgaben"
+                case "review", "test-results", "playwright-report", "blob-report", "artifacts", ".artifacts", "coverage": key = dm("Prüfausgaben")
                 default: continue
                 }
                 if index + 1 == relative.count { parts[root.path, default: [:]][key, default: 0] += entry.bytes }
@@ -115,7 +115,7 @@ struct ProjectSample {
         for path in Array(sizes.keys) {
             var classified = parts[path] ?? [:]
             let rest = sizes[path]!.bytes - classified.values.reduce(0, +)
-            if rest > 0 { classified["Weitere Dateien"] = rest }
+            if rest > 0 { classified[dm("Weitere Dateien")] = rest }
             sizes[path]?.parts = classified
         }
     }
@@ -306,28 +306,28 @@ struct ProjectWatch: Codable {
 }
 
 func printProjects(_ report: ProjectReport, project: String?, cleanup: CleanupPlan?) {
-    print("DiskMoth · Projektordner am \(clock(report.to, day: true)) · \(report.scans) Vollscans")
+    print(dm("DiskMoth · Projektordner am \(clock(report.to, day: true)) · \(report.scans) Vollscans"))
     if let from = report.from {
-        print("Belegte Blöcke von \(clock(from, day: true)) bis \(clock(report.to, day: true)). ≈ steht für fehlende Einzelwerte.")
+        print(dm("Belegte Blöcke von \(clock(from, day: true)) bis \(clock(report.to, day: true)). ≈ steht für fehlende Einzelwerte."))
     } else {
-        print("Für den Vergleich fehlen zwei vollständige Messungen im Zeitraum.")
+        print(dm("Für den Vergleich fehlen zwei vollständige Messungen im Zeitraum."))
     }
-    if cleanup == nil { print("Für diesen Scan fehlen aktuelle Belege für die Löschprüfung.") }
+    if cleanup == nil { print(dm("Für diesen Scan fehlen aktuelle Belege für die Löschprüfung.")) }
     for row in report.rows where project == nil || row.project == project {
-        print("\n\(row.project) · \(format(row.bytes)) erfasst · \(row.approximate ? "≈ " : "")\(format(row.delta, signed: true)) · \(row.excluded) Ordner ohne vollständige Messung")
+        print(dm("\n\(row.project) · \(format(row.bytes)) erfasst · \(row.approximate ? "≈ " : "")\(format(row.delta, signed: true)) · \(row.excluded) Ordner ohne vollständige Messung"))
         if let jump = row.jump {
-            print("  Größter Sprung · \(format(jump.gain, signed: true)) von \(clock(jump.from, day: true)) bis \(clock(jump.to, day: true))")
+            print(dm("  Größter Sprung · \(format(jump.gain, signed: true)) von \(clock(jump.from, day: true)) bis \(clock(jump.to, day: true))"))
         }
         for part in row.parts {
             print("  \(part.name) · \(format(part.bytes)) · \(format(part.delta, signed: true))")
         }
         let options = cleanup?.options.filter { ProjectRoot($0.path)?.name == row.project && $0.suggested } ?? []
         if !options.isEmpty {
-            print("  Vorschlag zur Prüfung · \(options.count) Ordner · \(format(options.compactMap(\.privateBytes).reduce(0,+))) privat")
+            print(dm("  Vorschlag zur Prüfung · \(options.count) Ordner · \(format(options.compactMap(\.privateBytes).reduce(0,+))) privat"))
         }
         if project != nil {
             for place in row.locations {
-                print("  \(place.path) · \(format(place.bytes)) · \(place.approximate ? "≈ " : "")\(format(place.delta, signed: true))\(place.incomplete ? " · Messlücke" : "")")
+                print("  \(place.path) · \(format(place.bytes)) · \(place.approximate ? "≈ " : "")\(format(place.delta, signed: true))\(place.incomplete ? dm(" · Messlücke") : "")")
             }
         }
     }

@@ -113,7 +113,7 @@ extension ProviderRegistry {
         let row = rows[0], id = subject(first,db)
         body["decision"] = details ? Decision.make(id,row["observedAt"] as? Int,row["state"] as! String,row["reasonCode"] as! String,
             row["guidance"] as! String,row,next:(row["actionID"] as? String).flatMap { Decision.read(.receipt,["id":$0]) }) :
-            Decision.make("providers",rows.compactMap{$0["observedAt"] as? Int}.max(),"overview","managed","App-Angaben zählen getrennt von geprüften Löschvorschlägen.",["count":rows.count])
+            Decision.make("providers",rows.compactMap{$0["observedAt"] as? Int}.max(),"overview","managed",dm("App-Angaben zählen getrennt von geprüften Löschvorschlägen."),["count":rows.count])
         return AgentResponse(body)
     }
 
@@ -182,7 +182,7 @@ extension AgentStore {
         let state = waiting ? "waiting":steps.allSatisfy { $0["state"] as? String == "applied" } ? "applied":"partial"
         let check = !waiting && points.count == 2 ? (points.last?["at"] as? Int).map{$0+300}:nil
         let fields: JSONObject = ["actionID":id,"basis":"user_report","netFreeDeltaBytes":nullable(waiting ? nil:net),"steps":steps]
-        return ["decision":Decision.make(id,points.last?["at"] as? Int,state,"user_report","Foto-Cache und Limit laut manueller Ablesung.",fields,check:check),
+        return ["decision":Decision.make(id,points.last?["at"] as? Int,state,"user_report",dm("Foto-Cache und Limit laut manueller Ablesung."),fields,check:check),
                 "actionID":id,"items":steps,"total":steps.count,"readings":points,"steps":steps,"netFreeDeltaBytes":nullable(waiting ? nil:net)]
     }
 }
@@ -195,7 +195,7 @@ extension ProviderRegistry {
         let socket = NSHomeDirectory()+"/.docker/run/docker.sock"
         var st = stat()
         guard lstat(socket,&st)==0, st.st_mode & S_IFMT == S_IFSOCK, st.st_uid == getuid(),
-              let cli = execute(path,["--host","unix://"+socket,"system","df","--format","{{.Type}}: {{.Size}}, davon freigebbar {{.Reclaimable}}"],
+              let cli = execute(path,["--host","unix://"+socket,"system","df","--format",dm("{{.Type}}: {{.Size}}, davon freigebbar {{.Reclaimable}}")],
                 timeout:3,cwd:"/",outputLimit:1048576,environment:["HOME":"/var/empty","PATH":"/usr/bin:/bin","DOCKER_CONFIG":"/var/empty"],clean:true),
               cli.status == 0, let data = String(data:cli.output,encoding:.utf8) else { return nil }
         return validatedDocker(data)
@@ -262,6 +262,6 @@ extension ProviderRegistry {
                 }
             }
         }
-        return "\(revisions) Revisionen · \(refs.values.filter{$0.count>1}.count) gemeinsame Blobs · \(partial) unvollständig"
+        return dm("\(revisions) Revisionen · \(refs.values.filter{$0.count>1}.count) gemeinsame Blobs · \(partial) unvollständig")
     }
 }

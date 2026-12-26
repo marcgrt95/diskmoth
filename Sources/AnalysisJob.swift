@@ -10,12 +10,12 @@ struct AnalysisJob: Codable {
     static func enqueue(_ operation: Operation, args: AgentRequest, view: StorageView,
                         channel: SessionChannel) throws -> JSONObject {
         guard view.archive.owner() != nil else { throw AgentError.noApp }
-        guard let scan = view.scan else { throw AgentError("scan_missing","Vollscan fehlt.") }
+        guard let scan = view.scan else { throw AgentError("scan_missing",dm("Vollscan fehlt.")) }
         guard !view.protection.unreadable, let name = args.project else { throw AgentError.invalid }
         let db = try AgentStore(view.archive.folder,write:true)
         guard try db.connected(view.archive) else { throw AgentError.noApp }
         guard let project = try db.analysisProject(name,scan:scan) else {
-            throw AgentError("project_missing","Kein bekanntes Projekt.",3,"runs")
+            throw AgentError("project_missing",dm("Kein bekanntes Projekt."),3,"runs")
         }
         let job = AnalysisJob(projectID:project,scanAt:scan.at,revision:view.protection.policyRevision,
                               budgetMiB:args.budgetMiB ?? 2048,resume:args.resume)
@@ -35,7 +35,7 @@ struct AnalysisJob: Codable {
         try db.transaction {
             guard let row = try db.rows("SELECT type,ownerDigest,revision FROM jobs WHERE id=? AND archiveID=?",
                                          [id,db.archiveID]).first, kinds.contains(row[0]), row[1] == owner else {
-                throw AgentError("not_owner","Nur eigene Analyseaufträge können abgebrochen werden.",4)
+                throw AgentError("not_owner",dm("Nur eigene Analyseaufträge können abgebrochen werden."),4)
             }
             try db.run("""
                 UPDATE jobs SET state='cancelled',revision=revision+1 WHERE id=? AND revision=?
@@ -123,7 +123,7 @@ struct AnalysisJob: Codable {
             let report = try worker.build(roots:roots,scanAt:scanAt,now:view.now,resume:resume,candidates:candidates)
             packages = worker.packages
             index = try encoded(report)
-            guard (index?.utf8.count ?? 0) <= 4*1024*1024 else { throw AgentError("index_limit","Zu viele Treffer.",4) }
+            guard (index?.utf8.count ?? 0) <= 4*1024*1024 else { throw AgentError("index_limit",dm("Zu viele Treffer."),4) }
             result = report.summary
             result["next"] = "duplicates"
             if roots.isEmpty { result["reason"] = "no_eligible_outputs" }
@@ -159,7 +159,7 @@ extension AgentStore {
                 guard let root = ProjectRoot(entry.path), "inventory_"+digest([archiveID,root.name]) == id else { return nil }
                 return root.path
             })
-            guard roots.count <= 1 else { throw AgentError("ambiguous","Zuerst Projekt über eine Session zuordnen.",4) }
+            guard roots.count <= 1 else { throw AgentError("ambiguous",dm("Zuerst Projekt über eine Session zuordnen."),4) }
             return roots
         }
         let rows = try self.rows(AgentStore.sessionQuery+" WHERE s.projectID=? ORDER BY s.startedAt DESC",[id])

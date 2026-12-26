@@ -120,13 +120,13 @@ extension AgentStore {
         var fields = window
         for key in ["stepID","relation","deltaAllocatedBytes"] { fields[key] = first?[key] ?? NSNull() }
         let code = first?["coverage"] as? String ?? "step_missing"
-        let text = code == "shared" ? "Mehrere Schritte kommen als Schreiber infrage.":
-            code == "exact" ? "Die Ausgabe passt zum angegebenen Ziel.":"Die Messung allein belegt keinen Verursacher."
+        let text = code == "shared" ? dm("Mehrere Schritte kommen als Schreiber infrage."):
+            code == "exact" ? dm("Die Ausgabe passt zum angegebenen Ziel."):dm("Die Messung allein belegt keinen Verursacher.")
         let observed = first?["to"] as? Int ?? data["to"] as? Int ?? window["windowTo"] as? Int
         let parallel = (window["peers"] as? Int ?? 0) > 0
         let reason = parallel && first == nil ? "overlapping_runs":code
         data["decision"] = Decision.make(id,observed,parallel ? "shared":code == "exact" ? "observed":"partial",
-            reason,parallel ? "Die Kapazitätsspitze gilt für die gesamte Gruppe.":text,fields,
+            reason,parallel ? dm("Die Kapazitätsspitze gilt für die gesamte Gruppe."):text,fields,
             next:compact && observed != nil ? Decision.read(.run,["id":id]):nil)
     }
 }

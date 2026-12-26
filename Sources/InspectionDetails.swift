@@ -29,45 +29,45 @@ extension ProjectTrace {
         if !flags.isEmpty { signals = flags }
         let recommendation: (String,String)
         if let references, !references.isEmpty {
-            recommendation = ("shared","Ein anderes Projekt verweist darauf. Prüfe zuerst die betroffenen Projekte und die Verknüpfungen.")
+            recommendation = ("shared",dm("Ein anderes Projekt verweist darauf. Prüfe zuerst die betroffenen Projekte und die Verknüpfungen."))
         } else if sharedBlocks == true {
-            recommendation = ("hardlink","Mehrere Namen verweisen auf dieselben Daten. Solange einer davon bleibt, belegen die Daten weiter Platz.")
+            recommendation = ("hardlink",dm("Mehrere Namen verweisen auf dieselben Daten. Solange einer davon bleibt, belegen die Daten weiter Platz."))
         } else if git == "unknown" {
-            recommendation = ("git_unknown","DiskMoth konnte den Git-Index nicht vollständig prüfen. Kläre den Git-Stand und miss erneut.")
+            recommendation = ("git_unknown",dm("DiskMoth konnte den Git-Index nicht vollständig prüfen. Kläre den Git-Stand und miss erneut."))
         } else if git == "tracked" {
-            recommendation = ("tracked","Git verwaltet hier Dateien. Prüfe die Änderungen und die Originale im Repository.")
+            recommendation = ("tracked",dm("Git verwaltet hier Dateien. Prüfe die Änderungen und die Originale im Repository."))
         } else if origin?.registration == "replaced_or_changed" || changedAfterRun == true {
-            recommendation = ("modified","Seit der Meldung haben sich die Dateien geändert. Prüfe die aktuelle Fassung einzeln.")
+            recommendation = ("modified",dm("Seit der Meldung haben sich die Dateien geändert. Prüfe die aktuelle Fassung einzeln."))
         } else if origin?.conflicts != nil {
-            recommendation = ("ambiguous","Es gibt mehrere Meldungen oder die Läufe überschneiden sich. Prüfe einzeln, welche Ausgabe zu welchem Lauf gehört.")
+            recommendation = ("ambiguous",dm("Es gibt mehrere Meldungen oder die Läufe überschneiden sich. Prüfe einzeln, welche Ausgabe zu welchem Lauf gehört."))
         } else if origin?.review == "pending" {
-            recommendation = ("pending","Die Abnahme dieser Ausgabe steht noch aus.")
+            recommendation = ("pending",dm("Die Abnahme dieser Ausgabe steht noch aus."))
         } else if matches("failed") {
-            recommendation = ("interrupted","Der Lauf endete ohne Erfolg. Prüfe, ob du die Zwischenstände für die Fehlersuche brauchst.")
+            recommendation = ("interrupted",dm("Der Lauf endete ohne Erfolg. Prüfe, ob du die Zwischenstände für die Fehlersuche brauchst."))
         } else if matches("superseded") {
-            recommendation = ("newer","Es gibt eine neuere Ausgabe derselben Aufgabe. Prüfe, ob beide Versionen vollständig und abgenommen sind.")
+            recommendation = ("newer",dm("Es gibt eine neuere Ausgabe derselben Aufgabe. Prüfe, ob beide Versionen vollständig und abgenommen sind."))
         } else if temporary == true {
-            recommendation = ("copy","Das Projekt liegt außerhalb des üblichen Arbeitsordners. Sichere zuerst das Original, den Git-Stand und deine lokalen Änderungen.")
+            recommendation = ("copy",dm("Das Projekt liegt außerhalb des üblichen Arbeitsordners. Sichere zuerst das Original, den Git-Stand und deine lokalen Änderungen."))
         } else if let newerVersion {
-            recommendation = ("older_version","Auch Version "+newerVersion+" ist vorhanden. Prüfe in den Projekten und im Paketmanager, welche Version du brauchst.")
+            recommendation = ("older_version",dm("Auch Version ")+newerVersion+dm(" ist vorhanden. Prüfe in den Projekten und im Paketmanager, welche Version du brauchst."))
         } else if noProjectMatch == true {
-            recommendation = ("unmatched","DiskMoth hat kein gleichnamiges Projekt gefunden. Prüfe in Xcode, welches Projekt den Ordner nutzt. Es könnte inzwischen anders heißen.")
+            recommendation = ("unmatched",dm("DiskMoth hat kein gleichnamiges Projekt gefunden. Prüfe in Xcode, welches Projekt den Ordner nutzt. Es könnte inzwischen anders heißen."))
         } else if lacksManifest == true {
-            recommendation = ("missing_inputs","DiskMoth hat hier keine passende Paketliste oder Lockdatei gefunden. Prüfe die lokalen Pakete.")
+            recommendation = ("missing_inputs",dm("DiskMoth hat hier keine passende Paketliste oder Lockdatei gefunden. Prüfe die lokalen Pakete."))
         } else if similarExports != nil {
-            recommendation = ("similar","Die Archive sind gleich groß. Ob sie identisch sind, zeigt erst ein Vergleich des gesamten Inhalts.")
+            recommendation = ("similar",dm("Die Archive sind gleich groß. Ob sie identisch sind, zeigt erst ein Vergleich des gesamten Inhalts."))
         } else if kind == "partial" {
-            recommendation = ("download","Die Übertragung ist möglicherweise unvollständig. Prüfe im ursprünglichen Programm, ob du sie fortsetzen kannst.")
+            recommendation = ("download",dm("Die Übertragung ist möglicherweise unvollständig. Prüfe im ursprünglichen Programm, ob du sie fortsetzen kannst."))
         } else if kind == "model" {
-            recommendation = ("model","Prüfe, welche Projektdateien auf das Modell verweisen. Die Downloadquelle und die Offline-Nutzung sind unklar.")
+            recommendation = ("model",dm("Prüfe, welche Projektdateien auf das Modell verweisen. Die Downloadquelle und die Offline-Nutzung sind unklar."))
         } else if origin?.registration == "manifest_matches" {
-            recommendation = ("registered","Dateiliste und Metadaten stimmen mit der Meldung überein. Die Abnahme und die übliche Prüfung vor dem Löschen sind weiterhin nötig.")
+            recommendation = ("registered",dm("Dateiliste und Metadaten stimmen mit der Meldung überein. Die Abnahme und die übliche Prüfung vor dem Löschen sind weiterhin nötig."))
         } else if matches("sampled") && matches("unknown") {
-            recommendation = ("sampled","Die Datei war zum Schreiben geöffnet. Welcher Auftrag sie erzeugt und wie viele Bytes er geschrieben hat, bleibt offen.")
+            recommendation = ("sampled",dm("Die Datei war zum Schreiben geöffnet. Welcher Auftrag sie erzeugt und wie viele Bytes er geschrieben hat, bleibt offen."))
         } else if matches("unknown") {
-            recommendation = ("unknown","Es ist unklar, woher diese Dateien stammen. " + (ResidueReport.kinds[kind]?.last ?? "Herkunft prüfen."))
+            recommendation = ("unknown",dm("Es ist unklar, woher diese Dateien stammen. ") + (ResidueReport.kinds[kind]?.last ?? dm("Herkunft prüfen.")))
         } else {
-            recommendation = ("observed","Der Lauf hat diesen Pfad erfasst. Prüfe zuerst den Inhalt und ob du ihn wiederherstellen kannst.")
+            recommendation = ("observed",dm("Der Lauf hat diesen Pfad erfasst. Prüfe zuerst den Inhalt und ob du ihn wiederherstellen kannst."))
         }
         finding = recommendation.0
         next = recommendation.1
@@ -90,7 +90,7 @@ enum InspectionDetails {
     }
 
     static func references(_ path: String, db: AgentStore?) throws -> JSONObject {
-        guard ProjectGraph.allowed(path), let db else { throw AgentError("repo_unconfirmed","Keine bestätigten Arbeitsordner.") }
+        guard ProjectGraph.allowed(path), let db else { throw AgentError("repo_unconfirmed",dm("Keine bestätigten Arbeitsordner.")) }
         let deadline = Date().addingTimeInterval(6)
         var terms = Set([path])
         let home = scanRoot == dataRoot ? NSHomeDirectory() : readablePath(scanRoot)
@@ -141,7 +141,7 @@ enum InspectionDetails {
             }
         }
         return ["projectsChecked":checked,"filesChecked":files,"hits":hits,"skipped":skipped,
-                "limited":limited || skipped > 0 || checked == 0,"quality":"Nur Textverweise in bestätigten Projekten. Fehlende Treffer beweisen keine Nichtnutzung."]
+                "limited":limited || skipped > 0 || checked == 0,"quality":dm("Nur Textverweise in bestätigten Projekten. Fehlende Treffer beweisen keine Nichtnutzung.")]
     }
 
     private static func localFile(_ path: String, limit: Int64, deadline: Date) -> Data? {
@@ -206,7 +206,7 @@ enum InspectionDetails {
             return (hash.finalize(),file)
         }
         guard let (hashValue,version) = hash(source) else {
-            return ["state":"unavailable","checked":0,"limited":true,"next":"Größe, Zugriff und Version prüfen. Bei Änderungen neu messen."]
+            return ["state":"unavailable","checked":0,"limited":true,"next":dm("Größe, Zugriff und Version prüfen. Bei Änderungen neu messen.")]
         }
         for item in peers.prefix(32) {
             guard let (value,file) = hash(item) else { skipped += 1; continue }
@@ -216,6 +216,6 @@ enum InspectionDetails {
         guard version.current && identical.allSatisfy({ $0.current }) else { throw AgentError.conflict }
         return ["state":"compared","checked":checked,"identical":identical.prefix(5).map(\.path),"count":identical.count,
                 "limited":skipped > 0 || peers.count > 32,
-                "quality":"Vollständiger SHA-256-Vergleich dieser Dateien. Geteilte Blöcke und Löschbarkeit bleiben offen."]
+                "quality":dm("Vollständiger SHA-256-Vergleich dieser Dateien. Geteilte Blöcke und Löschbarkeit bleiben offen.")]
     }
 }

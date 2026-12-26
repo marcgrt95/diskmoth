@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>DiskMoth</string>
   <key>CFBundleIdentifier</key><string>io.github.marcgrt95.diskmoth</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>de</string><string>en</string></array>
   <key>CFBundleName</key><string>DiskMoth</string>
   <key>CFBundleDisplayName</key><string>DiskMoth</string>
   <key>CFBundlePackageType</key><string>APPL</string>

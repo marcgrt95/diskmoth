@@ -106,13 +106,13 @@ enum StackReport {
     static func read(_ db: AgentStore,_ args: AgentRequest,archive: Archive) throws -> AgentResponse {
         guard let s = source(archive) else {
             return AgentResponse(["total":0,"items":[],"nextPage":NSNull(),
-                "decision":Decision.make("stacks",nil,"index_missing","index_missing","Die Suche nach Stapeln läuft mit dem nächsten Vollscan.",["trigger":"next_scan"])])
+                "decision":Decision.make("stacks",nil,"index_missing","index_missing",dm("Die Suche nach Stapeln läuft mit dem nächsten Vollscan."),["trigger":"next_scan"])])
         }
         let binding = digest([db.archiveID,String(s.scanAt)]+s.stacks.map { $0.stack.id+($0.check?.packageID ?? "") })
         let warnings = s.current ? []:["checks_outdated"]
         if let id = args.id {
             guard let found = s.stacks.first(where:{ $0.stack.id == id || $0.check?.packageID == id }) else {
-                throw AgentError("stale","Der Stapel hat sich geändert. Übersicht neu lesen.",4)
+                throw AgentError("stale",dm("Der Stapel hat sich geändert. Übersicht neu lesen."),4)
             }
             let c = found.check
             var body = try page(c?.units ?? [],request:args,binding:binding,token:LocalToken(db.secret)) { u in
@@ -134,11 +134,11 @@ enum StackReport {
             let b = brief(archive)
             let text: String
             switch b.state {
-            case "ready": text = "Mit storage_stack_dialog und packageID legst du das Paket zur Prüfung vor. Nur der Nutzer kann es in DiskMoth bestätigen."
-            case "waiting": text = b.laterBytes > 0 ? "\(format(b.laterBytes)) werden frei, sobald die Aufgaben unter waiting fertig sind. Der Nutzer kann das Löschen in DiskMoth schon jetzt vormerken.":"Gerade ist nichts frei. Unter waiting steht, was zuerst fertig werden muss."
-            case "unchecked": text = "Stapel gefunden. DiskMoth prüft die Beweise im Hintergrund."
-            case "rules_unreadable": text = "Die Regeln für Stapel sind nicht lesbar. Bis dahin gibt es kein Paket."
-            default: text = "Keine Stapel gefunden."
+            case "ready": text = dm("Mit storage_stack_dialog und packageID legst du das Paket zur Prüfung vor. Nur der Nutzer kann es in DiskMoth bestätigen.")
+            case "waiting": text = b.laterBytes > 0 ? dm("\(format(b.laterBytes)) werden frei, sobald die Aufgaben unter waiting fertig sind. Der Nutzer kann das Löschen in DiskMoth schon jetzt vormerken."):dm("Gerade ist nichts frei. Unter waiting steht, was zuerst fertig werden muss.")
+            case "unchecked": text = dm("Stapel gefunden. DiskMoth prüft die Beweise im Hintergrund.")
+            case "rules_unreadable": text = dm("Die Regeln für Stapel sind nicht lesbar. Bis dahin gibt es kein Paket.")
+            default: text = dm("Keine Stapel gefunden.")
             }
             body["decision"] = Decision.make("stacks",b.checkedAt,b.state,b.state == "ready" ? "confirmation_required":b.state,text,
                 ["gainBytes":b.gainBytes,"gainAfterTasksBytes":b.laterBytes,"readyCount":b.readyCount,"stackCount":b.count,"confirm":"app",
@@ -165,14 +165,14 @@ enum StackReport {
         guard let id = args.id, let s = source(archive),
               let found = s.stacks.first(where:{ !$0.silent && ($0.check?.packageID == id || $0.stack.id == id && $0.stack.sign == .checkpoint) }),
               !s.rules.unreadable, s.skips[found.stack.id] == nil else {
-            throw AgentError("stale","Dieses Paket gibt es nicht mehr. Übersicht neu lesen.",4,"stacks")
+            throw AgentError("stale",dm("Dieses Paket gibt es nicht mehr. Übersicht neu lesen."),4,"stacks")
         }
         guard try db.connected(archive) else { throw AgentError.noApp }
-        if let open = StackWish.read(archive,now:now), open.packageID != id { throw AgentError("busy","In DiskMoth wartet bereits ein anderer Vorschlag auf Bestätigung.",4) }
+        if let open = StackWish.read(archive,now:now), open.packageID != id { throw AgentError("busy",dm("In DiskMoth wartet bereits ein anderer Vorschlag auf Bestätigung."),4) }
         guard commit() else { throw AgentError.timeout }
-        try StackWish(stackID:found.stack.id,packageID:id,source:["MCP","CLI"].contains(client) ? "Ein Agent":String(client.components(separatedBy:" · ")[0].prefix(40)),at:now).save(archive)
+        try StackWish(stackID:found.stack.id,packageID:id,source:["MCP","CLI"].contains(client) ? dm("Ein Agent"):String(client.components(separatedBy:" · ")[0].prefix(40)),at:now).save(archive)
         try db.signal()
         return AgentResponse(["packageID":id,"stackID":found.stack.id,"state":"offered","expiresAt":now+StackWish.life,
-                              "summary":"Der Vorschlag steht in DiskMoth. Der Nutzer öffnet dort selbst den Dialog und entscheidet."])
+                              "summary":dm("Der Vorschlag steht in DiskMoth. Der Nutzer öffnet dort selbst den Dialog und entscheidet.")])
     }
 }

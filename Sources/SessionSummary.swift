@@ -29,7 +29,7 @@ extension StorageService {
         guard ["succeeded","failed","cancelled","abandoned"].contains(outcome) else { throw AgentError.invalid }
         if session.ended == nil {
             guard try valid(session) else {
-                throw AgentError("root_changed","Der Arbeitsordner wurde ersetzt oder verschoben. Schutz bleibt aktiv.",4)
+                throw AgentError("root_changed",dm("Der Arbeitsordner wurde ersetzt oder verschoben. Schutz bleibt aktiv."),4)
             }
             let paths = try db.rows("SELECT path FROM run_roots WHERE runID=? ORDER BY path",[session.runID]).map { $0[0] }
             var finishedHead: String?
@@ -236,7 +236,7 @@ extension StorageService {
         }
         let binding = digest(["runs",try encoded(rows)])
         if op == .runs { return try AgentResponse(page(rows,request:args,binding:binding,token:token,project:detail)) }
-        guard let first = rows.first else { throw AgentError("run_missing","Lauf nicht gefunden.") }
+        guard let first = rows.first else { throw AgentError("run_missing",dm("Lauf nicht gefunden.")) }
         var result = detail(first)
         result["freeStart"] = nullable(Int64(first[17]))
         result["freeMinimum"] = nullable(Int64(first[18]))

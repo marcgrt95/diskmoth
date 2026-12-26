@@ -145,7 +145,7 @@ extension AgentStore {
             "returned":NSNull(),"followUpState":"external","incidentIDs":Array(ids.prefix(3)),"lastReadingAt":lastReading]
         var report = fields
         report["decision"] = Decision.make(id,at,last[0],last[2],last[0]=="external_verified" ?
-            "Die Daten belegen jetzt weniger Platz.":"Die App hat den externen Schritt erfasst. Ob sich am Pfad etwas geändert hat, ist noch offen.",
+            dm("Die Daten belegen jetzt weniger Platz."):dm("Die App hat den externen Schritt erfasst. Ob sich am Pfad etwas geändert hat, ist noch offen."),
             fields,next:ids.first.flatMap { Decision.read(.incidents,["id":$0]) })
         report["readings"] = points.map { r -> JSONObject in
             ["phase":r[0],"at":nullable(Int(r[1])),"freeBytes":nullable(Int64(r[2])),"quality":r[3]]
@@ -164,8 +164,8 @@ extension AgentStore {
         var data = result
         data["decision"] = Decision.make(id,result["at"] as? Int,result["state"] as? String ?? "unknown",
             result["privateLater"] is NSNull ? "observing":"complete",
-            count == 1 ? "Eine Datei teilt sich jetzt ihre Blöcke. Kein Pfad wurde entfernt.":
-                "\(count) Dateien teilen sich jetzt ihre Blöcke. Kein Pfad wurde entfernt.",result)
+            count == 1 ? dm("Eine Datei teilt sich jetzt ihre Blöcke. Kein Pfad wurde entfernt."):
+                dm("\(count) Dateien teilen sich jetzt ihre Blöcke. Kein Pfad wurde entfernt."),result)
         data["readings"] = readings.map { ["phase":$0[0],"at":nullable(Int($0[1])),"freeBytes":nullable(Int64($0[2])),"quality":$0[3]] as JSONObject }
         return data
     }
@@ -205,7 +205,7 @@ extension AgentStore {
             "lastReadingAt":nullable(last),"incidentIDs":Array(ids.prefix(3)),"nextCheckAt":nullable(next)]
         var report = fields
         report["decision"] = Decision.make(id,last,p.state,follow,
-            returned ? "Eine neue Generation wurde beobachtet.":"Die Messung gilt für den gesamten Container.",
+            returned ? dm("Eine neue Generation wurde beobachtet."):dm("Die Messung gilt für den gesamten Container."),
             fields,next:ids.first.flatMap { Decision.read(.incidents,["id":$0]) },check:next)
         report["readings"] = readings.map { r -> JSONObject in
             ["phase":r[0],"scheduledAt":nullable(Int(r[1])),"at":nullable(Int(r[2])),"freeBytes":nullable(Int64(r[3])),

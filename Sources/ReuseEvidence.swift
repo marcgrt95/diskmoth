@@ -7,7 +7,7 @@ enum ReuseEvidence {
     static func tree(_ root: String, inputs: Bool, deadline: Date) throws -> String {
         var remaining = inputs ? 512*mib:2048*mib, count = 0
         var rows = [String](), stamps = [(String,String)]()
-        let invalid = AgentError("incomplete_inputs","Eingaben oder Ausgabe nicht vollständig belegt.",4)
+        let invalid = AgentError("incomplete_inputs",dm("Eingaben oder Ausgabe nicht vollständig belegt."),4)
         func visit(_ path: String,_ relative: String,_ depth: Int) throws {
             guard depth<40, count<8192, Date()<deadline, let stamp = ArtifactStamp.read(path),
                   !privateAgentPath(path), !protectedMaterial(path) else { throw invalid }

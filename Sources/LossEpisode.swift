@@ -179,7 +179,7 @@ extension AgentStore {
 
     func incidents(_ args: AgentRequest, local: Bool = false) throws -> JSONObject {
         if let id = args.id {
-            guard let row = try rows(Self.lossColumns + " WHERE id=?",[id]).first else { throw AgentError("incident_missing","Einbruch nicht gefunden.") }
+            guard let row = try rows(Self.lossColumns + " WHERE id=?",[id]).first else { throw AgentError("incident_missing",dm("Einbruch nicht gefunden.")) }
             var decision = try lossDecision(row)
             if args.focus != nil { decision["next"] = NSNull() }
             var data: JSONObject = ["decision":decision,"incidentID":id,"reasons":[decision["reasonCode"]!]]
@@ -274,7 +274,7 @@ extension AgentStore {
         values["largestTemporaryBytes"] = nullable(temporary.max())
         values["cause"] = tracks.contains { $0[1] != "" && $0[3] != "" && $0[1] != $0[3] } ? "observed_change":"unknown"
         let reason = r[8].isEmpty ? "measured":r[8]
-        return Decision.make(r[0],to,r[7],reason,span == nil ? "Für den gesamten Zeitraum fehlt eine vergleichbare Pfadmessung.":"Die Bilanz trennt Pfade, Volumes und offenen Rest.",
+        return Decision.make(r[0],to,r[7],reason,span == nil ? dm("Für den gesamten Zeitraum fehlt eine vergleichbare Pfadmessung."):dm("Die Bilanz trennt Pfade, Volumes und offenen Rest."),
             values,next:intervals.isEmpty ? nil:Decision.read(.incidents,["id":r[0],"focus":"paths"]),check:Int(r[9]))
     }
 }

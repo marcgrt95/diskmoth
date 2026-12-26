@@ -62,7 +62,7 @@ struct ReviewQueue {
         let first = rows.first
         data["revision"] = revision
         data["decision"] = Decision.make(first?.id ?? "reviews",first?.at,first?.state ?? "empty",first?.reason ?? "no_reviews",
-            first == nil ? "Keine offenen Fälle.":"Eine Abnahme entfernt keine Dateien.",
+            first == nil ? dm("Keine offenen Fälle."):dm("Eine Abnahme entfernt keine Dateien."),
             ["caseID":nullable(first?.id),"automaticSuggestion":false])
         return data
     }
@@ -79,7 +79,7 @@ struct ReviewQueue {
         let proof = try? LegacyRunInspector.verify(c.path,db:db,until:until)
         if proof == nil {
             guard let fresh = try? TreeManifest.read(c.path,kind:"legacy-test",deadline:until), fresh != c.manifest else {
-                throw AgentError("missing_test_evidence","Der Test lässt sich gerade nicht erneut belegen.",4)
+                throw AgentError("missing_test_evidence",dm("Der Test lässt sich gerade nicht erneut belegen."),4)
             }
         }
         let valid = proof.map { digest([$0.stamp.generation,$0.hash,$0.head]) == c.generation && $0.hash == c.manifest } ?? false

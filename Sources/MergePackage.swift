@@ -287,7 +287,7 @@ extension StorageView {
 /// One answer for app, CLI and MCP. It names what can be merged now, what waits and for which
 /// event. Paths of single files appear only when a project or package is asked for.
 enum MergeReport {
-    static let summary = "Gleiche Dateien teilen sich danach ihre Blöcke. Alle Pfade und Inhalte bleiben."
+    static let summary = dm("Gleiche Dateien teilen sich danach ihre Blöcke. Alle Pfade und Inhalte bleiben.")
 
     static func fields(_ package: MergePackage?) -> JSONObject {
         (try? jsonValue(MergeBrief(package)) as? JSONObject) ?? [:]
@@ -302,7 +302,7 @@ enum MergeReport {
             """)
         var data = fields(package)
         data["basis"] = "apfs_private"
-        if let id = args.id, id != package?.id { throw AgentError("stale","Der Bestand hat sich geändert. Paket neu lesen.",4) }
+        if let id = args.id, id != package?.id { throw AgentError("stale",dm("Der Bestand hat sich geändert. Paket neu lesen."),4) }
         let state = data["state"] as? String ?? "empty"
         let detail = args.id != nil || args.project != nil
         let items = (package?.items ?? []).filter { args.project == nil || $0.project == args.project }
@@ -344,16 +344,16 @@ enum MergeReport {
             }
             body["decision"] = Decision.make("merge",package?.at,running ? "executing":"needs_recovery",
                 running ? "executing":open[0][2].isEmpty ? "interrupted":open[0][2],
-                running ? "DiskMoth legt gerade gleiche Dateien zusammen.":
-                    "Der Abschluss einzelner Dateien ist offen. Beide Fassungen sind vollständig erhalten. DiskMoth prüft sie erneut.",data)
+                running ? dm("DiskMoth legt gerade gleiche Dateien zusammen."):
+                    dm("Der Abschluss einzelner Dateien ist offen. Beide Fassungen sind vollständig erhalten. DiskMoth prüft sie erneut."),data)
             return AgentResponse(body)
         }
         let text: String
         switch state {
-        case "ready": text = summary+" Der Nutzer bestätigt das Paket in DiskMoth unter „Aufräumen“."
-        case "waiting": text = "Gleiche Dateien gefunden. Zurzeit hält sie ein Schutzgrund fest. Der Auslöser für die nächste Prüfung steht dabei."
-        case "index_missing": text = "Der Vergleich gleicher Dateien entsteht nach dem nächsten Vollscan."
-        default: text = "Keine Kopie ab 64 KB mit eigenem Speicherbedarf gefunden."
+        case "ready": text = summary+dm(" Der Nutzer bestätigt das Paket in DiskMoth unter „Aufräumen“.")
+        case "waiting": text = dm("Gleiche Dateien gefunden. Zurzeit hält sie ein Schutzgrund fest. Der Auslöser für die nächste Prüfung steht dabei.")
+        case "index_missing": text = dm("Der Vergleich gleicher Dateien entsteht nach dem nächsten Vollscan.")
+        default: text = dm("Keine Kopie ab 64 KB mit eigenem Speicherbedarf gefunden.")
         }
         body["decision"] = Decision.make("merge",package?.at,state,state == "ready" ? "confirmation_required":data["trigger"] as? String ?? state,
                                          text,data,check:package?.items.isEmpty == true ? package?.retryAt:nil)
