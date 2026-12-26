@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "parallel",
+  "sinceRelease": "3.0",
+  "start": 1800031215,
+  "events": [
+    {
+      "s": 0,
+      "kind": "capacity",
+      "bytes": 40000000000
+    },
+    {
+      "s": 0,
+      "kind": "root",
+      "key": "a",
+      "bytes": 0
+    },
+    {
+      "s": 0,
+      "kind": "root",
+      "key": "b",
+      "bytes": 0
+    },
+    {
+      "s": 0,
+      "kind": "root",
+      "key": "shared",
+      "bytes": 0
+    },
+    {
+      "s": 5,
+      "kind": "root",
+      "key": "a",
+      "bytes": 4000000000
+    },
+    {
+      "s": 5,
+      "kind": "root",
+      "key": "b",
+      "bytes": 6000000000
+    },
+    {
+      "s": 5,
+      "kind": "root",
+      "key": "shared",
+      "bytes": 1000000000
+    },
+    {
+      "s": 5,
+      "kind": "capacity",
+      "bytes": 28000000000
+    }
+  ],
+  "expect": {
+    "localDeltaBytes": 4000000000,
+    "peerDeltaBytes": 6000000000,
+    "sharedBytes": 1000000000,
+    "containerPeakBytes": 12000000000
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "lost-events",
+  "sinceRelease": "3.0",
+  "start": 1800011215,
+  "events": [
+    {
+      "s": 0,
+      "kind": "capacity",
+      "bytes": 12000000000
+    },
+    {
+      "s": 5,
+      "kind": "access",
+      "key": "changed"
+    },
+    {
+      "s": 6,
+      "kind": "probe",
+      "key": "event_gap"
+    },
+    {
+      "s": 7,
+      "kind": "path",
+      "key": "old",
+      "bytes": 7000000000
+    },
+    {
+      "s": 8,
+      "kind": "capacity",
+      "bytes": 9000000000
+    }
+  ],
+  "expect": {
+    "before": null,
+    "pendingFreeLossBytes": 3000000000,
+    "reason": "event_gap"
+  }
+}

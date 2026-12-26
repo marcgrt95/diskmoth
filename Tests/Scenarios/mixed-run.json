@@ -1,0 +1,28 @@
+{
+  "id": "mixed-run",
+  "start": 1800200000,
+  "schema": 1,
+  "sinceRelease": "3.1",
+  "events": [
+    {
+      "s": 0,
+      "kind": "approval",
+      "key": "legacy"
+    },
+    {
+      "s": 1,
+      "kind": "policy",
+      "key": "video"
+    },
+    {
+      "s": 2,
+      "kind": "policy",
+      "key": "report"
+    }
+  ],
+  "expect": {
+    "eligible": 1,
+    "blocked": 2,
+    "unchanged": true
+  }
+}

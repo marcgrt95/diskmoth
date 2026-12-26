@@ -1,0 +1,19 @@
+{
+  "id": "reviews-pages",
+  "start": 1800200000,
+  "schema": 1,
+  "sinceRelease": "3.1",
+  "events": [
+    {
+      "s": 0,
+      "kind": "approval",
+      "key": "pending",
+      "bytes": 201
+    }
+  ],
+  "expect": {
+    "total": 201,
+    "oldest": "A_first",
+    "seen": 201
+  }
+}

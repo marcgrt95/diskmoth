@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "id": "cache-cleared-other-growth",
+  "sinceRelease": "3.0",
+  "start": 1800011215,
+  "events": [
+    {
+      "s": 0,
+      "kind": "capacity",
+      "bytes": 82500000000
+    },
+    {
+      "s": 5,
+      "kind": "capacity",
+      "bytes": 85000000000
+    },
+    {
+      "s": 5,
+      "kind": "path",
+      "key": "photo-cache",
+      "bytes": 0
+    },
+    {
+      "s": 65,
+      "kind": "capacity",
+      "bytes": 80150000000
+    },
+    {
+      "s": 65,
+      "kind": "path",
+      "key": "photo-cache",
+      "bytes": 0
+    },
+    {
+      "s": 3605,
+      "kind": "capacity",
+      "bytes": 80150000000
+    },
+    {
+      "s": 3605,
+      "kind": "path",
+      "key": "photo-cache",
+      "bytes": 0
+    }
+  ],
+  "expect": {
+    "netFreeDeltaBytes": -2350000000,
+    "returned": false,
+    "cause": "unknown",
+    "incidentCount": 1
+  }
+}

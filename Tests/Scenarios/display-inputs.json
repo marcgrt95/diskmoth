@@ -1,0 +1,28 @@
+{
+  "id": "display-inputs",
+  "schema": 1,
+  "sinceRelease": "3.2",
+  "start": 1800300000,
+  "events": [
+    {
+      "kind": "scan",
+      "s": 0,
+      "key": "asset"
+    },
+    {
+      "kind": "scan",
+      "s": 1,
+      "key": "architecture"
+    },
+    {
+      "kind": "scan",
+      "s": 2,
+      "key": "toolchain"
+    }
+  ],
+  "expect": {
+    "margin": -4000000000,
+    "expected": 196000000000,
+    "changes": 3
+  }
+}

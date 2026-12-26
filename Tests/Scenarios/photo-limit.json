@@ -1,0 +1,22 @@
+{
+  "id": "photo-limit",
+  "schema": 1,
+  "sinceRelease": "3.2",
+  "start": 1800300000,
+  "events": [
+    {
+      "kind": "scan",
+      "s": 0,
+      "key": "cache"
+    },
+    {
+      "kind": "scan",
+      "s": 1,
+      "key": "limit"
+    }
+  ],
+  "expect": {
+    "cache": "applied",
+    "limit": "unchanged"
+  }
+}

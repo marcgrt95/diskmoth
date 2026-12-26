@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "delivery",
+  "sinceRelease": "3.0",
+  "start": 1800011215,
+  "events": [
+    {
+      "s": 0,
+      "kind": "hook",
+      "key": "begin"
+    },
+    {
+      "s": 0,
+      "kind": "crash",
+      "key": "before_ack"
+    },
+    {
+      "s": 1,
+      "kind": "hook",
+      "key": "begin"
+    },
+    {
+      "s": 2,
+      "kind": "hook",
+      "key": "end"
+    },
+    {
+      "s": 3,
+      "kind": "hook",
+      "key": "late"
+    }
+  ],
+  "expect": {
+    "runs": 1,
+    "owners": 1
+  }
+}

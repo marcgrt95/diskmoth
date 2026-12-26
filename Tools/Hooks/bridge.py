@@ -1,0 +1,617 @@
+"""Private lifecycle bridge for the locally installed DiskMoth 3.0 CLI."""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import fcntl
+import shlex
+import tempfile
+import stat
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+ARCHIVE = HOME / "Library/Application Support/DiskMoth"
+BASE = ARCHIVE / "hooks-v3"
+BINARY = HOME / "Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
+ENV = {"HOME": str(HOME), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+CLIENTS = ("codex", "claude")
+EVENTS = ("PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd", "StopFailure", "Interrupt")
+END = {"Stop": "succeeded", "Interrupt": "cancelled", "StopFailure": "failed", "SessionEnd": "cancelled"}
+IDLE = 4 * 3600
+BEAT = 60
+MAX_ITEMS = 100
+OUTPUTS = {"builds": "test-export", "game/.godot/imported": "import-cache",
+           ".build": "package-cache", "node_modules": "package-cache", ".next": "package-cache"}
+
+
+def private_dir(path):
+    info = path.lstat()
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_mode & 0o077 == 0 and path.resolve() == path)
+
+
+def project_parents():
+    """Follow folder selections without granting the bridge access to linked or replaced trees."""
+    yield HOME / "Documents/Code-Projekte", 1
+    yield HOME / "Code-Projekte", 1
+    yield HOME / ".codex/worktrees", 2
+    yield HOME / "Worktrees", 2
+    database = ARCHIVE / "agent/state.sqlite"
+    try:
+        if not private_dir(ARCHIVE) or not private_dir(database.parent):
+            return
+        info = database.lstat()
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return
+        db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            saved = db.execute("SELECT path,inode,birth,single FROM project_folders LIMIT 65").fetchall()
+        finally:
+            db.close()
+        if len(saved) > 64:
+            return
+        home_device = HOME.stat().st_dev
+    except (OSError, sqlite3.Error):
+        return
+    for value, inode, birth, single in saved:
+        if not isinstance(value, str) or not value.startswith("/") or len(value) >= 4096:
+            continue
+        parent = Path(value)
+        if not parent.is_relative_to(HOME) or parent == HOME or ".." in parent.parts:
+            continue
+        parts = [part.lower() for part in parent.relative_to(HOME).parts]
+        excluded = {"library","movies","music","pictures","applications","backups","backups.backupdb","node_modules"}
+        if any(part.startswith(".") or part.endswith(".app") or part in excluded for part in parts):
+            continue
+        if len(parts) == 1 and parts[0] in ("documents","desktop","downloads"):
+            continue
+        try:
+            if parent.resolve(strict=True) != parent:
+                continue
+            if single not in (0, 1):
+                continue
+            repo = parent / ".git"
+            if repo.is_symlink() or bool(single) != (repo.is_dir() or repo.is_file()):
+                continue
+            if any(os.path.lexists(p / ".git") for p in parent.parents if p != HOME and p.is_relative_to(HOME)):
+                continue
+            info = parent.stat()
+            if (stat.S_ISDIR(info.st_mode) and info.st_dev == home_device
+                    and str(info.st_ino) == inode and int(info.st_birthtime) == birth):
+                yield parent, 0 if single else 1
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+
+def workspace(value):
+    """Match ProjectRoot without running project code or following a symlink."""
+    if not isinstance(value, str) or not value or len(value) > 4096 or any(ord(c) < 32 for c in value):
+        return None
+    if value.startswith("~/"):
+        value = str(HOME / value[2:])
+    path = Path(value)
+    if ".." in path.parts:
+        return None
+    for parent, count in project_parents():
+        if not path.is_relative_to(parent):
+            continue
+        parts = path.relative_to(parent).parts
+        if len(parts) < count:
+            return None
+        root = parent.joinpath(*parts[:count])
+        git = root / ".git"
+        try:
+            if root.resolve(strict=True) == root and not git.is_symlink() and (git.is_file() or git.is_dir()):
+                return root
+        except (OSError, RuntimeError):
+            pass
+    return None
+
+
+def locations(payload):
+    cwd = payload.get("cwd")
+    yield cwd
+    if payload["hook_event_name"] not in ("PreToolUse","PostToolUse","PostToolUseFailure"):
+        return
+    tool = payload.get("tool_input")
+    if not isinstance(tool, dict):
+        return
+    name = str(payload.get("tool_name", "")).lower()
+    if name in ("read", "grep", "glob", "ls", "list", "search", "notebookread"):
+        return
+    for field in ("workdir", "cwd"):
+        yield tool.get(field)
+    if name in ("write", "edit", "multiedit", "notebookedit", "apply_patch"):
+        for field in ("file_path", "path", "notebook_path"):
+            yield tool.get(field)
+    if name not in ("", "bash", "shell", "shell_command", "exec_command", "apply_patch",
+                    "functions.exec", "functions.exec_command", "functions.apply_patch", "exec", "code_mode"):
+        return
+    # No evaluation, expansion, transcript access or free-text prompt matching.
+    for field in ("command", "cmd", "code", "input"):
+        data = tool.get(field)
+        if not isinstance(data, str):
+            continue
+        data = data[:32768]
+        for m in re.finditer(r"""(?:^|[;&\n]|\bcmd["']?\s*:\s*["'])\s*(?:cd\s+|git\s+-C\s+)(?:--\s+)?["']?([^\s;&|"'\x60$]+)""", data):
+            yield m[1]
+        for m in re.finditer(r"""\bworkdir["']?\s*:\s*["']([^"'\n]+)["']|^\*\*\* (?:Add|Update|Delete) File: (.+)$""", data, re.M):
+            yield m[1] or m[2]
+
+
+def snapshot(root):
+    """Only direct outputs. An unreadable or excessive listing is not an empty baseline."""
+    found = {}
+    base = root.stat()
+    for rel in (*OUTPUTS, "review"):
+        p = root / rel
+        try:
+            s = p.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(s.st_mode) or p.resolve() != p or s.st_dev != base.st_dev:
+            raise ValueError()
+        if rel != "review":
+            found[rel] = OUTPUTS[rel]
+            continue
+        with os.scandir(p) as entries:
+            for i, entry in enumerate(entries):
+                if i >= 2000:
+                    raise ValueError()
+                if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."):
+                    found["review/" + entry.name] = "review-evidence"
+    return found
+
+
+def execute(args, proof=None, batch=b""):
+    cmd = [str(BINARY), "agent", *args, "--json"]
+    if proof is not None:
+        subprocess.run(cmd, input=proof + batch, capture_output=True, check=True,
+                       timeout=85, env=ENV, cwd="/")
+        return
+    # Keep proof, JSON and diagnostics separate, even in concurrent threads.
+    # A CLI retry uses a different owner secret, so never retry session start.
+    reader, writer = os.pipe()
+    try:
+        try:
+            result = subprocess.run(["/bin/bash", "-c", 'fd=$1; shift; exec "$@" 3>&"$fd"',
+                                     "diskmoth", str(writer), *cmd], input=b"", pass_fds=(writer,),
+                                    capture_output=True, check=True, timeout=85, env=ENV, cwd="/")
+        finally:
+            os.close(writer)
+        os.set_blocking(reader, False)
+        secret = os.read(reader, 66)
+    finally:
+        os.close(reader)
+    if not re.fullmatch(b"[a-f0-9]{64}\n", secret):
+        raise RuntimeError("proof")
+    return json.loads(result.stdout)["data"]["sessionID"], secret
+
+
+VERSION = "3.0"
+RETRY = (1, 5, 30, 120, 600)
+READ = {"read", "grep", "glob", "ls", "list", "search", "notebookread"}
+LIMIT = 64000
+
+
+def hashed(*parts):
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def atomic(path, value):
+    descriptor, name = tempfile.mkstemp(dir=BASE, prefix=".tmp-")
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encode(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read(path, limit=LIMIT):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        info = os.fstat(f.fileno())
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                info.st_mode & 0o777 == 0o600 and info.st_nlink == 1 and info.st_size <= limit):
+            raise ValueError()
+        return json.load(f)
+
+
+def classify(payload, root):
+    name = str(payload.get("tool_name", "")).lower()
+    if name in READ:
+        return "read", "unknown", set()
+    tool = payload.get("tool_input") or {}
+    if not isinstance(tool, dict):
+        raise ValueError()
+    command = tool.get("command", tool.get("cmd", ""))
+    task, variant = "unknown", "unknown"
+    targets = [tool.get(k) for k in ("file_path", "output", "output_path")]
+    if isinstance(command, str) and len(command) < 32768 and not re.search(r"[;&|<>$\x60\n*()]", command):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        if words:
+            exe = Path(words[0]).name
+            task = {"swift":"swift", "xcodebuild":"xcodebuild", "gradle":"gradle",
+                    "gradlew":"gradle", "pytest":"test", "playwright":"playwright"}.get(exe, "unknown")
+            if exe in ("godot","godot4","Godot") and any(w in words for w in ("--export-debug","--export-release")):
+                task = "godot-export"
+                targets.append(words[-1])
+            if exe in ("npx","pnpm") and words[1:2] == ["playwright"]:
+                task = "playwright"
+            if task != "unknown":
+                for i,w in enumerate(words[:-1]):
+                    if w in ("--output","-o","--build-path","-derivedDataPath","-resultBundlePath","-archivePath"):
+                        targets.append(words[i+1])
+                for v in ("debug","release"):
+                    if any(w.lower() in (v, "--export-"+v,"assemble"+v) for w in words):
+                        variant = ("macos-" if "macos" in [w.lower() for w in words] else "") + v
+    declared = set()
+    for target in targets:
+        if isinstance(target,str) and target:
+            p = root / target
+            if p.is_relative_to(root) and ".." not in p.parts:
+                declared.add(str(p.relative_to(root)))
+    return task, variant, declared
+
+
+PRIVATE = set(("avi mov mp4 mkv m4v webm mpg mpeg mts m2ts 3gp flv wmv mxf vob ts wav mp3 ogg m4a aiff aif flac "
+               "opus caf aac logicx band fcpxml fcpbundle photoslibrary psd dng cr3 arw heic pages numbers key docx "
+               "xlsx pptx pem keychain sqlitebackup imovielibrary fcplibrary fcpbackup safetensors p12 pfx").split())
+
+
+def safe_name(name):
+    return (not name.startswith(".") and not any(ord(c)<32 for c in name)
+            and name.lower() not in ("voices","stimmen","original media","secrets","credentials","backups")
+            and name.lower().rsplit(".",1)[-1] not in PRIVATE)
+
+
+def index(root, declared, deadline):
+    objects, partial, remaining = [], False, 2000
+    size = 0
+    device = root.stat().st_dev
+    stack = [root / p for p in reversed(("builds","review","test-results","build","tmp"))]
+    # Package trees may contain millions of files. A stamp is a hint, never a byte delta.
+    for rel in OUTPUTS:
+        if rel == "builds":
+            continue
+        p = root / rel
+        try:
+            s = p.lstat()
+            if stat.S_ISDIR(s.st_mode) and s.st_dev == device and p.resolve()==p:
+                objects.append(dict(path=rel,object=hashed(s.st_dev,s.st_ino,s.st_birthtime)[:24],
+                    generation=hashed(s.st_mtime_ns,s.st_ctime_ns)[:24],bytes=0,declared=False,stampOnly=True))
+        except OSError:
+            continue
+    stack.extend(root / path for path in sorted(declared)
+                 if all(safe_name(part) for part in Path(path).parts)
+                 and Path(path).parts and Path(path).parts[0] in ("builds","review","test-results","build","tmp"))
+    # Only metadata under known output trees. Never follow links or inspect contents.
+    seen = set()
+    # Do not let a large review tree consume the export's entire budget.
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        if remaining <= 0 or time.monotonic() >= deadline:
+            return objects, True
+        remaining -= 1
+        try:
+            st = p.lstat()
+            if st.st_dev != device or p.is_symlink() or p.resolve() != p or st.st_uid != os.getuid():
+                partial = True
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                with os.scandir(p) as children:
+                    for child in children:
+                        if len(stack) >= remaining:
+                            partial = True
+                            break
+                        if safe_name(child.name):
+                            stack.append(Path(child.path))
+            elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                rel = str(p.relative_to(root))
+                obj = dict(path=rel, object=hashed(st.st_dev,st.st_ino,st.st_birthtime)[:24],
+                           generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
+                           bytes=st.st_blocks*512, declared=rel in declared)
+                size += len(encode(obj))+1
+                if size > 55000:
+                    return objects, True
+                objects.append(obj)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            partial = True
+    return objects, partial
+
+
+def receive(client, payload):
+    if client not in CLIENTS or not isinstance(payload,dict):
+        raise ValueError()
+    event = payload["hook_event_name"]
+    if event not in EVENTS:
+        return
+    phase = ("end" if event in END else "begin" if event == "UserPromptSubmit" else
+             "step_begin" if event == "PreToolUse" else "step_end")
+    deadline = time.monotonic() + (.38 if phase == "step_begin" else .28)
+    def identifier(name):
+        value = payload.get(name)
+        return value if isinstance(value,str) and 0 < len(value) <= 256 else None
+    sid, turn = identifier("session_id"), identifier("turn_id")
+    tool = identifier("tool_use_id") or identifier("tool_call_id") or identifier("call_id")
+    now = int(time.time())
+    current = list(dict.fromkeys(str(p) for x in locations(payload) if (p:=workspace(x))))[:6]
+    samples = {}
+    for i,name in enumerate(current):
+        root = Path(name)
+        task,variant,declared = classify(payload,root)
+        until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
+        objects,partial = index(root,declared,until) if phase.startswith("step") and task!="read" else ([],False)
+        samples[name] = task,variant,objects,partial
+    with locked():
+        enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples)
+
+
+@contextmanager
+def locked():
+    fd = os.open(BASE,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        until = time.monotonic()+.07
+        while True:
+            try:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic()>=until:
+                    atomic(BASE/"overflow",int(time.time()))
+                    raise
+                time.sleep(.002)
+        yield
+    finally:
+        os.close(fd)
+
+
+def fault(code,client="unknown"):
+    now = int(time.time())
+    with locked():
+        atomic(BASE/"overflow",now)
+        file = BASE/"faults"
+        try:
+            data = read(file) if file.exists() else {}
+            data = {k:v for k,v in data.items() if now-v["at"] < 30*86400}
+        except (ValueError,OSError,TypeError,AttributeError,KeyError):
+            data = {}
+        client = client if client in CLIENTS else "unknown"
+        key = "%d-%s-%s"%(now//86400,client,code)
+        data[key] = dict(client=client,code=code,at=now,count=data.get(key,{}).get("count",0)+1)
+        atomic(file,data)
+
+
+def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
+    marker = ARCHIVE / "agent.initialized"
+    archive_id = marker.read_text() if marker.is_file() and not marker.is_symlink() else "new"
+    salt = read(BASE/"salt") if (BASE/"salt").exists() else uuid.uuid4().hex
+    if not (BASE/"salt").exists():
+        atomic(BASE/"salt",salt)
+    principal = hashed(salt,archive_id,client,sid,agent)
+    path = BASE/"turns"
+    turns = read(path,1048576) if path.exists() else {}
+    turns = {k:v for k,v in turns.items() if now - v["at"] < 86400}
+    group = hashed(principal,turn)
+    previous = turns.get(group)
+    if not previous or (phase == "begin" and not turn):
+        state = dict(id=hashed(group,turn or uuid.uuid4().hex),roots=[],seq=0,
+                     ambiguous=bool(not sid or (not turn and previous and not previous.get("ended"))))
+    else:
+        state = previous
+    state.update(at=now,seq=state["seq"]+1)
+    if phase == "end":
+        state["ended"] = True
+    if phase == "end":
+        current = state["roots"] or current
+    state["roots"] = list(dict.fromkeys(state["roots"] + current))[:12]
+    turns[group] = state
+    if len(encode(turns)) > 1048576:
+        atomic(BASE/"overflow",now)
+        return
+    atomic(path,turns)
+    files = list(BASE.glob("*.json"))
+    total = 0
+    for p in files:
+        try:
+            total += p.lstat().st_size
+        except FileNotFoundError:
+            pass
+    for name in current:
+        turn_key = hashed(state["id"],name)
+        task,variant,objects,partial = samples.get(name,("unknown","unknown",[],False))
+        tool_key = hashed(turn_key,tool or uuid.uuid4().hex) if phase.startswith("step") else None
+        outcome = END.get(event,"failed" if event == "PostToolUseFailure" else
+                          "unknown" if phase == "step_end" else "open")
+        event_id = hashed(client,turn_key,tool_key,phase,event)
+        data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
+                    root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
+                    seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
+                    ambiguous=bool(state["ambiguous"] or (tool_key and not tool)))
+        size = len(encode(data))
+        total += size
+        if size > LIMIT or total > 8388608 or len(files) >= 4096:
+            atomic(BASE/"overflow",now)
+            return
+        target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
+        atomic(target,data)
+        files.append(target)
+
+
+def receipt(e, action, proof=None, retry=None):
+    msg = dict(event=e, action=action, proof=proof.decode().strip() if proof else None, retryAt=retry)
+    return subprocess.run([str(BINARY),"hook-receive"],input=encode(msg),capture_output=True,timeout=10,
+                          check=True,env=ENV,cwd="/").stdout.decode().strip()
+
+
+class Worker:
+    def __init__(self):
+        self.live = {}
+        self.retry = {}
+        self.nextbeat = time.monotonic() + BEAT
+
+    def deliver(self,e):
+        key = e["turnKey"]
+        owner = self.live.get(key)
+        proof = owner["proof"] if owner else None
+        state = receipt(e,"receive",proof)
+        if state in ("acknowledged","ambiguous","failed","event_conflict"):
+            return
+        if time.time()-e["occurredAt"] >= 86400:
+            receipt(e,"expired")
+            return
+        root = Path(e["root"])
+        if state == "start":
+            if workspace(str(root)) != root:
+                receipt(e,"expired")
+                return
+            try:
+                before = snapshot(root)
+            except (ValueError,OSError):
+                before = None
+            peers = [v for v in self.live.values() if v["root"] == root]
+            for peer in peers:
+                peer["shared"] = True
+            session,proof = execute(["session","start","--client",e["client"],"--root",str(root),
+                                     "--task","coding","--request-id","h_"+key[:62]])
+            owner = dict(session=session,proof=proof,before=before,shared=bool(peers),root=root)
+            self.live[key] = owner
+        owner["touch"] = time.time()
+        if state != "recorded":
+            if receipt(e,"attach",proof) != "recorded":
+                return
+        if e["phase"] == "end":
+            if e["outcome"] == "succeeded" and owner["before"] is not None and not owner["shared"]:
+                after = snapshot(root)
+                batch = []
+                for rel in sorted(after.keys()-owner["before"].keys()):
+                    p = root / rel
+                    if p.resolve() != p or not p.is_dir() or p.stat().st_dev != root.stat().st_dev:
+                        continue
+                    if not owner.get("start",owner["touch"]) <= p.stat().st_birthtime <= e["occurredAt"]+1:
+                        continue
+                    batch.append(dict(path=str(p),kind=after[rel],purpose="coding",
+                                      retain="until-review" if after[rel]=="review-evidence" else "until-finish"))
+                if 0 < len(batch) <= MAX_ITEMS:
+                    execute(["register","--session",owner["session"],"--batch"],proof,encode(batch))
+            execute(["session","finish","--id",owner["session"],"--outcome",e["outcome"]],proof)
+            self.live.pop(key,None)
+        else:
+            owner.setdefault("start",owner["touch"])
+        receipt(e,"ack",proof)
+
+    def drain(self):
+        blocked = set()
+        if time.monotonic() >= self.nextbeat:
+            self.nextbeat = time.monotonic()+BEAT
+            for k,v in list(self.live.items()):
+                if time.time()-v["touch"] > IDLE:
+                    self.live.pop(k)
+                    continue
+                try:
+                    execute(["session","heartbeat","--id",v["session"]],v["proof"])
+                except (OSError,subprocess.SubprocessError):
+                    pass
+        for p in sorted(BASE.glob("*.json")):
+            try:
+                e = read(p)
+                if (not isinstance(e,dict) or not isinstance(e.get("turnKey"),str)
+                        or not isinstance(e.get("occurredAt"),int) or not isinstance(e.get("eventID"),str)):
+                    raise ValueError()
+            except (OSError,ValueError,TypeError):
+                fault("invalid_event")
+                if not p.is_dir():
+                    p.unlink(missing_ok=True)
+                continue
+            if e.get("hookVersion")!=VERSION or time.time()-e["occurredAt"] >= 86400:
+                expired = e.get("hookVersion")==VERSION
+                if expired:
+                    try:
+                        receipt(e,"expired")
+                    except (OSError,subprocess.SubprocessError):
+                        pass
+                fault("expired" if expired else "version_mismatch",e.get("client"))
+                p.unlink(missing_ok=True)
+                self.retry.pop(p,None)
+                continue
+            key = e["turnKey"]
+            attempts,due = self.retry.get(p,(0,0))
+            if key in blocked or time.time()<due:
+                blocked.add(key)
+                continue
+            try:
+                self.deliver(e)
+                p.unlink()
+                self.retry.pop(p,None)
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError) as err:
+                if isinstance(err,(KeyError,TypeError,ValueError)) or getattr(err,"returncode",None)==2:
+                    fault("invalid_event",e.get("client"))
+                    p.unlink(missing_ok=True)
+                    self.retry.pop(p,None)
+                    continue
+                blocked.add(key)
+                due = int(time.time())+RETRY[min(attempts,len(RETRY)-1)]
+                self.retry[p]=(attempts+1,due)
+                try:
+                    receipt(e,"retry_wait",retry=due)
+                except (OSError,subprocess.SubprocessError):
+                    pass
+
+
+def main():
+    os.umask(0o077)
+    if not private_dir(ARCHIVE):
+        return
+    BASE.mkdir(mode=0o700,exist_ok=True)
+    if not private_dir(BASE):
+        return
+    client = sys.argv[1]
+    if client == "serve":
+        with (BASE/"worker").open("a") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            worker = Worker()
+            while True:
+                worker.drain()
+                time.sleep(.25 if worker.live else 1)
+    else:
+        raw = sys.stdin.buffer.read(1048577)
+        if len(raw) > 1048576:
+            fault("oversize",client)
+            return
+        payload = json.loads(raw)
+        del raw
+        receive(client,payload)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # Never pass a payload, failure or model context back to the client.
+        try:
+            if private_dir(BASE) and sys.argv[1] in CLIENTS:
+                fault("input_invalid",sys.argv[1])
+        except Exception:
+            pass

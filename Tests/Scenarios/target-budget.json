@@ -1,0 +1,37 @@
+{
+  "id": "target-budget",
+  "start": 1800200000,
+  "schema": 1,
+  "sinceRelease": "3.1",
+  "events": [
+    {
+      "s": 0,
+      "kind": "root",
+      "key": "allocated",
+      "bytes": 51230000000
+    },
+    {
+      "s": 1,
+      "kind": "root",
+      "key": "checked",
+      "bytes": 1000000000
+    },
+    {
+      "s": 2,
+      "kind": "root",
+      "key": "free",
+      "bytes": 80000000000
+    },
+    {
+      "s": 3,
+      "kind": "root",
+      "key": "growth",
+      "bytes": 4000000000
+    }
+  ],
+  "expect": {
+    "target": 110000000000,
+    "afterChecked": 29000000000,
+    "missingAfterGrowth": 34000000000
+  }
+}

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'">
+  <title>DiskMoth</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" aria-hidden="true">
+<path d="M3 21C3 10 12 3 22 3c9 0 15 6 15 14 0 10-9 20-20 20-7 0-13-4-14-10"/>
+<path d="M33 16C32 9 24 5 16 8 8 11 4 20 9 26c3 4 11 4 16-2 3-4 2-9-2-9-4-1-9 3-7 6"/>
+<path d="M8 30c8 7 21 2 24-9M11 19c2-7 11-11 17-6 5 5-1 14-7 16M11 23c2 4 9 3 11-3"/>
+</svg><span>DiskMoth</span></div>
+    <nav aria-label="Ansichten">
+      <button data-page="measures" data-icon="clean" aria-current="page" title="Aufräumen und Maßnahmen">Aufräumen</button>
+      <button data-page="history" data-icon="chart" title="Verlauf">Verlauf</button>
+      <button data-page="stacks" data-icon="layers" title="Stapel">Stapel</button>
+      <button data-page="projects" data-icon="boxes" title="Projekte">Projekte</button>
+      <button data-page="browse" data-icon="folder" title="Dateien und Ordner">Dateien</button>
+    </nav>
+    <div id="shortcuts"></div>
+    <footer>
+      <div id="device"></div>
+      <button data-page="system" data-icon="scan" title="Messung und Zugriff">Messung &amp; Zugriff</button>
+      <label class="login" title="Bei Anmeldung starten"><input id="login" type="checkbox" aria-label="Bei Anmeldung starten"><span>Bei Anmeldung starten</span></label>
+      <label class="login" title="Nach einem Absturz startet DiskMoth höchstens dreimal pro Stunde neu. Beendest du die App selbst, bleibt sie aus."><input id="restarts" type="checkbox" aria-label="Nach einem Absturz neu starten"><span>Nach einem Absturz neu starten</span></label>
+      <button id="login-help" class="quiet" title="Anmeldeobjekte öffnen" data-icon="arrow" hidden>Anmeldeobjekte öffnen</button>
+    </footer>
+  </aside>
+  <main>
+    <header>
+      <div class="heading"><h1 id="title">Aufräumen</h1><p id="last-scan" role="status">DiskMoth bereitet die erste Messung vor.</p></div>
+      <div class="header-actions">
+        <button id="theme" data-action="theme" title="Darstellung wechseln" aria-label="Darstellung wechseln"></button>
+        <button id="scan" data-action="scan">Jetzt messen</button>
+        <button id="brief" aria-label="Auftrag für Codex oder Claude vorbereiten" data-action="brief" data-icon="terminal" title="Prüfauftrag für Codex oder Claude vorbereiten">Für KI vorbereiten</button>
+        <button class="quit" data-action="quit" data-icon="x" aria-label="DiskMoth beenden" title="App und Hintergrundmessung beenden">Beenden</button>
+      </div>
+    </header>
+    <div id="pending-plans" hidden role="status"></div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="content"></div>
+  </main>
+  <div id="tip" class="tip" hidden></div>
+  <dialog id="target-dialog" aria-labelledby="target-title">
+    <form id="target-form">
+      <h2 id="target-title">Speicherziel</h2>
+      <p>Das Ziel bestimmt, welche Ordner DiskMoth vorschlägt und wie viel Platz bei Builds frei bleiben soll. Ohne Ziel schlägt DiskMoth wieder alle geeigneten Ordner vor.</p>
+      <label>Freier Speicher in GB <input class="target-input" id="target-input" type="number" min="1" max="100000" step="1" required autofocus></label>
+      <div class="buttons">
+        <button type="button" data-action="reset-target">Ziel entfernen</button>
+        <button type="button" data-action="cancel-target">Abbrechen</button>
+        <button type="submit" class="primary">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="handoff" aria-labelledby="brief-title">
+    <h2 id="brief-title">Für Codex oder Claude</h2>
+    <p>Prüfe vor dem Kopieren den Text und die Pfade auf deinem Mac. DiskMoth verschickt nichts.</p>
+    <textarea id="brief-text" rows="12" aria-label="Prüfauftrag" spellcheck="false"></textarea>
+    <div class="buttons">
+      <button data-action="dismiss">Schließen</button>
+      <button class="primary" data-action="copy-brief">Auftrag kopieren</button>
+    </div>
+  </dialog>
+  <div id="feedback" role="status" aria-atomic="true"></div>
+  <dialog id="trace-dialog" aria-labelledby="trace-title">
+    <div class="strip"><h2 id="trace-title">Agentensicht</h2><button data-action="trace-close" autofocus>Schließen</button></div>
+    <div class="sp-switch"><button data-action="trace-mode" data-value="JSON">JSON</button>
+      <button data-action="trace-mode" data-value="CLI">CLI</button>
+      <button data-action="trace-mode" data-value="MCP">MCP</button></div>
+    <pre id="trace-code"></pre>
+    <div class="strip"><span id="trace-status" role="status"></span><button data-action="trace-copy">Kopieren</button></div>
+  </dialog>
+</body>
+</html>

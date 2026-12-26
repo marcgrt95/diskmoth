@@ -1,0 +1,27 @@
+{
+  "id": "unseen-generation",
+  "start": 1800200000,
+  "schema": 1,
+  "sinceRelease": "3.1",
+  "events": [
+    {
+      "s": 0,
+      "kind": "scan",
+      "key": "first"
+    },
+    {
+      "s": 1,
+      "kind": "scan",
+      "key": "same"
+    },
+    {
+      "s": 2,
+      "kind": "scan",
+      "key": "new"
+    }
+  ],
+  "expect": {
+    "shown": 2,
+    "skipped": 1
+  }
+}

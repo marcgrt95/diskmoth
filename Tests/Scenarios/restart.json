@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "restart",
+  "sinceRelease": "3.0",
+  "start": 1800011215,
+  "events": [
+    {
+      "s": 0,
+      "kind": "restart",
+      "key": "boot"
+    },
+    {
+      "s": 1,
+      "kind": "process",
+      "key": "reused"
+    },
+    {
+      "s": 2,
+      "kind": "git",
+      "key": "dirty"
+    }
+  ],
+  "expect": {
+    "blocked": true
+  }
+}

@@ -1,0 +1,353 @@
+"""Drive the real transport in a private fake home. No installed clients or user launch agents."""
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import plistlib
+import types
+import subprocess
+import sys
+import time
+
+from mcp_client import Client
+
+binary = str(Path(sys.argv[1]).resolve())
+base = Path(os.environ["DISKMOTH_HOME"])
+tree = Path(os.environ["DISKMOTH_WURZEL"])
+assert str(base).startswith("/private/tmp/diskmoth-fixtures.") and base.parent == tree.parent
+root = tree / "Documents/Code-Projekte/demo"
+os.umask(0o077)
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name,Path("Tools/Hooks")/(name+".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bridge = load("bridge")
+bridge.HOME = tree
+bridge.ARCHIVE = base
+bridge.BASE = base / "hooks-v3"
+
+# A newly chosen project parent is active in a running worker. No trust by pathname alone.
+custom = tree / "Arbeit" / "Projekte"
+checkout = custom / "Nord"
+(checkout / ".git").mkdir(parents=True)
+assert bridge.workspace(str(checkout)) is None
+identity = custom.stat()
+with sqlite3.connect(base / "agent/state.sqlite") as fixture:
+    fixture.execute("CREATE TABLE IF NOT EXISTS project_folders(path TEXT PRIMARY KEY, inode TEXT NOT NULL, birth INTEGER NOT NULL, single INTEGER NOT NULL CHECK(single IN (0,1)))")
+    fixture.execute("INSERT INTO project_folders VALUES(?,?,?,0)",(str(custom),str(identity.st_ino),int(identity.st_birthtime)))
+assert bridge.workspace(str(checkout / "Sources")) == checkout
+custom.rename(custom.with_name("Alt"))
+(checkout / ".git").mkdir(parents=True)
+assert bridge.workspace(str(checkout)) is None
+with fixture:
+    fixture.execute("DELETE FROM project_folders WHERE path=?",(str(custom),))
+solo = tree / "Documents" / "Katalog"
+(solo / ".git").mkdir(parents=True)
+identity = solo.stat()
+with fixture:
+    fixture.execute("INSERT INTO project_folders VALUES(?,?,?,1)",(str(solo),str(identity.st_ino),int(identity.st_birthtime)))
+assert bridge.workspace(str(solo / "Sources")) == solo
+assert bridge.workspace(str(checkout)) is None
+(solo / ".git").rename(solo / "old")
+(solo / "Sources" / ".git").mkdir(parents=True)
+assert bridge.workspace(str(solo / "Sources")) is None
+with fixture:
+    fixture.execute("DELETE FROM project_folders WHERE path=?",(str(solo),))
+# Keep the fixture open like the native writer. Non-system SQLite builds can otherwise
+# remove the WAL sidecars that a read-only connection on macOS expects to find.
+fixture.isolation_level = None
+
+bridge.BASE.mkdir(mode=0o700)
+bridge.BINARY = binary
+bridge.ENV = dict(HOME=str(tree),PATH="/usr/bin:/bin",DISKMOTH_HOME=str(base),DISKMOTH_WURZEL=str(tree))
+installer = load("install")
+installer.BASE = tree / ".local/share/diskmoth-hooks"
+installer.TARGET = installer.BASE / "bridge-0123456789abcdef0123.py"
+db = fixture
+
+
+def call(op,**args):
+    cmd = [binary,"agent",op,"--json"]
+    for k,v in args.items():
+        cmd.extend(["--"+k,str(v)])
+    proc = subprocess.run(cmd,capture_output=True,timeout=20)
+    assert proc.returncode==0,(op,proc.stdout[:450],proc.stderr[:450])
+    return json.loads(proc.stdout)["data"]
+
+
+def check(op,**args):
+    a = call(op,**args)
+    for client in clients:
+        b = client.tool(op,args)
+        for key in ["checkedAt","at"]:
+            a.pop(key,None)
+            b.pop(key,None)
+        assert a==b,(op,set(k for k in a if b.get(k)!=a[k]))
+    if "decision" in a:
+        d = a["decision"]
+        assert d["schema"]==1 and str(tree) not in json.dumps(d)
+        if d["next"]:
+            next_op = d["next"]
+            assert next_op["effect"]=="read" and next_op["operation"] in ("incidents","run","resolution","reviews","areas","receipt","clones")
+            clients[0].tool(next_op["operation"],next_op["args"])
+    return a
+
+
+clients = [Client(v) for v in ("2025-11-25","2025-06-18")]
+for client in clients:
+    for op,args in (("health",{"days":0}),("health",{"days":31}),("incidents",{"id":"a","from":0}),
+                    ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
+        assert client.tool(op,args,True)["code"]=="invalid_arguments"
+caps = call("capabilities")
+assert caps["schema"]==6 and caps["productVersion"]=="4.2" and caps["build"]=="39"
+if sys.argv[2] >= "3.2":
+    providers = check("providers")
+    assert len(providers["items"]) == 7
+    photo = check("providers",kind="lightroom")["decision"]
+    assert photo["appReportedBytes"] == 0 and photo["limitBytes"] == 15000000000
+    check("receipt",id=photo["actionID"])
+    check("clones")
+    assert set(caps["localOnly"]) == {"reuse_acquire","reuse_release","reuse_capture"}
+    for c in clients:
+        for local in caps["localOnly"]:
+            assert c.call("tools/call", {"name":"storage_"+local})["error"]["code"]==-32602
+        assert c.tool("providers",{"refresh":True},True)["code"]=="invalid_arguments"
+    user=providers["items"][-1]["subjectID"]
+    refresh = json.loads(subprocess.check_output([binary,"agent","providers","--id",user,"--refresh","--request-id","local-01","--json"]))["data"]
+    for c in clients:
+        assert c.tool("refresh_provider",dict(subjectID=user,requestID="local-01")) == refresh
+    assert refresh["decision"]["reclaimableBytes"] is None
+if sys.argv[2] >= "3.1":
+    check("areas",focus="unseen")
+    check("resolutions",state="open")
+    assert check("reviews",state="blocked")["total"] == 2
+    receipt = check("receipt",id="action_trial")
+    assert receipt["followUpState"]=="unknown"
+    assert sorted(i["state"] for i in receipt["items"])==["refused","removed","unknown"]
+incidents = check("incidents",**{"from":1800011210,"to":1800015820})
+assert incidents["total"]==2,incidents
+series = check("incidents",**{"from":1800100000,"to":1800100060})
+assert series["items"][0]["decision"]["pathInterval"]["residualBytes"]==3000000000
+for row in incidents["items"]+series["items"]:
+    detail = check("incidents",id=row["id"])
+    assert detail["decision"]==row["decision"]
+    for focus in ("paths","writers","gaps"):
+        check("incidents",id=row["id"],focus=focus)
+
+# Activate and undo only against artificial client files. Never invoke launchctl.
+def install_round_trip():
+    module = load("install")
+    module.HOME = tree / "client-fixture"
+    module.BASE = module.HOME / "hooks"
+    module.BASE.mkdir(parents=True,mode=0o700)
+    module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
+    module.PLIST = module.HOME / "worker.plist"
+    module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
+    info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
+    info.parent.mkdir(parents=True)
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"4.2","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
+    jobs = []
+    module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
+    old = dict(type="command",command="echo unrelated")
+    previous = {}
+    saved = sys.argv
+    try:
+        for c,p in module.FILES.items():
+            previous[c] = dict(type="command",command="/usr/bin/python3 -I -S "+str(module.BASE/("bridge-"+'a'*20+'.py'))+" "+c)
+            p.write_text(json.dumps({"hooks":{"Stop":[{"hooks":[old,previous[c]]}]}}))
+        sys.argv = ["install","apply","--confirm",module.DIGEST]
+        module.main()
+        for c,p in module.FILES.items():
+            doc = json.loads(p.read_bytes())
+            assert "PostToolUse" in doc["hooks"]
+            doc["keep"] = True
+            p.write_text(json.dumps(doc))
+        sys.argv[1] = "rollback"
+        module.main()
+        for c,p in module.FILES.items():
+            doc = json.loads(p.read_bytes())
+            assert doc["keep"] and list(doc["hooks"])==["Stop"]
+            assert [h for g in doc["hooks"]["Stop"] for h in g["hooks"]]==[old,previous[c]]
+        assert not module.PLIST.exists() and [j[1] for j in jobs]==["bootstrap","bootout"]
+    finally:
+        sys.argv = saved
+
+install_round_trip()
+worker = bridge.Worker()
+for c in bridge.CLIENTS:
+    foreign = dict(type="command",command="echo unrelated")
+    data = {"hooks":{"Stop":[dict(hooks=[foreign])]}}
+    prior = installer.plan(data,c)
+    assert not prior and foreign in data["hooks"]["Stop"][0]["hooks"]
+    installer.plan(data,c,prior)
+    assert data=={"hooks":{"Stop":[dict(hooks=[foreign])]}}
+    builds = root/"builds"
+    builds.mkdir(exist_ok=True)
+    for cache in [root/"node_modules",root/"game/.godot/imported",root/".build"]:
+        cache.mkdir(exist_ok=True,parents=True)
+        for i in range(500):
+            (cache/str(i)).touch()
+    file = builds/"demo.bin"
+    file.write_bytes(b"fixture")
+    def submit(event, turn="t", tool=None, read=False, drain=True):
+        obj = dict(hook_event_name=event,session_id="fake",turn_id=turn,cwd=str(root),prompt="secret prompt")
+        if tool:
+            obj.update(tool_use_id=tool,tool_name="Read" if read else "Bash",
+                       tool_input=dict(command="godot --export-debug macOS builds/demo.bin",token="print-secret"))
+        bridge.receive(c,obj)
+        for p in bridge.BASE.glob("*.json"):
+            assert p.stat().st_size<=65536 and p.stat().st_mode & 0o777==0o600
+            assert not any(key in p.read_text() for key in ("secret","--export","tool_input"))
+        if drain:
+            worker.drain()
+            assert not list(bridge.BASE.glob("*.json")),worker.retry
+    submit("UserPromptSubmit",drain=False)
+    submit("UserPromptSubmit")
+    submit("PreToolUse",tool="a")
+    file.write_bytes(b"new"*10000)
+    submit("PostToolUse",tool="a")
+    submit("PreToolUse",tool="b",read=True)
+    submit("PostToolUse",tool="b",read=True)
+    submit("Stop")
+    submit("SessionEnd")
+    assert db.execute("SELECT count(*) FROM hook_events WHERE code='event_conflict'").fetchone()[0]==0
+    submit("PostToolUse",tool="late")
+    row = db.execute("SELECT id FROM sessions WHERE client=? AND length(requestID)=64 ORDER BY startedAt DESC",(c,)).fetchall()
+    assert len(row)==1,row
+    session = row[0][0]
+    run = db.execute("SELECT id FROM runs WHERE sessionID=?",(session,)).fetchone()[0]
+    details = check("run",id=run)
+    assert any(s["change"]=="overwritten" and s["relativePath"]=="builds/demo.bin" for s in details["steps"]),details["steps"]
+    assert details["outputCoverage"]["noOutput"]==1
+    summary = check("summary",session=session)
+    assert len(json.dumps(summary,separators=(",",":"),ensure_ascii=False).encode())<=4096
+    assert "builds/demo" not in json.dumps(summary)
+    submit("UserPromptSubmit",turn="u")
+    submit("PreToolUse",turn="u",tool="one")
+    submit("PreToolUse",turn="u",tool="two")
+    file.write_bytes(b"conflict"*10000)
+    submit("PostToolUse",turn="u",tool="two")
+    submit("PostToolUse",turn="u",tool="one")
+    submit("Stop",turn="u")
+    submit("UserPromptSubmit",turn="orphan")
+    worker.live.clear()
+    submit("PreToolUse",turn="orphan",tool="lost")
+    assert not worker.live
+
+# Backlog uses the original posting time even if a worker comes online two days late.
+health = check("health",days=7)
+recent = health["decision"]["queued"]
+assert recent and check("health",days=30)["decision"]["queued"]==recent
+event = db.execute("SELECT eventID,occurredAt FROM hook_events WHERE state='acknowledged' AND occurredAt<=? LIMIT 1",
+                   (int(time.time()),)).fetchone()
+db.execute("UPDATE hook_events SET occurredAt=? WHERE eventID=?",(int(time.time())-172800,event[0]))
+assert check("health",days=1)["decision"]["queued"]==recent-1
+assert check("health",days=7)["decision"]["queued"]==recent
+db.execute("UPDATE hook_events SET occurredAt=? WHERE eventID=?",(event[1],event[0]))
+salt = bridge.BASE / "salt"
+salt.rename(bridge.BASE / "hold")
+assert check("health",days=7)["decision"]["queued"] is None
+(bridge.BASE/"hold").rename(salt)
+assert all(x["unknownOwner"]>=1 and x["ambiguous"]>=1 for x in health["clients"]),health
+assert health["decision"]["shared"]>=4 and health["decision"]["noOutput"]==2,health
+# Upgrade a schema-3 fixture without optional extensions. A newer store must remain read-only.
+for kind in ("missing","wrong","busy","newer","interrupted","ok","schema4"):
+    import fcntl
+    folder = base.parent / ("upgrade-"+kind)
+    (folder/"agent").mkdir(parents=True,mode=0o700)
+    path=folder/"agent/state.sqlite"
+    with sqlite3.connect(path) as old:
+        db.backup(old)
+        old.execute("PRAGMA foreign_keys=OFF")
+        for table in ("resolution_steps","resolution_plans","resolution_items","resolutions","plan_claims",
+                      "search_areas","search_checks","search_exposure","review_decisions","review_cases","review_parts",
+                      "action_events","action_readings"):
+            old.execute("DROP TABLE IF EXISTS "+table)
+        old.execute("INSERT INTO artifacts(id,canonicalPath,generation,kind,purpose,reviewState,lastSeen,retain) VALUES('keep','test','g','test-log','demo','pending',1,'until-review')")
+        for table in (() if kind=="schema4" else ("loss_points","loss_roots","loss_intervals","loss_episodes","hook_events","output_traces","run_steps",
+                      "run_windows","run_quality","contact_checks","session_identity","run_budgets","build_policy")):
+            old.execute("DROP TABLE IF EXISTS "+table)
+        old.execute("PRAGMA user_version="+("8" if kind=="newer" else "4" if kind=="schema4" else "3"))
+        for state in ("prepared","queued","executing"):
+            old.execute("INSERT INTO plans(id,state,revision,result) VALUES(?,?,1,?)",("fixture_"+state,state,"fixture"))
+        if kind=="interrupted":
+            old.execute("""CREATE TRIGGER stop_migration BEFORE UPDATE OF state ON plans
+                           WHEN OLD.state='executing' BEGIN SELECT RAISE(ABORT,'interrupted'); END""")
+        prior=old.execute("SELECT id,state FROM sessions ORDER BY id").fetchall()
+    if kind!="missing":
+        (folder/"agent.initialized").write_text("wrong" if kind=="wrong" else (base/"agent.initialized").read_text())
+    with (folder/"agent/owner").open("w") as lock:
+        if kind=="busy":
+            fcntl.flock(lock,fcntl.LOCK_EX)
+        p=subprocess.run([binary,"agent","prepare","--snapshot","s","--candidate","k","--request-id","fake","--json"],
+                         env=dict(os.environ,DISKMOTH_HOME=str(folder)),capture_output=True,timeout=15)
+        assert p.returncode!=0
+        with sqlite3.connect(path) as restored:
+            assert restored.execute("PRAGMA user_version").fetchone()[0]=={"newer":8,"ok":6,"schema4":6}.get(kind,3), (kind,p.stdout[:300])
+            assert restored.execute("SELECT id,state FROM sessions ORDER BY id").fetchall()==prior
+            states = dict(restored.execute("SELECT id,state FROM plans WHERE id LIKE 'fixture_%'"))
+            for key,actual in states.items():
+                previous=key[8:]
+                assert actual==(previous if kind not in ("ok","schema4") else "interrupted" if previous=="executing" else "stale")
+            assert restored.execute("PRAGMA integrity_check").fetchone()==("ok",)
+            assert not restored.execute("PRAGMA foreign_key_check").fetchall()
+            if kind=="interrupted":
+                assert not restored.execute("SELECT 1 FROM sqlite_master WHERE name='hook_events'").fetchall()
+                restored.execute("DROP TRIGGER stop_migration")
+        if kind in ("interrupted","ok","schema4"):
+            # Restart after a rollback or a successful commit. Never repeat an old operation.
+            subprocess.run([binary,"agent","prepare","--snapshot","s","--candidate","k","--request-id","fake","--json"],
+                           env=dict(os.environ,DISKMOTH_HOME=str(folder)),capture_output=True,timeout=15)
+            with sqlite3.connect(path) as again:
+                assert again.execute("PRAGMA user_version").fetchone()==(6,)
+                assert again.execute("SELECT reviewState FROM artifacts WHERE id='keep'").fetchone()==("pending",)
+                if sys.argv[2] >= "3.1":
+                    assert again.execute("SELECT count(*) FROM plan_claims WHERE planID='p_trial'").fetchone()==(1,)
+                assert again.execute("SELECT id,state FROM sessions ORDER BY id").fetchall()==prior
+                assert again.execute("SELECT state,revision FROM plans WHERE id='fixture_executing'").fetchone()==("interrupted",2)
+                assert again.execute("PRAGMA integrity_check").fetchone()==("ok",)
+                assert not again.execute("PRAGMA foreign_key_check").fetchall()
+assert not db.execute("PRAGMA foreign_key_check").fetchall()
+assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
+assert (root.parent/"restart/dirty").read_text()=="changed"
+# Pressure and invalid links. No fixture outside this synthetic checkout may be visited.
+subprocess.run([binary,"erfassen"],env=bridge.ENV,timeout=60,check=True)
+foreign = tree/"original.mov"
+foreign.write_bytes(b"fixture")
+(builds/"link").symlink_to(foreign)
+(builds/"private.mov").write_bytes(b"fixture")
+objects,partial = bridge.index(root,set(),time.monotonic()+1)
+assert partial and not any(o["path"].endswith((".mov","link")) for o in objects)
+assert bridge.classify(dict(tool_input=dict(command="swift build && rm output")),root)[0]=="unknown"
+assert bridge.classify(dict(tool_input=dict(command="swift build -c release")),root)[:2]==("swift","release")
+bridge.receive("codex",dict(hook_event_name="UserPromptSubmit",session_id="pressure",turn_id="one",cwd=str(root)))
+item = next(bridge.BASE.glob("*.json"))
+value = json.loads(item.read_text())
+assert call("health")["decision"]["pending"]>=1
+assert not call("check",path=str(builds))["items"][0]["eligibleForDialog"]
+# Terminal payloads cannot keep the worker retrying forever.
+bridge.atomic(bridge.BASE/"bad.json",{})
+bad = bridge.Worker()
+bad.retry[item] = (1,time.time()+100)
+bad.drain()
+assert not (bridge.BASE/"bad.json").exists()
+assert call("health")["decision"]["transportErrors"]>=1
+for i in range(4095):
+    value["eventID"]="e"+str(i)
+    (bridge.BASE/(str(i)+".json")).write_bytes(bridge.encode(value))
+bridge.receive("codex",dict(hook_event_name="UserPromptSubmit",session_id="pressure",turn_id="two",cwd=str(root)))
+assert len(list(bridge.BASE.glob("*.json")))==4096 and (bridge.BASE/"overflow").exists()
+assert call("health")["decision"]["reasonCode"]=="queue_unreadable"
+assert not call("check",path=str(builds))["items"][0]["eligibleForDialog"]
+assert foreign.read_bytes()==b"fixture"
+for client in clients:
+    client.close()
+print("Zwei Clients, doppelte, verspätete und vertauschte Ereignisse, Besitzverlust, Pfade, beide MCP-Versionen und CLI geprüft.")
