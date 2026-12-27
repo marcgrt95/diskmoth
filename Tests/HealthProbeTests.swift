@@ -151,6 +151,56 @@ enum HealthProbeTests {
         precondition(all.count == 65 && rotation.skipped == 0)
     }
 
+    private static func window(_ db: AgentStore,_ archive: Archive) throws {
+        let dir = archive.folder.appendingPathComponent("hooks-v3")
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let salt = dir.appendingPathComponent("salt")
+        try JSONEncoder().encode(String(repeating:"a",count:32)).write(to:salt)
+        chmod(salt.path,0o600)
+        func fault(_ count: Int,_ at: Int) throws {
+            let file = dir.appendingPathComponent("faults")
+            try JSONSerialization.data(withJSONObject:["old":["at":at,"code":"oversize","count":count,"client":"codex"]]).write(to:file)
+            chmod(file.path,0o600)
+        }
+        try fault(33,90)
+        HookWindow.begin(db,now:100)
+        HookWindow.begin(db,now:120)
+        let w = HookWindow.read(db)!
+        precondition(w.since == 100)
+        func result() throws -> JSONObject {
+            let report = try w.report(db,now:180,queue:[])
+            return (report["clients"] as! [JSONObject])[0]
+        }
+        var c = try result()
+        precondition(c["state"] as? String == "silent")
+        for (i,phase) in ["begin","step_begin","step_end","end"].enumerated() {
+            try db.run("""
+                INSERT INTO hook_events(eventID,client,turnKey,phase,occurredAt,payloadDigest,state,sessionID)
+                VALUES(?,'codex','example',?,130,'example','acknowledged','S_fixture')
+                """,[String(i),phase])
+        }
+        c = try result()
+        precondition(c["state"] as? String == "ok" && c["acknowledged"] as? Int == 4)
+        // Old silent records remain visible under sessions, outside the current count.
+        try db.run("""
+            INSERT INTO sessions(id,client,state,startedAt,heartbeatAt,ownerDigest,pid,processStart)
+            VALUES('S_previous','codex','active',50,99,'previous',43,'889')
+            """)
+        try db.run("INSERT INTO runs(id,sessionID) VALUES('R_previous','S_previous')")
+        c = try result()
+        precondition(c["withoutSteps"] as? Int == 0)
+        try db.run("UPDATE sessions SET heartbeatAt=170 WHERE id='S_previous'")
+        c = try result()
+        precondition(c["withoutSteps"] as? Int == 1)
+        try db.run("DELETE FROM runs WHERE id='R_previous'")
+        try db.run("DELETE FROM sessions WHERE id='S_previous'")
+        try fault(34,160)
+        c = try result()
+        precondition(c["errors"] as? Int == 1 && c["state"] as? String == "failing")
+        let past = HookDelivery.faults(db,since:0)
+        precondition(past.first?.count == 34)
+    }
+
     private static func registry(_ root: ProjectRoot) throws {
         guard let folder = Archive.testLocation, Archive.permitsTestConfirmation(paths:[root.path]) else { fatalError() }
         let location = folder.appendingPathComponent("probe-" + UUID().uuidString)
@@ -172,6 +222,21 @@ enum HealthProbeTests {
         func read(_ time: Int, tracking: Set<String> = []) throws -> [HealthJob] {
             try HealthJob.read(db,at:time,tracking:tracking)
         }
+        let current = try db.toolCounts()["S_fixture"]
+        let recording = TaskActivity(state:"active",quiet:nil,now:150,counts:current)
+        precondition(recording.activity == "open" && recording.open == 1 && recording.capture == "joined_mid_task")
+        precondition(TaskActivity(state:"active",quiet:nil,now:361,counts:current).activity == "open")
+        let done = ["1","1","0","60","1"]
+        precondition(TaskActivity(state:"active",quiet:nil,now:361,counts:done).activity == "idle")
+        precondition(TaskActivity(state:"active",quiet:nil,now:360,counts:done).activity == "recent")
+        precondition(TaskActivity(state:"uncertain",quiet:nil,now:500,counts:current).activity == "uncertain")
+        precondition(TaskActivity(state:"uncertain",quiet:420,now:500,counts:current).activity == "orphan_candidate")
+        precondition(TaskActivity(state:"active",quiet:nil,now:150,counts:nil).capture == "heartbeat_only")
+        try db.run("INSERT INTO run_steps(stepID,runID,basis,startedAt) VALUES('manual','R_fixture','registration',145)")
+        let filtered = try db.toolCounts()["S_fixture"]
+        precondition(filtered == current)
+        try db.run("DELETE FROM run_steps WHERE stepID='manual'")
+        try window(db,archive)
         let job = try read(150).first!
         precondition(job.openStep == 60 && job.lastStep == 60 && job.start == 888)
         try db.run("UPDATE run_steps SET startedAt=49")

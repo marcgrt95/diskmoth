@@ -81,7 +81,27 @@ struct Protection: Codable {
     var unreadable = false
     var preferences: [Preference] = []
     var policyRevision = 0
-    var locks: [SessionLock]? = nil
+    var locks: [SessionLock]? = nil { didSet { lookup = locks.map { RuleIndex(locks:$0) } } }
+    private(set) var lookup: RuleIndex? = nil
+    private enum CodingKeys: String, CodingKey { case paths, unreadable, preferences, policyRevision, locks }
+
+    func matchingLock(_ path: String) -> SessionLock? {
+        if let lookup { return lookup.match(path) }
+        return locks?.first { $0.covers(path) }
+    }
+
+    // Display only. A replacement receipt at the same root does not alter coverage.
+    // Plans still bind all IDs, lock states and live generations in planDigest.
+    var coverageKey: String {
+        var policy = self
+        policy.locks = nil
+        let paths = Set((locks ?? []).map { lock in
+            let mixed = lock.code == "mixed_parent"
+            return digest([mixed ? "mixed":"tree",mixed ? lock.path:folded(lock.path),
+                           lock.movedDevice.map(String.init) ?? "",lock.movedInode ?? ""])
+        })
+        return digest([(try? encoded(policy)) ?? "?"] + paths.sorted())
+    }
 
     func planDigest(for paths: [String]) throws -> String {
         var scoped = self
@@ -128,7 +148,7 @@ struct Protection: Codable {
         if let match = paths.first(where: { overlaps(path, $0) }) {
             return dm("Steht auf deiner Liste „Behalten“ · ") + match
         }
-        return locks?.first { $0.covers(path) }?.reason
+        return matchingLock(path)?.reason
     }
 
     func decision(_ path: String, kind: String, eligible: Bool) -> PolicyDecision {
@@ -139,7 +159,7 @@ struct Protection: Codable {
         if let keep = matches.first(where: { $0.effect == "keep" }) {
             return PolicyDecision(verdict: "protected", reasonCodes: ["keep"], matchedRuleID: keep.id)
         }
-        if let lock = locks?.first(where: { $0.covers(path) }) {
+        if let lock = matchingLock(path) {
             return PolicyDecision(verdict:"protected",reasonCodes:[lock.code],matchedRuleID:lock.id)
         }
         guard eligible else { return PolicyDecision(verdict: "protected", reasonCodes: ["insufficient_evidence"]) }

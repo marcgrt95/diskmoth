@@ -107,7 +107,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="43"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="44"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -347,12 +347,19 @@ for c in bridge.CLIENTS:
     pipe("UserPromptSubmit",prompt="secret "*200000)
     inputs = dict(tool_name="Bash",tool_input={"command":"echo secret"})
     pipe("PreToolUse",tool_use_id="real",**inputs)
+    def tracking():
+        session = db.execute("SELECT sessionID FROM hook_events WHERE rowid>? AND phase='step_begin' LIMIT 1",(previous_row,)).fetchone()[0]
+        return next(v["tracking"] for v in call("sessions",project="demo",limit=50)["items"] if v["sessionID"]==session)
+    active = tracking()
+    assert active["steps"]==active["open"]==1 and active["activity"]=="open",active
     if c == "claude":
         pipe("UserPromptSubmit")
     pipe("PostToolUse",tool_use_id="real",tool_response={"output":"secret "*400000},**inputs)
     if c == "claude":
         pipe("PreToolUse",**inputs)
         pipe("PostToolUseFailure",**inputs)
+    done = tracking()
+    assert done["open"]==0 and done["completed"]==done["steps"] and done["capture"]=="steps",done
     pipe("Stop")
     events = db.execute("SELECT sessionID,phase,state,code FROM hook_events WHERE rowid>? ORDER BY rowid",
                         (previous_row,)).fetchall()
@@ -364,6 +371,21 @@ for c in bridge.CLIENTS:
     if c=="claude":
         assert any(t[2]=="baseline_missing" for t in steps),steps
     assert not worker.live
+    # A client loaded new hooks during a turn. Require an authenticated owner for each
+    # run, including when a legacy heartbeat covers the exact same root and client.
+    old, proof = bridge.execute(["session","start","--client",c,"--root",str(root),"--task","coding",
+                                 "--request-id",bridge.uuid.uuid4().hex])
+    previous_row = db.execute("SELECT max(rowid) FROM hook_events").fetchone()[0]
+    submit("PreToolUse",turn="migrated",tool="unique",read=True)
+    mid = tracking()
+    assert mid["capture"]=="joined_mid_task" and mid["open"]==1,mid
+    submit("PostToolUse",turn="migrated",tool="unique",read=True)
+    assert tracking()["completed"]==1
+    submit("Stop",turn="migrated")
+    bridge.execute(["session","heartbeat","--id",old],proof)
+    stale = next(s for s in call("sessions",project="demo",limit=50)["items"] if s["sessionID"]==old)
+    assert stale["tracking"]["capture"]=="heartbeat_only" and stale["tracking"]["steps"]==0
+    bridge.execute(["session","finish","--id",old,"--outcome","cancelled"],proof)
     submit("UserPromptSubmit",turn="orphan")
     worker.live.clear()
     submit("PreToolUse",turn="orphan",tool="lost")

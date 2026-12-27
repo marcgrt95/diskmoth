@@ -1,7 +1,7 @@
 import Foundation
 
 /// Identify a checkout by its first enclosing workspace, never by a nested fixture of another workspace.
-struct ProjectRoot {
+struct ProjectRoot: Codable {
     let path: String
     let name: String
     let worktree: String?
@@ -62,8 +62,8 @@ struct ProjectRoot {
 }
 
 /// Compact in-memory view of one saved inventory. Do not retain millions of unrelated entries.
-struct ProjectSample {
-    struct Size {
+struct ProjectSample: Codable {
+    struct Size: Codable {
         let root: ProjectRoot
         let bytes: Int64
         var parts: [String: Int64] = [:]

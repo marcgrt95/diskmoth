@@ -53,18 +53,22 @@ final class HashBook {
     private static func key(_ data: Data) -> Key {
         data.withUnsafeBytes { Key(a:$0.loadUnaligned(fromByteOffset:0,as:UInt64.self),b:$0.loadUnaligned(fromByteOffset:8,as:UInt64.self)) }
     }
-    private static func raw(_ file: TwinIndex.File) -> Data { Data(SHA256.hash(data:Data(file.key.joined(separator:"|").utf8)).prefix(16)) }
-
-    func digest(_ file: TwinIndex.File) -> String? {
-        known[Self.key(Self.raw(file))].map { $0.map { String(format:"%02x",$0) }.joined() }
+    private static func raw(_ file: TwinIndex.File, sample: Bool = false) -> Data {
+        // Old full keys remain valid. Sample keys can only filter candidates, never prove equality.
+        let prefix = sample ? "three-64KiB-v1|" : ""
+        return Data(SHA256.hash(data:Data((prefix + file.key.joined(separator:"|")).utf8)).prefix(16))
     }
-    func note(_ file: TwinIndex.File,_ digest: String) {
+
+    func digest(_ file: TwinIndex.File,sample: Bool = false) -> String? {
+        known[Self.key(Self.raw(file,sample:sample))].map { $0.map { String(format:"%02x",$0) }.joined() }
+    }
+    func note(_ file: TwinIndex.File,_ digest: String,sample: Bool = false) {
         let bytes = stride(from:0,to:digest.utf8.count,by:2).compactMap { i -> UInt8? in
             let at = digest.index(digest.startIndex,offsetBy:i)
             return UInt8(digest[at..<digest.index(at,offsetBy:2)],radix:16)
         }
         guard bytes.count == 32 else { return }
-        let raw = Self.raw(file)
+        let raw = Self.raw(file,sample:sample)
         known[Self.key(raw)] = Data(bytes)
         fresh += raw+Data(bytes)
         if fresh.count >= 1000*Self.width { save() }
@@ -90,6 +94,10 @@ final class HashBook {
         var data = Data(), rows = 0
         for file in files where rows < Self.limit {
             let raw = Self.raw(file)
+            if let hash = known[Self.key(raw)] { data += raw+hash; rows += 1 }
+        }
+        for file in files where rows < Self.limit && file.size > 262_144 {
+            let raw = Self.raw(file,sample:true)
             if let hash = known[Self.key(raw)] { data += raw+hash; rows += 1 }
         }
         if (try? data.write(to:URL(fileURLWithPath:path),options:.atomic)) != nil { count = rows; chmod(path,0o600) }

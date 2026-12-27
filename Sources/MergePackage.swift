@@ -5,36 +5,40 @@ import Foundation
 struct MergeGate {
     let now, revision: Int
     let quiet: Int
+    let lockIndex: RuleIndex
     let locks: [(path: String,lock: SessionLock)]
-    let kept, registered, cleanup: [String]
+    let kept, registered, cleanup: RuleIndex
     let unreadable: Bool
     var activity: Activity?
     /// Asking the environment costs more than all other rules together.
     private let testing = Archive.testLocation != nil
 
-    init(_ v: StorageView,db: AgentStore,protection: Protection? = nil,now: Int? = nil,ignoring plan: String = "") throws {
+    init(_ v: StorageView,db: AgentStore,protection: Protection? = nil,now: Int? = nil,ignoring plan: String = "", stack: Bool = false) throws {
         let p = protection ?? v.protection
         self.now = now ?? v.now
         revision = p.policyRevision
         unreadable = p.unreadable
         quiet = Int(ProcessInfo.processInfo.environment["DISKMOTH_RUHE"] ?? "") ?? 900
-        locks = (p.locks ?? []).filter { $0.id != plan }.map { (folded($0.path),$0) }
+        let active = (p.locks ?? []).filter { $0.id != plan }
+        // Stack decisions need all locks, not just the first one.
+        locks = stack ? active.map { (folded($0.path),$0) } : []
+        lockIndex = RuleIndex(locks:active,merge:true)
         // A rule for a category or project reaches single paths through the shared advice.
         let ruled = ((v.advice?.measures ?? [])+(v.advice?.protected ?? [])).flatMap(\.members).filter {
             $0.policy?.reasonCodes.contains { ["keep","deferred"].contains($0) } == true
         }.map(\.path)
         let named = p.preferences.filter { $0.scope == "path" && $0.effect != "prefer" }.map(\.selector)
-        kept = (p.paths+named+ruled).map(folded)
+        kept = RuleIndex((p.paths+named+ruled).map(folded),both:true)
         projects = Set(p.preferences.filter { $0.scope == "project" && $0.effect == "keep" }.map {
             ($0.selector as NSString).deletingLastPathComponent
         })
         // An approval belongs to one generation. Replacing an inode would silently void it.
-        registered = try db.rows("""
+        registered = RuleIndex(try db.rows("""
             SELECT canonicalPath FROM artifacts WHERE replacedAt IS NULL
             UNION SELECT path FROM review_cases WHERE state='released' UNION SELECT path FROM plan_claims
-            """).filter { validAgentPath($0[0]) }.map { folded($0[0]) }
+            """).filter { validAgentPath($0[0]) }.map { folded($0[0]) },both:stack)
         // Deleting a folder frees more than merging inside it. Never count both.
-        cleanup = (v.cleanup?.options ?? []).map { folded($0.path) }
+        cleanup = RuleIndex((v.cleanup?.options ?? []).map { folded($0.path) },both:stack)
     }
     let projects: Set<String>
 
@@ -65,37 +69,15 @@ struct MergeGate {
 
     struct Hold { let code: String; var until: Int? = nil }
 
-    /// Entries that can matter below one folder. Thousands of files share a few folders, and every folder only
-    /// looks at what its parent kept. The rules themselves are asked for each file as before.
-    private final class Near {
-        struct Part { let kept, registered, cleanup: [String]; let locks: [(path: String,lock: SessionLock)] }
-        var parts = [String:Part]()
-        func part(_ folder: String,_ whole: Part) -> Part {
-            if let hit = parts[folder] { return hit }
-            let above = folder == "/" || folder.isEmpty ? whole:part((folder as NSString).deletingLastPathComponent,whole)
-            func near(_ path: String) -> Bool { isUnder(path,folder) || isUnder(folder,path) }
-            let result = Part(kept:above.kept.filter(near),registered:above.registered.filter(near),cleanup:above.cleanup.filter(near),
-                              locks:above.locks.filter { near($0.path) || $0.lock.movedDevice != nil })
-            parts[folder] = result
-            return result
-        }
-    }
-    private let near = Near()
-
     func hold(_ file: TwinIndex.File) -> Hold? {
         if let code = TwinRules.excluded(file.path) { return Hold(code:code) }
         guard !unreadable else { return Hold(code:"policy_unreadable") }
         guard !testing || Archive.permitsTestConfirmation(paths:[file.path]) else { return Hold(code:"outside") }
         let path = folded(file.path), root = TwinRoot(file.path)
-        let part = near.part((path as NSString).deletingLastPathComponent,.init(kept:kept,registered:registered,cleanup:cleanup,locks:locks))
-        if part.kept.contains(where:{ isUnder(path,$0) || isUnder($0,path) }) ||
-            root.map({ projects.contains($0.name) }) == true { return Hold(code:"keep") }
-        if let lock = part.locks.first(where:{ entry in
-            entry.lock.code != "mixed_parent" && isUnder(path,entry.path) || isUnder(entry.path,path) ||
-                entry.lock.movedDevice != nil && entry.lock.covers(file.path)
-        }) { return Hold(code:lock.lock.code) }
-        if part.registered.contains(where:{ isUnder(path,$0) }) { return Hold(code:"registered") }
-        if part.cleanup.contains(where:{ isUnder(path,$0) }) { return Hold(code:"cleanup") }
+        if kept.contains(path) || root.map({ projects.contains($0.name) }) == true { return Hold(code:"keep") }
+        if let lock = lockIndex.match(file.path,mergePath:path) { return Hold(code:lock.code) }
+        if registered.contains(path) { return Hold(code:"registered") }
+        if cleanup.contains(path) { return Hold(code:"cleanup") }
         let last = Int(max(file.modified,file.changed)/1_000_000_000)
         if now-last < quiet { return Hold(code:"recent",until:last+quiet) }
         guard let activity else { return nil }

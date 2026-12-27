@@ -21,7 +21,7 @@ struct StackGate {
     /// `v` may be older than the rules. Those and the claims are always read again.
     init(_ v: StorageView,db: AgentStore,now: Int? = nil,ignoring plan: String = "") throws {
         protection = Protection.read(from:v.archive.folder,now:now ?? epoch())
-        base = try MergeGate(v,db:db,protection:protection,now:now,ignoring:plan)
+        base = try MergeGate(v,db:db,protection:protection,now:now,ignoring:plan,stack:true)
         claims = try db.rows("SELECT path FROM plan_claims").map { $0[0] }
         started = Dictionary(try db.rows("SELECT id,startedAt FROM sessions WHERE endedAt IS NULL").compactMap { row in
             Int(row[1]).map { (row[0],$0) }
@@ -74,19 +74,20 @@ struct StackGate {
         if let rule = protection.preferences.first(where:{ $0.effect != "prefer" && $0.matches(path,"stack") }) {
             return Hold(code:rule.effect == "keep" ? "keep":"deferred",until:rule.until)
         }
-        if base.kept.contains(where:touches) || project.map({ base.projects.contains($0.name) }) == true { return Hold(code:"keep") }
+        if base.kept.contains(own) || project.map({ base.projects.contains($0.name) }) == true { return Hold(code:"keep") }
         if StackMarks.tagged(path) { return Hold(code:"tagged") }
         // Without a look at the index of the repository nobody knows whether the unit is work.
         if tracked.contains(path) || !checked.contains(path) && Self.repository(path) != nil { return Hold(code:"tracked") }
         if linked.contains(where:{ isUnder($0,own) }) { return Hold(code:"referenced") }
         if claims.contains(where:{ overlaps(path,$0) }) { return Hold(code:"reserved") }
-        if base.registered.contains(where:touches) { return Hold(code:"registered") }
-        if base.cleanup.contains(where:touches) { return Hold(code:"cleanup") }
+        if base.registered.contains(own) { return Hold(code:"registered") }
+        if base.cleanup.contains(own) { return Hold(code:"cleanup") }
         let names = project.map { [$0.name] } ?? []
         // A mixed folder keeps itself. Its parts are judged one by one.
+        let stamp = base.locks.contains { $0.lock.movedDevice != nil } ? project.flatMap { DirectoryStamp.read($0.path) } : nil
         let locks = base.locks.filter { entry in
             entry.lock.code == "mixed_parent" ? isUnder(entry.path,own):
-                touches(entry.path) || entry.lock.movedDevice != nil && entry.lock.covers(path)
+                touches(entry.path) || stamp.map { entry.lock.movedDevice == $0.device && entry.lock.movedInode == String($0.inode) } == true
         }
         // The strongest reason counts, so a passing one never hides a permanent one.
         if let lock = locks.first(where:{ !Self.passing.contains($0.lock.code) }) { return Hold(code:lock.lock.code,projects:names) }

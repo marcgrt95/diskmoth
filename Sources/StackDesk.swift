@@ -444,6 +444,7 @@ final class StackDesk {
                let fresh = StackIndex.build(scan,archive:archive,previous:archive.stacks(),running:{ self.read { !self.stopCheck } }), read({ !stopCheck }) {
                 do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = dm("Die Stapel konnten nicht gespeichert werden.") }
             }
+            lastLocks = nil
             let before = index?.scanAt
             index = archive.stacks()
             if index?.scanAt != before { relook() }
@@ -551,19 +552,52 @@ final class StackDesk {
         return StackSteps(reason:check.hold?.code ?? "changed",projects:check.hold?.projects ?? [])
     }
 
+    private struct LockSnapshot {
+        let list: [(path:String, lock:SessionLock)]
+        let moved: Bool
+        let key: String
+
+        init(_ all: [SessionLock]) {
+            list = all.map { (folded($0.path),$0) }
+            moved = all.contains { $0.movedDevice != nil }
+            key = digest(list.flatMap { [$0.path,$0.lock.code,$0.lock.id] })
+        }
+
+        func value(_ stack: Stack) -> String {
+            let places = stack.sign == .product ? stack.members.map(\.path):[stack.place]
+            let scope = RuleIndex(places.map(folded),both:true)
+            var seen = [dev_t:Set<String>]()
+            if moved {
+                for root in Set(places.compactMap({ ProjectRoot($0)?.path })) {
+                    if let s = DirectoryStamp.read(root) { seen[s.device,default:[]].insert(String(s.inode)) }
+                }
+            }
+            return digest(list.compactMap { entry -> String? in
+                let lock = entry.lock
+                if scope.contains(entry.path) { return lock.code+" "+lock.id }
+                if let d = lock.movedDevice, let i = lock.movedInode, seen[d]?.contains(i) == true {
+                    return lock.code+" "+lock.id
+                }
+                return nil
+            }.sorted())
+        }
+    }
+    private var lastLocks: String?
     private static func locks(_ stack: Stack,_ all: [SessionLock]) -> String {
-        let places = stack.sign == .product ? stack.members.map(\.path):[stack.place]
-        return digest(all.filter { lock in places.contains { overlaps($0,lock.path) } }.map { $0.code+" "+$0.id }.sorted())
+        LockSnapshot(all).value(stack)
     }
 
     /// A finished task or an elapsed rest changes the answer without a new scan. Only those stacks are judged again.
     private func recheck() {
         guard let index, !checks.isEmpty, !read({ stopCheck }) else { return }
         let now = epoch(), locks = Protection.read(from:archive.folder,now:now).locks ?? [], silent = StackRules.read(archive).silent.union(StackSkip.all(archive).keys)
+        let snapshot = LockSnapshot(locks)
+        let changed = snapshot.moved || lastLocks != snapshot.key
         let due = index.stacks.filter { stack in
             guard !silent.contains(stack.id), let list = checks[stack.id]?.values, let first = list.first else { return false }
-            return first.locks != Self.locks(stack,locks) || list.contains { $0.held.contains { h in h.until.map { $0 <= now && $0 > first.at } == true } }
+            return (changed && first.locks != snapshot.value(stack)) || list.contains { $0.held.contains { h in h.until.map { $0 <= now && $0 > first.at } == true } }
         }
+        lastLocks = due.isEmpty ? snapshot.key : nil
         guard !due.isEmpty else { return }
         for stack in ordered(due).prefix(8) where !read({ stopCheck }) { judge(stack) }
         state.checking = nil
@@ -654,8 +688,11 @@ final class StackDesk {
         if runs { stop() }
     }
     /// Runs often. A look at open files costs a second, so an approval gets one per minute.
+    private var wakeQueued = false
     func wake() {
+        guard read({ if wakeQueued { return false }; wakeQueued = true; return true }) else { return }
         queue.async { [self] in
+            flag { wakeQueued = false }
             let now = elapsed()
             if now-lastWake >= 60 { lastWake = now; watch.wake() }
             recheck()

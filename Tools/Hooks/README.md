@@ -25,3 +25,15 @@ Ohne eindeutige ID, vor dem ersten vollständigen Lauf oder bei fehlenden Signal
 **Grenzen.** Der Hook erkennt Git-Projekte in `~/Documents/Code-Projekte/<Projekt>`, `~/.codex/worktrees/<ID>/<Projekt>` und `~/Worktrees/<Projekt>/<Baum>`. Ab 4.2 erkennt die mitgelieferte Brücke außerdem Git-Projekte in `~/Code-Projekte/<Projekt>` und direkt in einem selbst gewählten Projektordner. Du kannst auch ein einzelnes Git-Repository hinzufügen. Die Brücke liest die Liste bei jedem Ereignis neu. Hat ein Ordner inzwischen eine andere Kennung, musst du ihn neu auswählen. Ältere Brücken kennen nur die drei bisherigen Orte. Bei Paketcaches beobachtet er den Ordnerstempel. Das ist kein Beleg für den Zuwachs des ganzen Verzeichnisses. Die erste Stichprobe endet spätestens bei 2.000 Einträgen, dem Zeitlimit oder rund 55 kB Objektmetadaten. Bei einer Teilmessung bleibt die Zuordnung offen. Die Zahlen des nächsten Scans lassen sich über `storage_incidents` prüfen. Er ersetzt keine fehlende Startmessung.
 
 Für die erste Abfrage genügen `storage_health` mit `{"days":7}` und `storage_incidents` mit `{"from":1800010800,"to":1800018900}` als Beispiel für Unix-Zeitstempel. Erst beim relevanten Fall mit `id` und `focus` die Details laden.
+
+
+## Meldungen seit dem Update
+
+`agent health --json` zeigt unter `data.sinceUpdate` den ersten Start dieses Builds, die Meldungen je Client, offene Zustellungen, Fehler und offene Aufgaben ohne Schritte mit Kontakt seit dem Update in den letzten fünf Minuten. Ältere Kontakte bleiben unter `agent sessions` sichtbar. Die App merkt sich dafür den Stand der Tageszähler. Ein Neustart desselben Builds ändert den Beginn nicht. Die Frist für das Löschen alter Ereignisse bleibt bestehen. `clients` und `decision` behalten das durch `--days` gewählte Zeitfenster. Eine alte Lücke bleibt dort sichtbar. Eine fehlende oder unlesbare Warteschlange erlaubt keine Entwarnung.
+
+`agent sessions --json` zeigt pro Sitzung unter `tracking` die erfassten Werkzeugschritte, die offenen Aufrufe, das letzte Werkzeugsignal und die Art der Erfassung. Manuell gemeldete Ergebnisse zählen nicht als Werkzeugschritt. Die gleichen Felder liefert MCP.
+
+- `recent` bedeutet, dass in den letzten fünf Minuten ein Werkzeug ein Signal geschickt hat. `idle` heißt, dass das letzte Signal länger zurückliegt. `open` heißt, dass ein Endsignal aussteht. Ein langer Build kann weiterlaufen.
+- `heartbeat_only` belegt Kontakt. Auch alte Hooks oder manuelle Anmeldungen können diesen Zustand erzeugen. Das Feld `state` bleibt für den Schutz zuständig.
+- `uncertain` kennzeichnet unklaren Kontakt. `orphan_candidate` setzt zusätzlich eine erste erfolgreiche Ruheprüfung voraus. Die zweite Prüfung und alle bisherigen Sperren bleiben bestehen.
+- Bei `capture: joined_mid_task` kam der erste Schritt ohne bestätigten Aufgabenstart. Die Zuordnung setzt die Kennung der Aufgabe voraus. Alte Worker behalten ihre Nachweise. Nur wenn der Client Werkzeugereignisse sendet, kann DiskMoth Schritte protokollieren. Es ordnet parallele Aufgaben nie allein über Ordner, Zeit oder Prozess zu. Die nächste neue Sitzung mit den aktuellen Hooks nutzt das vollständige Protokoll.

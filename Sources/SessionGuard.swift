@@ -153,14 +153,18 @@ struct SessionOverview: Codable {
     let client, project, task, state: String
     let worktree: String?
     let heartbeat: Int
+    var tracking: TaskActivity? = nil
 }
 
 extension AgentStore {
     func overview(now: Int) throws -> [SessionOverview] {
-        try rows(Self.sessionQuery + " WHERE s.endedAt IS NULL ORDER BY s.heartbeatAt DESC,s.id LIMIT 100").map {
+        let counts = try toolCounts()
+        return try rows(Self.sessionQuery + " WHERE s.endedAt IS NULL ORDER BY s.heartbeatAt DESC,s.id LIMIT 100").map {
             let item = try SessionRecord($0)
-            return SessionOverview(id:item.id,client:item.client,project:item.project,task:item.task,state:item.status(now),
-                                   worktree:ProjectRoot(item.root)?.worktree,heartbeat:item.heartbeat)
+            let status = item.status(now)
+            return SessionOverview(id:item.id,client:item.client,project:item.project,task:item.task,state:status,
+                                   worktree:ProjectRoot(item.root)?.worktree,heartbeat:item.heartbeat,
+                                   tracking:TaskActivity(state:status,quiet:item.quietAt,now:now,counts:counts[item.id]))
         }
     }
 }

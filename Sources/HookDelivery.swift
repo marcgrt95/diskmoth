@@ -262,7 +262,8 @@ extension AgentStore {
         fields["transportErrors"] = faults.reduce(0) { $0+$1.count }
         fields["pending"] = queue == nil ? NSNull() as Any:backlog
         fields["acknowledged"] = ack
-        return ["days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,
+        let current = try HookWindow.read(self)?.report(self,now:now,queue:queue) ?? ["state":"unknown"]
+        return ["sinceUpdate":current,"days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,
             good ? "ok":"degraded",reason,good ? dm("Beide Clients melden ihre Schritte."):causes.contains("steps_missing") ?
                 dm("Aufgaben kommen an, ihre Schritte nicht. Oft sind die Hooks älter als die App."):dm("Die Erfassung hat Lücken."),fields)]
     }

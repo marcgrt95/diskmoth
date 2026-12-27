@@ -473,3 +473,23 @@ final class Archive {
         return names.reduce(0) { $0 + Int64((try? file($1).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 }
+
+/// Rebuildable presentation data only. Never used to authorize an action.
+struct ChartEntry: Codable {
+    let key: String
+    let mark: TimelineMark
+    let sample: ProjectSample
+}
+extension Archive {
+    func chartVersion(_ at: Int) -> String {
+        var st = stat()
+        guard lstat(file("\(at).scan").path,&st) == 0, st.st_mode & S_IFMT == S_IFREG else { return "" }
+        return "\(at)/\(st.st_ino)/\(st.st_size)/\(st.st_mtimespec.tv_sec)/\(st.st_mtimespec.tv_nsec)"
+    }
+    func chartCache() -> [Int:ChartEntry] {
+        load([Int:ChartEntry].self,"chart-v1.lzfse") ?? [:]
+    }
+    func saveChart(_ data: [Int:ChartEntry]) {
+        try? write(data,"chart-v1.lzfse")
+    }
+}

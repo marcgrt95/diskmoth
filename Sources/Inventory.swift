@@ -66,6 +66,17 @@ struct Scan: Codable {
     var incomplete: Bool { partial == true }
 }
 
+/// A queued user action can lift the delay without touching the walker's lock.
+final class ScanPacing {
+    private let lock = NSLock()
+    private var requested = false
+    func expedite() { lock.lock(); requested = true; lock.unlock() }
+    func pause() {
+        lock.lock(); let needed = !requested; lock.unlock()
+        if needed { Thread.sleep(forTimeInterval:0.035) }
+    }
+}
+
 struct ScanOptions {
     var root = dataRoot
     var now = Date()
@@ -78,6 +89,7 @@ struct ScanOptions {
     var stall: TimeInterval = 20
     /// Overall time limit, used for targeted re-measurements.
     var budget: TimeInterval?
+    var pacing: ScanPacing?
     var includeRoot = false
     var sampleArchive: Archive?
     var blockTest = ProcessInfo.processInfo.environment["DISKMOTH_TEST_BLOCKADE"]
@@ -470,7 +482,13 @@ private final class Walker {
     }
 
     private func work(_ mine: Int) {
+        var slice = DispatchTime.now()
         while true {
+            // Yield between listings, outside both the lock and the stall watchdog.
+            if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(12) {
+                pacing.pause()
+                slice = .now()
+            }
             lock.lock()
             guard generation == mine, let target = next() else {
                 let stop = finished && generation == mine
