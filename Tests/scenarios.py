@@ -107,7 +107,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="45"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="46"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -153,7 +153,7 @@ def install_round_trip():
     module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
     info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
     info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"46","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
     module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
     jobs = []
     module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
@@ -178,6 +178,15 @@ def install_round_trip():
                 raise AssertionError("fresh archive must have an identity before hook activation")
             assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
         marker.write_bytes(b"a_" + b"0"*32)
+        supported_info = info.read_bytes()
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="45")))
+        try:
+            module.main()
+            raise AssertionError("old apps cannot decode the new format")
+        except SystemExit as error:
+            assert "App-Version" in str(error)
+        assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
+        info.write_bytes(supported_info)
         module.main()
         for c,p in module.FILES.items():
             doc = json.loads(p.read_bytes())
@@ -193,6 +202,15 @@ def install_round_trip():
         module.DIGEST = module.hashlib.sha256(module.SOURCE).hexdigest()[:20]
         module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
         sys.argv = ["install","update","--confirm",module.DIGEST]
+        # A receiver upgrade needs the new decoder even on a legacy worker.
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="45")))
+        try:
+            module.main()
+            raise AssertionError("updating the receiver requires build 46")
+        except SystemExit as error:
+            assert "App-Version" in str(error)
+        assert module.PLIST.read_bytes() == job and not module.TARGET.exists()
+        info.write_bytes(supported_info)
         # Mismatched workers must fail closed, without touching either client.
         module.PLIST.write_bytes(plistlib.dumps({"Label":"foreign"}))
         try:
@@ -282,9 +300,37 @@ for c in bridge.CLIENTS:
             assert not list(bridge.BASE.glob("*.json")),worker.retry
     submit("UserPromptSubmit",drain=False)
     submit("UserPromptSubmit")
-    submit("PreToolUse",tool="a")
-    file.write_bytes(b"new"*10000)
-    submit("PostToolUse",tool="a")
+    # A formerly truncated review tree must round-trip through the current
+    # Python worker and Swift CLI. A damaged envelope cannot create evidence.
+    import tempfile
+    (root/"review").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root/"review") as large:
+        for i in range(1480):
+            (Path(large)/("probe-%04d.txt"%i)).touch()
+        (Path(large)/"private.mov").touch()
+        submit("PreToolUse",tool="a",drain=False)
+        queued, = bridge.BASE.glob("*.json")
+        payload = bridge.read(queued)
+        assert not payload["partial"] and payload["objects"]["count"] >= 1481
+        for change in ({"count":2001},{"length":393217},{"checksum":"AA=="},
+                       {"fields":"AAAA"},{"ids":""},{"version":2}):
+            broken = copy.deepcopy(payload)
+            broken["objects"].update(change)
+            try:
+                bridge.receipt(broken,"receive")
+                raise AssertionError("invalid envelope accepted")
+            except subprocess.CalledProcessError as e:
+                assert e.returncode == 2,e.returncode
+        worker.drain()
+        assert not queued.exists()
+        baseline = db.execute("""SELECT count(*) FROM output_traces t JOIN run_steps s
+            ON s.stepID=t.stepID WHERE s.endedAt IS NULL AND t.change='baseline'
+            AND t.relativePath LIKE ?""",("review/"+Path(large).name+"/%",)).fetchone()[0]
+        assert baseline == 1480, baseline
+        file.write_bytes(b"new"*10000)
+        submit("PostToolUse",tool="a")
+        assert not db.execute("SELECT 1 FROM hook_events WHERE turnKey=? AND code='baseline_missing'",
+                              [payload["turnKey"]]).fetchall()
     submit("PreToolUse",tool="b",read=True)
     submit("PostToolUse",tool="b",read=True)
     submit("Stop")

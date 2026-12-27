@@ -332,7 +332,7 @@ def index(root, declared, deadline):
                            generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
                            bytes=st.st_blocks*512, declared=rel in declared)
                 size += len(encode(obj))+1
-                if size > 55000:
+                if size > 393216:
                     return objects, True
                 objects.append(obj)
         except FileNotFoundError:
@@ -497,6 +497,37 @@ class HookInput:
 
 
 
+def wire_objects(objects, partial):
+    """Fit the existing worker. Never turn a truncated sample into a complete one."""
+    if len(encode(objects)) <= 55000:
+        return objects, partial
+    import base64
+    import zlib
+    def b64(data):
+        return base64.b64encode(data).decode("ascii")
+    # Keep both 96-bit identities. Repeated path prefixes and sizes compress
+    # well, unlike interleaved high-entropy identifiers. No file contents.
+    rows = sorted(objects, key=lambda x:x["path"])
+    ids = b"".join(bytes.fromhex(x["object"]+x["generation"]) for x in rows)
+    raw = encode(dict(paths=[x["path"] for x in rows], blocks=[x["bytes"]//512 for x in rows],
+                      flags=[2 if x.get("stampOnly") else int(x["declared"]) for x in rows]))
+    compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+    packed = dict(version=1, count=len(rows), length=len(raw), ids=b64(ids),
+                  fields=b64(compressor.compress(raw)+compressor.flush()),
+                  checksum=b64(hashlib.sha256(ids+raw).digest()))
+    if len(raw) <= 393216 and len(encode(packed)) <= 62500:
+        return packed, partial
+    # Highly variable names or an exceptional number of files may still
+    # exceed the envelope. Retain the original priority order and mark the gap.
+    prefix, size = [], 2
+    for item in objects:
+        size += len(encode(item))+1
+        if size > 55000:
+            break
+        prefix.append(item)
+    return prefix, True
+
+
 def step_key(state, turn_key, tool, phase, now, signature):
     """Prefer a real key. An anonymous pair is timing evidence only, never output evidence."""
     explicit = hashed(turn_key, tool) if tool else None
@@ -560,7 +591,8 @@ def receive(client, payload):
         task,variant,declared = classify(payload,root)
         until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
         objects,partial = index(root,declared,until) if phase.startswith("step") and task!="read" else ([],False)
-        samples[name] = task,variant,objects,partial or bool(payload.get("_partial"))
+        objects,partial = wire_objects(objects,partial or bool(payload.get("_partial")))
+        samples[name] = task,variant,objects,partial
     with locked():
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
@@ -682,6 +714,10 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
                     ambiguous=ambiguous)
         size = len(encode(data))
+        if size > LIMIT and isinstance(objects,dict):
+            # Long project roots must not drop the step itself.
+            data.update(objects=[],partial=True)
+            size = len(encode(data))
         total += size
         if size > LIMIT or total > 8388608 or len(files)+len(outgoing) >= 4096:
             atomic(BASE/"overflow",now)

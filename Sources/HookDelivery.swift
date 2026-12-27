@@ -6,7 +6,7 @@ struct HookDelivery: Codable {
     let toolKey: String?
     let seq, occurredAt: Int
     let partial, ambiguous: Bool
-    let objects: [TraceObject]
+    @HookObjects var objects: [TraceObject]
 
     var requestID: String { "h_" + String(turnKey.prefix(62)) }
 
