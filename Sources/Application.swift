@@ -183,7 +183,25 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         }
     }
 
+    // A window switch is not a cancellation. A closed window or an explicit stop is.
+    private lazy var stackFocus = newStackFocus()
+    private func newStackFocus() -> StackDialogFocus {
+        StackDialogFocus { [weak self] in
+            guard let self else { return false }
+            return self.window.isVisible && self.attended
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { stackFocus.resume() }
+
+    private func cancelStackDialog() {
+        stackFocus.cancel()
+        stackFocus = newStackFocus()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        cancelStackDialog()
+        monitor?.forgetStack()
         endPreview()
         monitor?.setWatching(false)
     }
@@ -628,21 +646,21 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         case "stackRun","stackLater":
             guard message.webView === web, window.isVisible, attended, let id = value as? String, sessionKey(id) else { return }
             window.closePreview()
-            monitor?.runStack(id,mode:action == "stackLater" ? .later:.now)
+            monitor?.runStack(id,focus:stackFocus,mode:action == "stackLater" ? .later:.now)
         case "stackSteps":
             guard message.webView === web, window.isVisible, attended, let id = value as? String, sessionKey(id) else { return }
             window.closePreview()
-            monitor?.clearSteps(id)
+            monitor?.clearSteps(id,focus:stackFocus)
         case "stackChosen":
             guard message.webView === web, window.isVisible, attended, let request = value as? JSONObject,
                   let id = request["id"] as? String, sessionKey(id), let paths = request["paths"] as? [String],
                   (1...100).contains(paths.count), Set(paths).count == paths.count, paths.allSatisfy(validAgentPath) else { return }
             window.closePreview()
-            monitor?.runStack(id,mode:.now,paths:paths)
+            monitor?.runStack(id,focus:stackFocus,mode:.now,paths:paths)
         case "simReset":
             guard message.webView === web, window.isVisible, attended, let id = value as? String, UUID(uuidString:id) != nil else { return }
             monitor?.resetSimulator(id)
-        case "stackStop": monitor?.stopStack()
+        case "stackStop": cancelStackDialog(); monitor?.stopStack()
         case "stackRetry": monitor?.retryStack()
         case "stackNoted": monitor?.clearStackNotes()
         case "stackRules":

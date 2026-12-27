@@ -552,6 +552,10 @@ vm.runInContext(`
     draw({progress:{phase:'moving',done:4,total:38,bytes:0}}); assert(/stackRun"[^>]*disabled/.test(stackPanel()));
     // A scan or fresh evidence only delays a click. It waits, says so and can be taken back.
     draw(); board.advising=true; assert(/stackRun"/.test(stackPanel())&&!/stackRun"[^>]*disabled/.test(stackPanel())); board.advising=false;
+    board.stackPreparing='st_a';
+    assert(stackUrgent() && stackLine().includes('Prüfung läuft …'));
+    assert(/stackRun"[^>]*disabled>Prüfung läuft …/.test(stackPanel()));
+    board.stackPreparing=null;
     board.stackWanted='st_a';
     for (const text of [stackLine(),stackPanel()]) assert(text.includes('öffnet sich automatisch, sobald die Messung fertig ist')&&text.includes('data-action="stackUnwait"'));
     assert(/stackRun"[^>]*disabled/.test(stackPanel())); board.stackWanted=null;

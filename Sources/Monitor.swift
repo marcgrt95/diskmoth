@@ -55,6 +55,7 @@ struct Board: Codable {
     var advising = false
     /// The stack whose dialog opens by itself once the running measurement is through.
     var stackWanted: String?
+    var stackPreparing: String?
     var actions: [ActionRecord] = []
     var freshness: Freshness?
     var scanAt: Int?
@@ -228,6 +229,7 @@ final class Monitor {
             self.queue.async {
                 guard self.board.stacks != state else { return }
                 self.board.stacks = state
+                if state.progress != nil { self.board.stackPreparing = nil }
                 self.progressChanged()
             }
         }
@@ -556,7 +558,9 @@ final class Monitor {
         guard claim >= 0, !executing, !board.advising, !board.scanning, interruptedID == nil else { return false }
         executing = true
         board.advising = true
-        publish()
+        // Do not rebuild the inventory, protection and agent reports before
+        // starting a check. The stack worker reads the current rules itself.
+        if board.stackPreparing != nil { progressChanged() } else { publish() }
         return true
     }
 
@@ -564,6 +568,7 @@ final class Monitor {
         queue.async { [self] in
             executing = false
             answering = false
+            board.stackPreparing = nil
             board.advising = refreshing
             if let report, report.removedCount > 0, let before = report.before {
                 board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:dm("Stapel aufgeräumt"),
@@ -580,15 +585,15 @@ final class Monitor {
         }
     }
 
-    func runStack(_ id: String,mode: StackDesk.Mode,paths: [String]? = nil) {
+    func runStack(_ id: String,focus: StackDialogFocus,mode: StackDesk.Mode,paths: [String]? = nil) {
         whenFree(id) { [self] in
-            stackDesk.run(id,mode:mode,paths:paths) { package,mode in DispatchQueue.main.sync { self.confirmStack?(package,mode) ?? false } }
+            stackDesk.run(id,mode:mode,paths:paths) { package,mode in focus.ask(unseen:self.stackUnseen) { self.confirmStack?(package,mode) ?? false } }
         }
     }
 
-    func clearSteps(_ id: String) {
+    func clearSteps(_ id: String,focus: StackDialogFocus) {
         whenFree(id) { [self] in
-            stackDesk.clearSteps(id) { finding in DispatchQueue.main.sync { self.confirmSteps?(finding) ?? false } }
+            stackDesk.clearSteps(id) { finding in focus.ask(unseen:self.stackUnseen) { self.confirmSteps?(finding) ?? false } }
         }
     }
 
@@ -601,12 +606,12 @@ final class Monitor {
                 return publish()
             }
             // The second half of a double click. Its dialog is already on the way.
-            guard !answering else { return }
+            guard !answering, wanted == nil else { return }
             scanPacing?.expedite()
             wanted = (epoch(),go)
             board.stackWanted = id
             resumeStack()
-            if wanted != nil { publish() }
+            if wanted != nil { progressChanged() }
         }
     }
 
@@ -618,8 +623,9 @@ final class Monitor {
             return publish()
         }
         guard !executing, !board.advising, !board.scanning else { return }
+        board.stackPreparing = board.stackWanted
         wanted = nil; board.stackWanted = nil
-        guard beginStack() else { return publish() }
+        guard beginStack() else { board.stackPreparing = nil; return publish() }
         answering = true
         StackWish.clear(archive)
         next.go()

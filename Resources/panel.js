@@ -1761,7 +1761,7 @@ const dayName = new Intl.DateTimeFormat(displayLocale, { day:'numeric', month:'l
 function stackPhase(s) {
   const p = s.progress, back = translateUI("Bis hier lässt sich alles zurücknehmen.");
   if (s.stopping) return [translateUI("Stoppt"),translateUI("{0} von {1} erledigt. DiskMoth stoppt den Vorgang.", (p.done), (p.total || '…'))];
-  if (s.open) return [translateUI("Wartet auf deine Antwort"),translateUI("Der Dialog ist offen. Noch ist nichts gelöscht.")];
+  if (s.open) return [translateUI("Wartet auf deine Antwort"),translateUI("Sobald DiskMoth im Vordergrund ist, siehst du den Dialog. Noch ist nichts gelöscht.")];
   if (s.asking) return [translateUI("Prüft {0} vor dem Dialog", (stackPacks(s.asking))),translateUI("Im Dialog siehst du anschließend alle Pakete. Noch ist nichts gelöscht.")];
   const n = translateUI("{0} von {1}", (p.done), (p.total || '…'));
   if (p.phase === 'removing' && s.items.find(x=>x.id === s.active)?.sign === 'checkpoint') return careWords.steps_removing;
@@ -1770,12 +1770,14 @@ function stackPhase(s) {
 }
 
 /// Scan and evidence do not refuse a click, they only delay it. Only a deletion or an earlier click does.
-const stackBusy = () => !!board.stacks?.progress || !!board.stackWanted;
+const stackBusy = () => !!board.stacks?.progress || !!board.stackWanted || !!board.stackPreparing;
+const stackChecking = () => translateUI("Prüfung läuft …");
 const stackSoon = () => `<p><b>${translateUI("Der Dialog öffnet sich automatisch, sobald die Messung fertig ist.")}</b> <span>${translateUI("Das kann einige Minuten dauern. Ein weiterer Klick ist nicht nötig.")}</span></p>`;
 
 function stackLine() {
   const s = board.stacks;
   if (!s) return '';
+  if (board.stackPreparing) return `<div class="pile-line" role="status"><p>${stackChecking()}</p></div>`;
   if (board.stackWanted && !s.progress) return `<div class="pile-line" role="status">${stackSoon()}<button data-action="stackUnwait">${translateUI("Abbrechen")}</button></div>`;
   const act = (label, cls = '') => `<button class="${cls}" data-action="stackShow">${label} ${icon('arrow')}</button>`;
   if (s.progress) { const [word,text] = stackPhase(s); return `<div class="pile-line" role="status"><p><b>${word}.</b> <span>${text}</span></p>${act(translateUI("Ansehen"))}</div>`; }
@@ -1793,7 +1795,7 @@ function stackLine() {
 /// On the clean-up page stacks are one row among the sources. A line above appears only when something waits for the person or runs.
 function stackUrgent() {
   const s = board.stacks;
-  return !!s && !!(s.progress || board.stackWanted || s.rulesLost || s.wish && s.items.some(x=>x.id === s.wish.stackID) || !s.gain && s.later > 0);
+  return !!s && !!(stackBusy() || s.rulesLost || s.wish && s.items.some(x=>x.id === s.wish.stackID) || !s.gain && s.later > 0);
 }
 /// The sidebar says when something waits for the person.
 function stackBadge() {
@@ -1987,6 +1989,7 @@ function stackOutcome(s, r) {
 }
 function stackNews(x) {
   const s = board.stacks;
+  if (board.stackPreparing === x.id || board.stackWanted === x.id) return `<div class="pile-result" role="status" aria-busy="true">${board.stackWanted ? stackSoon() : stackChecking()}</div>`;
   if (s.progress && s.active === x.id) { const [word,text] = stackPhase(s); return `<div class="pile-result" role="status" aria-busy="true"><p><b>${word}.</b> ${text}</p></div>`; }
   return (s.message && s.messageID === x.id ? `<p class="${s.messageCalm ? 'pile-result' : 'pile-fault'}" role="status">${esc(s.message)}</p>` : '')+(s.result?.stackID === x.id ? stackOutcome(s,s.result) : '');
 }
@@ -2021,7 +2024,8 @@ function stackBody(x) {
     ...stays.map(h=>row(translateUI("Bleibt"), h.bytes ? fmt(h.bytes) : stackPacks(h.count), `${h.bytes ? stackPacks(h.count)+'. ' : ''}${stackReason(h.reason,h.projects)}`))].join('');
   const single = x.uniqueCount ? `<details class="pile-unique" data-managed="unique-${esc(x.id)}" ${openBundles.has('unique-'+x.id) ? 'open' : ''}><summary>${x.uniqueCount === 1 ? translateUI("1 Datei fehlt in allen Fassungen, die du behältst") : x.uniqueCount+` ${translateUI("Dateien fehlen in allen Fassungen, die du behältst")}`}</summary>
     <p class="hint">${translateUI("DiskMoth behält deshalb die zugehörigen Pakete. Ob der Inhalt noch woanders liegt, prüft die App nicht.")}</p>${x.unique.map(p=>`<div><span class="path">${esc(stackPlace(p))}</span>${button(translateUI("Im Finder zeigen"),'reveal',p.split(' › ')[0])}</div>`).join('')}${x.uniqueCount > x.unique.length ? `<p class="hint">${translateUI("und {0} weitere", (x.uniqueCount-x.unique.length))}</p>` : ''}</details>` : '';
-  const main = approval ? '' : x.gain > 0 ? `<button class="danger solid" data-action="stackRun" data-value="${esc(x.id)}" ${busy ? 'disabled' : ''}>${translateUI("{0} löschen …", (fmt(x.gain)))}</button>` : '';
+  const checking = board.stackPreparing === x.id || board.stackWanted === x.id || (s.active === x.id && s.asking);
+  const main = approval ? '' : x.gain > 0 ? `<button class="danger solid" data-action="stackRun" data-value="${esc(x.id)}" ${busy ? 'disabled' : ''}>${checking ? stackChecking() : translateUI("{0} löschen …", (fmt(x.gain)))}</button>` : '';
   const later = waitOnly ? `<button class="primary" data-action="stackLater" data-value="${esc(x.id)}" ${busy ? 'disabled' : ''}>${translateUI("Löschen von {0} vormerken …", (fmt(x.laterGain)))}</button>` : x.waits > 0 && !approval ? `<button data-action="stackLater" data-value="${esc(x.id)}" ${busy ? 'disabled' : ''}>${translateUI("Löschen, sobald die Aufgaben fertig sind …")}</button>` : '';
   const promise = approval ? `<div class="pile-approval" role="status"><p><b>${translateUI("Zum Löschen vorgemerkt · {0}, {1}.", (stackPacks(approval.count)), (fmt(approval.bytes)))}</b> ${translateUI("{0}{1}DiskMoth prüft die Pakete erneut und löscht sie automatisch. Die Freigabe gilt bis {2} und endet, wenn du DiskMoth beendest.", (approval.waitingFor ? stackReason(approval.waitingFor)+' ' : ''), (approval.dropped?.length ? `${translateUI("{0} {1} heraus: {2}", (stackPacks(approval.dropped.length)), (approval.dropped.length === 1 ? translateUI("fällt") : translateUI('fallen')), ([...new Set(approval.dropped.map(d=>stackReason(d.reason)))].join(' ')))} ` : ''), (stamp(approval.expiresAt)))}</p>${approval.phase === 'waiting' ? button(translateUI("Freigabe zurückziehen"),'stackRevoke',approval.packageID,'') : ''}</div>` : '';
   const lead = waitOnly ? `<div class="pile-lead"><p><b>${translateUI("Löschen vormerken.")}</b> ${translateUI("Wenn du zustimmst, löscht DiskMoth die Pakete automatisch, {0}. Vorher prüft es jedes Paket neu. Was sich bis dahin ändert, bleibt stehen.", (stackUntil([x])))}</p><div class="buttons">${later}</div></div>`
@@ -2104,7 +2108,7 @@ const stackGroups = [
   ['kept',translateUI("Behältst du"),translateUI("Hier schlägt DiskMoth nichts vor."),x=>x.own,` ${translateUI("allein belegt")}`]];
 const stackGroup = x => x.silent ? 'kept' : x.skipped ? 'rest' : stackPromise(x) ? 'later' : x.gain > 0 ? 'go' : x.sign === 'checkpoint' ? (x.steps?.reason ? 'rest' : 'own') : x.waits ? 'later' : stackOwn(x) ? 'own' : 'rest';
 /// A card with news never hides behind "weitere zeigen".
-const stackTold = (s,id) => s.result?.stackID === id || !!s.message && s.messageID === id || !!s.progress && s.active === id;
+const stackTold = (s,id) => board.stackPreparing === id || board.stackWanted === id || s.result?.stackID === id || !!s.message && s.messageID === id || !!s.progress && s.active === id;
 function stackRows(s) {
   if (s.rulesLost) return `<div class="pile-rows">${s.items.map(stackCard).join('')}</div>`;
   return stackGroups.map(([key,title,text,size,unit]) => {
@@ -2154,7 +2158,7 @@ function stackPanel() {
       head(s.gain > 0 ? translateUI("{0} kannst du jetzt löschen", (fmt(s.gain))) : translateUI("Stapel"), s.gain > 0 ? `${live === 1 ? translateUI("Die Pakete stammen aus einem Stapel") : translateUI("Die Pakete stammen aus {0} von {1} Stapeln", (s.ready), (live))}.` : translateUI("{0}. Ältere Pakete bleiben ungenutzt. {1}", (live === 1 ? translateUI("Ein Ordner wächst") : live+` ${translateUI("Ordner wachsen")}`), (s.checking ? translateUI("DiskMoth prüft, welche Pakete du löschen kannst.") : s.items.filter(x=>!x.silent).every(x=>!x.held.length) ? translateUI("DiskMoth schlägt derzeit kein Paket zum Löschen vor.") : translateUI("DiskMoth schlägt derzeit kein Paket zum Löschen vor."))));
   }
   const wish = !s.rulesLost && s.wish && s.items.find(x=>x.id === s.wish.stackID);
-  const asked = board.stackWanted && !s.progress ? `<div class="pile-approval" role="status">${stackSoon()}<div class="buttons">${button(translateUI("Abbrechen"),'stackUnwait','','')}</div></div>` : wish ? `<div class="pile-approval" role="status"><p><b>${translateUI("{0} schlägt vor, „{1}“ aufzuräumen.", (esc(s.wish.source)), (esc(wish.title)))}</b> ${translateUI("Gelöscht wird erst, wenn du im Dialog zustimmst.")}</p><div class="buttons">${button(translateUI("Ablehnen"),'stackDecline','','')}<button class="primary" data-action="${wish.sign === 'checkpoint' ? 'stackSteps' : 'stackRun'}" data-value="${esc(wish.id)}" ${s.progress ? 'disabled' : ''}>${translateUI("Löschdialog öffnen …")}</button></div></div>` : '';
+  const asked = board.stackPreparing ? `<div class="pile-approval" role="status">${stackChecking()}</div>` : board.stackWanted && !s.progress ? `<div class="pile-approval" role="status">${stackSoon()}<div class="buttons">${button(translateUI("Abbrechen"),'stackUnwait','','')}</div></div>` : wish ? `<div class="pile-approval" role="status"><p><b>${translateUI("{0} schlägt vor, „{1}“ aufzuräumen.", (esc(s.wish.source)), (esc(wish.title)))}</b> ${translateUI("Gelöscht wird erst, wenn du im Dialog zustimmst.")}</p><div class="buttons">${button(translateUI("Ablehnen"),'stackDecline','','')}<button class="primary" data-action="${wish.sign === 'checkpoint' ? 'stackSteps' : 'stackRun'}" data-value="${esc(wish.id)}" ${s.progress ? 'disabled' : ''}>${translateUI("Löschdialog öffnen …")}</button></div></div>` : '';
   const has = id => !s.rulesLost && !!id && s.items.some(x=>x.id === id && !x.skipped), done = s.result && !has(s.result.stackID) ? stackOutcome(s,s.result) : '';
   // These reasons mean that a part is already gone. The others leave the package whole.
   const open = s.unresolved || [], broken = open.filter(u=>stackBroken.includes(u.reason)).length;
@@ -2243,6 +2247,28 @@ function stackClick(action, value, control) {
   if (action === 'stackShow') return navigate('stacks');
   // One click from the start page: the page shows the progress, the app opens its dialog.
   if (action === 'stackWish') { navigate('stacks'); if (x) stackClick(x.sign === 'checkpoint' ? 'stackSteps' : 'stackRun', value); return; }
+  if (['stackRun','stackChosen','stackLater','stackSteps'].includes(action)) {
+    if (!x || stackBusy() || control?.disabled) return;
+    if (action === 'stackChosen' && (!stackPicks.size || stackPicks.size > 100)) return;
+    // Answer in the click handler, before the next snapshot arrives from Swift.
+    if (control) {
+      const label = control.textContent;
+      control.disabled = true;
+      control.setAttribute('aria-busy','true');
+      control.textContent = stackChecking();
+      // A refused bridge message (e.g. the window just closed) may produce no
+      // snapshot. Never leave that old DOM node disabled indefinitely.
+      setTimeout(() => {
+        if (!control.isConnected || stackBusy()) return;
+        control.disabled = false;
+        control.removeAttribute('aria-busy');
+        control.textContent = label;
+      }, 3000);
+    }
+    showFeedback(translateUI("DiskMoth bereitet den Dialog vor. Noch ist nichts gelöscht."));
+    if (action === 'stackSteps') stackReveal(value);
+    return message(action, action === 'stackChosen' ? {id:value,paths:[...stackPicks]} : value);
+  }
   if (action === 'stackGo') { stackReveal(value); return; }
   if (action === 'stackToggle') {
     if (stackOpen.has(value)) stackOpen.delete(value);
@@ -2252,9 +2278,7 @@ function stackClick(action, value, control) {
   } else if (action === 'stackMore') { if (stackMore.has(value)) stackMore.delete(value); else stackMore.add(value); }
   else if (action === 'stackKeep') return stackChoose(value, Number(control.dataset.keep));
   else if (action === 'stackPick') { stackPicking = stackPicking === value ? '' : value; stackPicks.clear(); }
-  else if (action === 'stackChosen') { if (x && stackPicks.size && stackPicks.size <= 100) message('stackChosen',{id:value,paths:[...stackPicks]}); return; }
   else if (action === 'stackLook') { message('stackLook',control.dataset.path ? {id:value,path:control.dataset.path} : {id:value}); return; }
-  else if (action === 'stackSteps') { stackReveal(value); message(action,value); return; }
   else return message({stackSilent:'stackSilent',stackLoud:'stackSilent'}[action] || action, action === 'stackSilent' ? {id:value,on:true} : action === 'stackLoud' ? {id:value,on:false} : value);
   patchStacks();
 }
@@ -3596,12 +3620,13 @@ function renderRail() {
 }
 
 let feedbackTimer;
-window.briefCopied = copied => {
+function showFeedback(text) {
   const feedback = byId('feedback');
   clearTimeout(feedbackTimer);
-  feedback.textContent = copied ? translateUI("Prüfauftrag kopiert") : translateUI("Kopieren fehlgeschlagen");
+  feedback.textContent = text;
   feedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 2500);
-};
+}
+window.briefCopied = copied => showFeedback(copied ? translateUI("Prüfauftrag kopiert") : translateUI("Kopieren fehlgeschlagen"));
 const appearance = window.matchMedia?.('(prefers-color-scheme: dark)');
 let manualTheme;
 function isDark() { return manualTheme ?? appearance?.matches; }
