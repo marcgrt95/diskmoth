@@ -1,6 +1,7 @@
 """Drive the real transport in a private fake home. No installed clients or user launch agents."""
 import copy
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -106,7 +107,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="42"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="43"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -205,6 +206,12 @@ def install_round_trip():
             module.write = original_write
         assert {c: json.loads(p.read_bytes()) for c,p in module.FILES.items()} == initial
         module.main()
+        installed = {c:p.read_bytes() for c,p in module.FILES.items()}
+        module.main()
+        assert {c:p.read_bytes() for c,p in module.FILES.items()} == installed
+        module.FILES["claude"].write_text(json.dumps(initial["claude"]))
+        module.main()
+        assert {c:p.read_bytes() for c,p in module.FILES.items()} == installed
         for c,p in module.FILES.items():
             doc = json.loads(p.read_bytes())
             assert doc["keep"] and old in doc["hooks"]["Stop"][0]["hooks"]
@@ -216,6 +223,7 @@ def install_round_trip():
         module.client_version = lambda c:(0,0,0)
         info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.1"}))
         module.main()
+        assert not (module.BASE/("previous-"+module.DIGEST+".sha256")).exists()
         assert module.PLIST.read_bytes() == job and [j[1] for j in jobs] == ["bootstrap"]
         for c,p in module.FILES.items():
             assert json.loads(p.read_bytes()) == dict(initial[c],keepAfterUpdate=True)
@@ -321,6 +329,41 @@ for c in bridge.CLIENTS:
     submit("SessionEnd",turn="real-missing-session-begin")
     submit("Stop",turn="real-missing-begin")
     assert db.execute("SELECT count(*) FROM hook_events WHERE client=? AND code='missing_begin'",(c,)).fetchone()[0]==2
+    # Exercise the stdin receiver, spool, actual Swift receipts, sessions and step store.
+    previous_row = db.execute("SELECT max(rowid) FROM hook_events").fetchone()[0]
+    def pipe(event, **extra):
+        payload = dict(hook_event_name=event,session_id="pipeline",cwd=str(root),**extra)
+        if c == "codex":
+            payload["turn_id"] = "pipeline"
+        stdin, argv = sys.stdin, sys.argv
+        try:
+            sys.argv = ["bridge",c]
+            sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(bridge.encode(payload)))
+            bridge.main()
+        finally:
+            sys.stdin, sys.argv = stdin, argv
+        worker.drain()
+        assert not list(bridge.BASE.glob("*.json")) and not (bridge.BASE/"overflow").exists()
+    pipe("UserPromptSubmit",prompt="secret "*200000)
+    inputs = dict(tool_name="Bash",tool_input={"command":"echo secret"})
+    pipe("PreToolUse",tool_use_id="real",**inputs)
+    if c == "claude":
+        pipe("UserPromptSubmit")
+    pipe("PostToolUse",tool_use_id="real",tool_response={"output":"secret "*400000},**inputs)
+    if c == "claude":
+        pipe("PreToolUse",**inputs)
+        pipe("PostToolUseFailure",**inputs)
+    pipe("Stop")
+    events = db.execute("SELECT sessionID,phase,state,code FROM hook_events WHERE rowid>? ORDER BY rowid",
+                        (previous_row,)).fetchall()
+    assert len(events)==(6 if c=="claude" else 4) and len({e[0] for e in events})==1,events
+    assert all(e[2]=="acknowledged" and e[3] in (None,"baseline_missing") for e in events),events
+    steps = db.execute("""SELECT k.startedAt,k.endedAt,k.coverage FROM run_steps k JOIN runs r ON k.runID=r.id
+                          WHERE r.sessionID=? AND k.basis='hook'""",(events[0][0],)).fetchall()
+    assert len(steps)==(2 if c=="claude" else 1) and all(t[1]>=t[0] for t in steps),steps
+    if c=="claude":
+        assert any(t[2]=="baseline_missing" for t in steps),steps
+    assert not worker.live
     submit("UserPromptSubmit",turn="orphan")
     worker.live.clear()
     submit("PreToolUse",turn="orphan",tool="lost")

@@ -342,6 +342,193 @@ def index(root, declared, deadline):
     return objects, partial
 
 
+# Receiver-only code. Parse one JSON object with bounded working memory. An
+# ignored response may come *before* the event name or contain forged keys.
+class InputLimit(ValueError):
+    pass
+
+
+class HookInput:
+    CHUNK = 65536
+    MAX_BYTES = 128 * 1024 * 1024
+    TOP = frozenset(("session_id", "agent_id", "turn_id", "hook_event_name", "cwd",
+                     "tool_name", "tool_use_id", "tool_call_id", "call_id", "tool_input"))
+    TOOL = frozenset(("workdir", "cwd", "file_path", "path", "notebook_path", "command",
+                      "cmd", "code", "input", "output", "output_path"))
+    # Each alternative consumes at least one character. No unbounded match spans chunks.
+    TEXT = re.compile(r'(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*')
+    SPACE = re.compile(r'[ \t\r\n]*')
+    SCALAR = re.compile(r'null|true|false|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?')
+
+    # Skip runs of simple elements in large, unselected output arrays. Keep the final
+    # value for the ordinary parser, so a trailing comma is still invalid.
+    SERIES = re.compile(r'(?:(?:' + SCALAR.pattern + r')[ \t\r\n]*,[ \t\r\n]*){1,512}')
+
+    def __init__(self, stream):
+        import codecs
+        self.stream = stream
+        self.decode = codecs.getincrementaldecoder("utf-8")().decode
+        self.buf = ""
+        self.pos = self.total = 0
+        self.eof = self.partial = False
+        self.deadline = time.monotonic() + 1.65
+
+    def fill(self, count=1):
+        while len(self.buf)-self.pos < count and not self.eof:
+            if time.monotonic() > self.deadline:
+                raise InputLimit()
+            chunk = self.stream.read(self.CHUNK)
+            self.total += len(chunk)
+            if self.total > self.MAX_BYTES:
+                raise InputLimit()
+            self.eof = not chunk
+            self.buf = self.buf[self.pos:] + self.decode(chunk, final=self.eof)
+            self.pos = 0
+
+    def peek(self):
+        while True:
+            self.fill()
+            if self.pos == len(self.buf):
+                return ""
+            self.pos = self.SPACE.match(self.buf, self.pos).end()
+            if self.pos < len(self.buf):
+                return self.buf[self.pos]
+
+    def take(self, char):
+        if self.peek() != char:
+            raise ValueError()
+        self.pos += 1
+
+    def string(self, limit):
+        self.take('"')
+        parts, size = [], 0
+        while True:
+            # At most six characters for a split \uXXXX escape.
+            self.fill(6)
+            start = self.pos
+            self.pos = self.TEXT.match(self.buf, start).end()
+            size += self.pos - start
+            if limit and size <= limit:
+                parts.append(self.buf[start:self.pos])
+            if self.pos == len(self.buf):
+                if self.eof:
+                    raise ValueError()
+                continue
+            if self.buf[self.pos] == '"':
+                self.pos += 1
+                if not limit or size > limit:
+                    return None
+                return json.loads('"' + ''.join(parts) + '"')
+            if self.buf[self.pos] != '\\' or self.eof or len(self.buf)-self.pos >= 6:
+                raise ValueError()
+
+    def value(self, depth, fields=None):
+        if depth > 64:
+            raise InputLimit()
+        char = self.peek()
+        if char in ("{", "["):
+            self.pos += 1
+            obj = {} if fields else None
+            close = "}" if char == "{" else "]"
+            if self.peek() != close:
+                while True:
+                    name = None
+                    if char == "[" and not fields:
+                        while True:
+                            self.fill(4096)
+                            run = self.SERIES.match(self.buf,self.pos)
+                            if not run:
+                                break
+                            self.pos = run.end()
+                            self.peek()
+                    if char == "{":
+                        name = self.string(256 if fields else 0)
+                        self.take(":")
+                    if fields and name in fields:
+                        if name in obj:
+                            raise ValueError()
+                        if name == "tool_input" and self.peek() == "{":
+                            obj[name] = self.value(depth+1, self.TOOL)
+                        elif self.peek() == '"':
+                            if name == "tool_input":
+                                self.string(0)
+                                self.partial = True
+                                obj[name] = {}
+                            else:
+                                obj[name] = self.string(65536 if fields is self.TOOL else 16384)
+                                if obj[name] is None:
+                                    if fields is self.TOP:
+                                        raise InputLimit()
+                                    self.partial = True
+                        else:
+                            if fields is self.TOP:
+                                self.fill(4)
+                                if not self.buf.startswith("null",self.pos):
+                                    raise ValueError()
+                            elif self.peek() != "n":
+                                self.partial = True
+                            self.value(depth+1)
+                            obj[name] = None
+                    else:
+                        self.value(depth+1)
+                    if self.peek() != ",":
+                        break
+                    self.pos += 1
+            self.take(close)
+            return obj
+        if char == '"':
+            self.string(0)
+            return
+        self.fill(1025)
+        match = self.SCALAR.match(self.buf,self.pos)
+        if not match or match.end()-self.pos > 1024:
+            raise ValueError()
+        self.pos = match.end()
+
+    def read(self):
+        if self.peek() != "{":
+            raise ValueError()
+        event = self.value(0, self.TOP)
+        if self.peek():
+            raise ValueError()
+        if self.partial:
+            event["_partial"] = True
+        return event
+
+
+
+def step_key(state, turn_key, tool, phase, now, signature):
+    """Prefer a real key. An anonymous pair is timing evidence only, never output evidence."""
+    explicit = hashed(turn_key, tool) if tool else None
+    if not signature or state.get("ended") or state.get("ambiguous"):
+        return explicit
+    # Only salted digests live as long as this open turn. Neither names nor inputs persist.
+    slot = hashed(turn_key, signature)
+    pending = state.setdefault("pending", {})
+    entry = pending.get(slot)
+    if phase == "step_begin":
+        if slot in pending:
+            if not (entry and explicit and explicit == entry[0]):
+                pending[slot] = None  # indistinguishable parallel calls: never guess
+            return explicit
+        if len(pending) >= 64:
+            return explicit
+        key = explicit or hashed(turn_key, uuid.uuid4().hex)
+        pending[slot] = [key, now, bool(explicit)]
+        return key
+    if entry:
+        if len(entry) == 4 and explicit != entry[0]:
+            # Only the exact original Post can unblock a pre-prompt call.
+            return explicit
+        if explicit and entry[2] and explicit != entry[0]:
+            pending[slot] = None
+            return explicit
+        del pending[slot]
+        if 0 <= now-entry[1] < IDLE:
+            return entry[0]
+    return explicit
+
+
 def receive(client, payload):
     if client not in CLIENTS or not isinstance(payload,dict):
         raise ValueError()
@@ -353,9 +540,18 @@ def receive(client, payload):
     deadline = time.monotonic() + (.38 if phase == "step_begin" else .28)
     def identifier(name):
         value = payload.get(name)
-        return value if isinstance(value,str) and 0 < len(value) <= 256 else None
+        if value is not None and (not isinstance(value,str) or len(value) > 4096):
+            raise ValueError()
+        return value if value and value.strip() else None
     sid, turn = identifier("session_id"), identifier("turn_id")
     tool = identifier("tool_use_id") or identifier("tool_call_id") or identifier("call_id")
+    signature = None
+    if client == "claude" and sid and phase.startswith("step") and not payload.get("_partial"):
+        name = identifier("tool_name")
+        inputs = payload.get("tool_input")
+        if name and isinstance(inputs,dict) and any(isinstance(inputs.get(k),str) and inputs[k]
+                                                      for k in ("command","cmd","code","input","path","file_path","notebook_path")):
+            signature = hashed(name, sorted(inputs.items()))
     now = int(time.time())
     current = list(dict.fromkeys(str(p) for x in locations(payload) if (p:=workspace(x))))[:6]
     samples = {}
@@ -364,9 +560,9 @@ def receive(client, payload):
         task,variant,declared = classify(payload,root)
         until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
         objects,partial = index(root,declared,until) if phase.startswith("step") and task!="read" else ([],False)
-        samples[name] = task,variant,objects,partial
+        samples[name] = task,variant,objects,partial or bool(payload.get("_partial"))
     with locked():
-        enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples)
+        enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
 
 @contextmanager
@@ -404,7 +600,7 @@ def fault(code,client="unknown"):
         atomic(file,data)
 
 
-def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
+def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature=None):
     marker = ARCHIVE / "agent.initialized"
     archive_id = marker.read_text() if marker.is_file() and not marker.is_symlink() else "new"
     salt = read(BASE/"salt") if (BASE/"salt").exists() else uuid.uuid4().hex
@@ -432,24 +628,32 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
         # A specific turn with a lost start still belongs in the delivery audit.
         if previous and (previous.get("ended") or not previous.get("roots")):
             return
-    if not previous or (phase == "begin" and not turn):
+    # A follow-up prompt in Claude need not have a turn_id or a preceding Stop.
+    # Preserve the open owner and any in-flight tool IDs until a real boundary.
+    followup = (client == "claude" and sid and previous and not previous.get("ended")
+                and not previous.get("ambiguous") and previous.get("roots"))
+    if not previous or (phase == "begin" and not turn and not followup):
         state = dict(id=hashed(group,turn or uuid.uuid4().hex),roots=[],seq=0,
-                     ambiguous=bool(not sid or (not turn and previous and not previous.get("ended"))))
+                     ambiguous=bool(not sid or (client != "claude" and not turn and previous
+                                                and not previous.get("ended"))))
     else:
         state = previous
+    if phase == "begin" and state.get("pending"):
+        # A late Post from the previous prompt can share the next tool's signature.
+        # A known ID can clear its own slot. Anonymous or competing calls stay
+        # blocked until Stop. A new Pre on a blocked slot cannot steal its Post.
+        state["pending"] = {slot: entry[:3]+["followup"] if entry and entry[2] else None
+                            for slot,entry in state["pending"].items()}
     state.update(at=now,seq=state["seq"]+1)
     if phase == "end":
         state["ended"] = True
         state.pop("principal", None)
+        state.pop("pending", None)
         current = state["roots"] or current
     elif turn and not state.get("ended"):
         state["principal"] = principal
     state["roots"] = list(dict.fromkeys(state["roots"] + current))[:12]
     turns[group] = state
-    if len(encode(turns)) > 1048576:
-        atomic(BASE/"overflow",now)
-        return
-    atomic(path,turns)
     files = list(BASE.glob("*.json"))
     total = 0
     for p in files:
@@ -457,25 +661,39 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
             total += p.lstat().st_size
         except FileNotFoundError:
             pass
+    outgoing = []
     for name in current:
         turn_key = hashed(state["id"],name)
         task,variant,objects,partial = samples.get(name,("unknown","unknown",[],False))
-        tool_key = hashed(turn_key,tool or uuid.uuid4().hex) if phase.startswith("step") else None
+        tool_key = None
+        ambiguous = bool(state["ambiguous"])
+        if phase.startswith("step"):
+            tool_key = step_key(state, turn_key, tool, phase, now, signature)
+            if not tool_key:
+                ambiguous = True
+                tool_key = hashed(turn_key,uuid.uuid4().hex)
+            if not tool or tool_key != hashed(turn_key, tool):
+                partial, objects = True, []
         outcome = END.get(event,"failed" if event == "PostToolUseFailure" else
                           "unknown" if phase == "step_end" else "open")
         event_id = hashed(client,turn_key,tool_key,phase,event)
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=bool(state["ambiguous"] or (tool_key and not tool)))
+                    ambiguous=ambiguous)
         size = len(encode(data))
         total += size
-        if size > LIMIT or total > 8388608 or len(files) >= 4096:
+        if size > LIMIT or total > 8388608 or len(files)+len(outgoing) >= 4096:
             atomic(BASE/"overflow",now)
             return
+        outgoing.append(data)
+    if len(encode(turns)) > 1048576:
+        atomic(BASE/"overflow",now)
+        return
+    atomic(path,turns)
+    for data in outgoing:
         target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
         atomic(target,data)
-        files.append(target)
 
 
 def receipt(e, action, proof=None, retry=None):
@@ -614,12 +832,11 @@ def main():
                 worker.drain()
                 time.sleep(.25 if worker.live else 1)
     else:
-        raw = sys.stdin.buffer.read(1048577)
-        if len(raw) > 1048576:
+        try:
+            payload = HookInput(sys.stdin.buffer).read()
+        except InputLimit:
             fault("oversize",client)
             return
-        payload = json.loads(raw)
-        del raw
         receive(client,payload)
 
 
