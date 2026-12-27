@@ -6,11 +6,51 @@ struct HealthTests {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
         let archive = try Archive(folder)
+        try diskAccess(archive)
         try HealthProbeTests.run()
         try analysis()
         alerts()
         try history(archive.folder)
         print("Health checks passed")
+    }
+
+    private static func diskAccess(_ archive: Archive) throws {
+        precondition(DiskAccessProbe.measure() == nil) // Test root, never the system database.
+        let fixture = archive.folder.appendingPathComponent("probe")
+        precondition(DiskAccessProbe.probe(fixture.path, owner: getuid()) == nil)
+        precondition(DiskAccessProbe.failure(EPERM) == false)
+        for error in [ENOENT, EACCES, ELOOP, EMFILE, EIO] {
+            precondition(DiskAccessProbe.failure(error) == nil)
+        }
+        try Data().write(to: fixture)
+        precondition(DiskAccessProbe.probe(fixture.path, owner: getuid()) == true)
+        precondition(DiskAccessProbe.probe(fixture.path, owner: getuid() + 1) == nil)
+        precondition(DiskAccessProbe.probe(archive.folder.path, owner: getuid()) == nil)
+        let link = archive.folder.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fixture)
+        precondition(DiskAccessProbe.probe(link.path, owner: getuid()) == nil)
+
+        func displayed() -> Bool? { freshness(archive: archive, pulses: []).fullDiskAccess }
+        precondition(displayed() == nil)
+        archive.claim()
+        defer { archive.release() }
+        precondition(displayed() == nil)
+        for value: Bool? in [true, false, nil, true] {
+            archive.publishDiskAccess(value)
+            precondition(displayed() == value)
+            let other = try Archive(archive.folder, create: false)
+            precondition(freshness(archive: other, pulses: []).fullDiskAccess == value)
+        }
+        let marker = archive.folder.appendingPathComponent("app.access")
+        for invalid in ["\(getpid())/stale/1", "invalid", ""] {
+            try Data(invalid.utf8).write(to: marker)
+            precondition(displayed() == nil)
+        }
+        archive.publishDiskAccess(true)
+        archive.release()
+        precondition(!FileManager.default.fileExists(atPath: marker.path) && displayed() == nil)
+        archive.publishDiskAccess(true) // Leftover after a crash without a live monitor.
+        precondition(displayed() == nil)
     }
 
     private static func reading(_ at: Int, cpu: Double = 25) -> HealthSample {

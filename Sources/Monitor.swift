@@ -338,6 +338,7 @@ final class Monitor {
         }
         watcher.start([scanRoot == dataRoot ? "/" : scanRoot])
         queue.async { [self] in
+            archive.publishDiskAccess(DiskAccessProbe.measure())
             scan = archive.latest()
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
@@ -1340,7 +1341,6 @@ final class Monitor {
         }
         board.freshness = freshness(archive: archive, pulses: pulses, now: now, events: watcher.running)
         schedulePanel()
-        if scanRoot == dataRoot { board.freshness?.fullDiskAccess = fullDiskAccess() }
         incidentCount = found.count
         recordRevision()
         let copy = board
@@ -1659,6 +1659,7 @@ final class Monitor {
 
     private func beginScan() {
         guard measurementLock >= 0, !board.scanning else { return }
+        archive.publishDiskAccess(DiskAccessProbe.measure())
         ProjectFolders.shared.reload()
         scanGap = watcher.gapVersion
         if gapPending { lastGapScan = epoch() }

@@ -431,7 +431,28 @@ final class Archive {
         try? Data("\(pid)".utf8).write(to:file("app.pid"),options:.atomic)
     }
 
+    // Keep the result local to this monitor lifetime, including after a crash or PID reuse.
+    func publishDiskAccess(_ value: Bool?) {
+        let url = file("app.access")
+        guard let value, let birth = SessionGuard.processStart(getpid()) else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let marker = "\(getpid())/\(birth)/\(value ? 1 : 0)"
+        do { try Data(marker.utf8).write(to: url, options: .atomic) }
+        catch { try? FileManager.default.removeItem(at: url) }
+    }
+
+    func diskAccess(for pid: Int32) -> Bool? {
+        guard let birth = SessionGuard.processStart(pid),
+              let marker = try? String(contentsOf: file("app.access"), encoding: .utf8) else { return nil }
+        if marker == "\(pid)/\(birth)/1" { return true }
+        if marker == "\(pid)/\(birth)/0" { return false }
+        return nil
+    }
+
     func release() {
+        try? FileManager.default.removeItem(at:file("app.access"))
         try? FileManager.default.removeItem(at:file("app.pid"))
         try? FileManager.default.removeItem(at:file("app.start"))
     }

@@ -106,7 +106,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="41"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="42"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -170,7 +170,57 @@ def install_round_trip():
             assert "PostToolUse" in doc["hooks"]
             doc["keep"] = True
             p.write_text(json.dumps(doc))
-        sys.argv[1] = "rollback"
+        # Emulate an older enqueue function, keeping the real worker and its job alive.
+        prior = module.SOURCE, module.DIGEST, module.TARGET
+        initial = {c: json.loads(p.read_bytes()) for c,p in module.FILES.items()}
+        job = module.PLIST.read_bytes()
+        module.WORKER_SHA = module.hashlib.sha256(module.SOURCE).hexdigest()
+        module.SOURCE = module.SOURCE.replace(b"    marker = ARCHIVE", b"    # updated receiver\n    marker = ARCHIVE")
+        module.DIGEST = module.hashlib.sha256(module.SOURCE).hexdigest()[:20]
+        module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
+        sys.argv = ["install","update","--confirm",module.DIGEST]
+        # Mismatched workers must fail closed, without touching either client.
+        module.PLIST.write_bytes(plistlib.dumps({"Label":"foreign"}))
+        try:
+            module.main()
+            assert False
+        except ValueError:
+            pass
+        module.PLIST.write_bytes(job)
+        assert not module.TARGET.exists()
+        assert {c: json.loads(p.read_bytes()) for c,p in module.FILES.items()} == initial
+
+        original_write = module.write
+        def fail_second(p,data,expected=None):
+            if p == module.FILES["claude"]:
+                raise OSError("concurrent change")
+            original_write(p,data,expected)
+        module.write = fail_second
+        try:
+            module.main()
+            assert False
+        except OSError:
+            pass
+        finally:
+            module.write = original_write
+        assert {c: json.loads(p.read_bytes()) for c,p in module.FILES.items()} == initial
+        module.main()
+        for c,p in module.FILES.items():
+            doc = json.loads(p.read_bytes())
+            assert doc["keep"] and old in doc["hooks"]["Stop"][0]["hooks"]
+            assert all(str(module.TARGET) in doc["hooks"][name][-1]["hooks"][0]["command"]
+                       for name in module.EVENTS+module.EXTRA[c])
+            doc["keepAfterUpdate"] = True
+            p.write_text(json.dumps(doc))
+        sys.argv[1] = "undo-update"
+        module.client_version = lambda c:(0,0,0)
+        info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.1"}))
+        module.main()
+        assert module.PLIST.read_bytes() == job and [j[1] for j in jobs] == ["bootstrap"]
+        for c,p in module.FILES.items():
+            assert json.loads(p.read_bytes()) == dict(initial[c],keepAfterUpdate=True)
+        module.SOURCE, module.DIGEST, module.TARGET = prior
+        sys.argv = ["install","rollback","--confirm",module.DIGEST]
         module.main()
         for c,p in module.FILES.items():
             doc = json.loads(p.read_bytes())
@@ -217,7 +267,12 @@ for c in bridge.CLIENTS:
     submit("PreToolUse",tool="b",read=True)
     submit("PostToolUse",tool="b",read=True)
     submit("Stop")
+    stopped = (bridge.BASE/"turns").read_bytes()
     submit("SessionEnd")
+    submit("SessionEnd",turn=None)
+    assert (bridge.BASE/"turns").read_bytes() == stopped
+    assert not db.execute("SELECT 1 FROM hook_events WHERE client=? AND code='missing_begin'",(c,)).fetchone()
+    assert db.execute("SELECT count(*) FROM hook_events WHERE client=? AND phase='end'",(c,)).fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM hook_events WHERE code='event_conflict'").fetchone()[0]==0
     submit("PostToolUse",tool="late")
     row = db.execute("SELECT id FROM sessions WHERE client=? AND length(requestID)=64 ORDER BY startedAt DESC",(c,)).fetchall()
@@ -237,6 +292,35 @@ for c in bridge.CLIENTS:
     submit("PostToolUse",turn="u",tool="two")
     submit("PostToolUse",turn="u",tool="one")
     submit("Stop",turn="u")
+    # A session-only cancellation can close one known open turn, without crossing identities.
+    submit("UserPromptSubmit",turn="cancel")
+    def end(sid="fake", agent=None, turn=None):
+        bridge.receive(c,dict(hook_event_name="SessionEnd",session_id=sid,turn_id=turn,
+                              agent_id=agent,cwd=str(root)))
+    end("missing")
+    end(None)
+    end(agent="other")
+    assert not list(bridge.BASE.glob("*.json")) and len(worker.live) == 1
+    end()
+    fallback, = bridge.BASE.glob("*.json")
+    event = json.loads(fallback.read_bytes())
+    assert event["outcome"]=="cancelled" and event["seq"]==2 and event["turnKey"] in worker.live
+    worker.drain()
+    assert not worker.live
+    end()
+    assert not list(bridge.BASE.glob("*.json"))
+    submit("UserPromptSubmit",turn=None)
+    submit("UserPromptSubmit",turn="parallel")
+    end()
+    assert len(worker.live) == 2 and not list(bridge.BASE.glob("*.json"))
+    submit("Stop",turn="parallel")
+    submit("SessionEnd",turn=None)
+    assert not worker.live
+    states = (bridge.BASE/"turns").read_text()
+    assert not any(token in states for token in ("fake","parallel","cancel","secret"))
+    submit("SessionEnd",turn="real-missing-session-begin")
+    submit("Stop",turn="real-missing-begin")
+    assert db.execute("SELECT count(*) FROM hook_events WHERE client=? AND code='missing_begin'",(c,)).fetchone()[0]==2
     submit("UserPromptSubmit",turn="orphan")
     worker.live.clear()
     submit("PreToolUse",turn="orphan",tool="lost")

@@ -49,6 +49,8 @@ DiskMoth sucht standardmäßig unabhängig vom freien Speicher nach Vorschlägen
 
 ## Was lokal bleibt
 
+**Festplattenvollzugriff.** Beim Start und vor jedem Vollscan prüft die App, ob sie eine geschützte Systemdatei öffnen kann, ohne deren Inhalt zu lesen. App und CLI nutzen denselben Befund. Bleibt er unklar oder läuft die App nicht, ist keine verlässliche Aussage möglich. Gesperrte Pfade weist DiskMoth einzeln aus.
+
 DiskMoth misst den internen APFS-Container. Es speichert Verlauf, Regeln und Aufträge im Benutzerordner unter `~/Library/Application Support/DiskMoth`. Dateinamen, Pfade und Prozessnamen können darin vorkommen. Nutze auf einem Firmen-Mac nur die dort erlaubten Zugriffsrechte. Externe Volumes und Cloud-Inhalte müssen getrennt betrachtet werden.
 
 Die App funktioniert ohne Konto und KI. Die Schaltfläche **Für KI vorbereiten** öffnet einen Text zum Prüfen und Kopieren. Kontrolliere die enthaltenen Pfade vor der Weitergabe. Wenn du einen Fehler meldest, verwende erfundene Pfade und Beispieldaten.
