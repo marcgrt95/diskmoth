@@ -170,14 +170,6 @@ final class TwinIndexer {
     private var looks = [String:String]()
     // Pace only automatic comparisons. No sleep in user-requested checks or merge verification.
     var automatic = false
-    private var nextRead = 0.0
-    private func pace(_ length: Int) {
-        guard automatic else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        let wait = min(0.125,max(0,nextRead-now))
-        if wait > 0 { Thread.sleep(forTimeInterval:wait) }
-        nextRead = now + wait + Double(length)/Double(32*mib)
-    }
     var afterBlock: ((String) -> Void)?
 
     /// `progress` gets the bytes that are compared so far and all that have a file of equal size.
@@ -245,7 +237,8 @@ final class TwinIndexer {
         guard same() else { return nil }
         // Background reads must not push the working set of a running build out of memory.
         _ = fcntl(fd,F_NOCACHE,1)
-        let block = sample ? 65536:Int(min(4*mib,max(1,file.size)))
+        let limit = automatic ? Int64(BackgroundReads.block) : 4*mib
+        let block = sample ? 65536:Int(min(limit,max(1,file.size)))
         let offsets = sample ? [0,(file.size/2/4096)*4096,((file.size-Int64(block))/4096)*4096]:
             Array(stride(from:Int64(0),to:file.size,by:block))
         var hash = SHA256(), buffer = Data(count:block)
@@ -253,7 +246,7 @@ final class TwinIndexer {
             // A file that was begun is finished. Otherwise a short portion could start a large one again and again.
             guard running() else { return nil }
             let length = Int(min(Int64(block),file.size-offset))
-            pace(length)
+            if automatic { BackgroundReads.shared.pace(length) }
             guard running(), buffer.withUnsafeMutableBytes({ pread(fd,$0.baseAddress,length,offset) }) == length else { return nil }
             hash.update(data:length == block ? buffer:buffer.prefix(length))
             readBytes += Int64(length)

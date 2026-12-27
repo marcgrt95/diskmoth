@@ -73,7 +73,7 @@ Codex und Claude können optional über die [lokalen Hooks](Tools/Hooks/README.m
 
 ## Auslastung in DiskMoth 5.0
 
-**Ab Build 44** wartet DiskMoth zwischen automatischen Vollscans je nach Dauer des letzten Scans fünf bis 30 Minuten. Die kurzen Messungen und gezielten Nachmessungen laufen weiter. Der Scanner legt zwischen Ordnern Pausen ein. Eine manuelle Messung oder ein vorgemerkter Stapel hebt diese Pausen auf. Beim automatischen Dateivergleich liest DiskMoth die Inhalte mit einem Richtwert von 32 MiB/s. Andere Zugriffe, etwa auf Metadaten, kommen hinzu. Stichproben helfen nur beim Aussortieren. Vor dem Zusammenlegen prüft die App beide Dateien vollständig.
+**Ab Build 44** wartet DiskMoth zwischen automatischen Vollscans je nach Dauer des letzten Scans fünf bis 30 Minuten. Die kurzen Messungen und gezielten Nachmessungen laufen weiter. Der Scanner legt zwischen Ordnern Pausen ein. Eine manuelle Messung oder ein vorgemerkter Stapel hebt diese Pausen auf. Ab Build 45 teilen sich der automatische Dublettenvergleich und die Stapelprüfung ein Lesebudget von 32 MiB/s für Dateiinhalte. Manuelle Prüfungen und Bestätigungen laufen unabhängig davon. Andere Zugriffe, etwa auf Metadaten, kommen hinzu. Stichproben helfen nur beim Aussortieren. Vor dem Zusammenlegen prüft die App beide Dateien vollständig.
 
 Unter **Messqualität** siehst du die Meldungen seit dem ersten Start des installierten Builds getrennt vom Rückblick. Bei den offenen Aufgaben zeigt DiskMoth, ob ein Werkzeug noch auf sein Endsignal wartet, wann der letzte Schritt ankam und ob nur der Kontakt besteht. Details und Grenzen stehen in der [Hook-Anleitung](Tools/Hooks/README.md).
 
@@ -173,4 +173,4 @@ For Apple silicon and Intel, run `./build.sh .build/universal --universal`. Use 
 
 [MIT-Lizenz](LICENSE)
 
-Build 44 paces automatic scans and duplicate reads while keeping space readings and targeted probes running. Use `agent sessions --json` for tool activity and `agent health --json` for `sinceUpdate`. A heartbeat protects an open task but does not prove progress. Older clients may only send heartbeats. Steps appear once the client sends tool events. Missing history stays marked.
+Build 45 shares a 32 MiB/s content read budget between automatic duplicate and stack checks. Metadata, manual checks and final verification are separate. Space readings and targeted probes continue. Use `agent sessions --json` for tool activity and `agent health --json` for `sinceUpdate`. A heartbeat protects an open task but does not prove progress. Older clients may only send heartbeats. Steps appear once the client sends tool events. Missing history stays marked.

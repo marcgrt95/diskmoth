@@ -37,7 +37,7 @@ final class StackArchive {
         guard at >= 0, count >= 0 else { return nil }
         var buffer = [UInt8](repeating:0,count:count), done = 0
         while done < count {
-            let n = buffer.withUnsafeMutableBytes { pread(fd,$0.baseAddress!+done,count-done,at+Int64(done)) }
+            let n = buffer.withUnsafeMutableBytes { BackgroundReads.read(fd,$0.baseAddress!+done,count-done,at+Int64(done)) }
             if n < 0 && errno == EINTR { continue }
             guard n > 0 else { return nil }
             done += n
@@ -246,7 +246,7 @@ enum StackRights {
             guard count > 0, at >= 0, at+Int64(count) <= st.st_size else { return nil }
             var bytes = [UInt8](repeating:0,count:count), done = 0
             while done < count {
-                let n = bytes.withUnsafeMutableBytes { pread(fd,$0.baseAddress!+done,count-done,at+Int64(done)) }
+                let n = bytes.withUnsafeMutableBytes { BackgroundReads.read(fd,$0.baseAddress!+done,count-done,at+Int64(done)) }
                 if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { return nil }
                 done += n
@@ -273,7 +273,8 @@ enum StackBytes {
         // Builds hold thousands of small files. A full buffer for each of them costs more than reading.
         var buffer = [UInt8](repeating:0,count:room(size)), at: Int64 = 0
         while at < size {
-            let n = buffer.withUnsafeMutableBytes { pread(fd,$0.baseAddress!,$0.count,at) }
+            let request = BackgroundReads.preview == nil ? buffer.count : Int(min(Int64(buffer.count),size-at))
+            let n = buffer.withUnsafeMutableBytes { BackgroundReads.read(fd,$0.baseAddress!,request,at) }
             if n < 0 && errno == EINTR { continue }
             guard n > 0, buffer.withUnsafeBytes({ take(UnsafeRawBufferPointer(rebasing:$0[..<n])) }) else { return false }
             at += Int64(n)
@@ -291,7 +292,7 @@ enum StackBytes {
             if other.count < part.count { other = [UInt8](repeating:0,count:part.count) }
             var done = 0
             while done < part.count {
-                let n = other.withUnsafeMutableBytes { pread(fd,$0.baseAddress!+done,part.count-done,at+Int64(done)) }
+                let n = other.withUnsafeMutableBytes { BackgroundReads.read(fd,$0.baseAddress!+done,part.count-done,at+Int64(done)) }
                 if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { return false }
                 done += n
@@ -313,7 +314,7 @@ enum StackBytes {
             guard !stop() else { return false }
             var done = 0
             while done < part.count {
-                let n = other.withUnsafeMutableBytes { pread(y,$0.baseAddress!+done,part.count-done,at+Int64(done)) }
+                let n = other.withUnsafeMutableBytes { BackgroundReads.read(y,$0.baseAddress!+done,part.count-done,at+Int64(done)) }
                 if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { return false }
                 done += n
@@ -351,7 +352,7 @@ enum StackBytes {
         guard fd >= 0 else { return [] }
         defer { close(fd) }
         var buffer = [UInt8](repeating:0,count:count)
-        let n = buffer.withUnsafeMutableBytes { pread(fd,$0.baseAddress!,count,0) }
+        let n = buffer.withUnsafeMutableBytes { BackgroundReads.read(fd,$0.baseAddress!,count,0) }
         return Array(buffer.prefix(max(0,n)))
     }
 }

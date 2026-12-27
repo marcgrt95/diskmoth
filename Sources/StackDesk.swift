@@ -500,7 +500,15 @@ final class StackDesk {
         state.checking = stack.id
         changed(state)
         do {
-            let list = try StackSkip.guarded(stack,archive) { try Self.judge(stack,archive:archive,cancelled:{ [self] in read { stopCheck } }) }
+            let preview = BackgroundReads.Preview(cancelled:{ [self] in read { stopCheck } },
+                                                  pace:BackgroundReads.shared.pace)
+            let list = try StackSkip.guarded(stack,archive) {
+                try BackgroundReads.$preview.withValue(preview) {
+                    try autoreleasepool {
+                        try Self.judge(stack,archive:archive,cancelled:preview.cancelled)
+                    }
+                }
+            }
             if !read({ stopCheck }) { checks[stack.id] = list; if stack.sign == .checkpoint, opened.contains(stack.id) { look(stack) } }
         } catch { if !read({ stopCheck }) { checks[stack.id] = nil } }
         render()
@@ -605,7 +613,16 @@ final class StackDesk {
         render()
     }
 
-    func refresh() { queue.async { [self] in render() } }
+    // A long comparison can overlap hundreds of signals. Render the latest
+    // state once when the queue is free, and allow one follow-up during render.
+    private var refreshQueued = false
+    func refresh() {
+        guard read({ if refreshQueued { return false }; refreshQueued = true; return true }) else { return }
+        queue.async { [self] in
+            flag { refreshQueued = false }
+            render()
+        }
+    }
 
     /// Details cost space in every update, so only opened stacks carry them.
     func open(_ ids: [String]) {
@@ -689,13 +706,23 @@ final class StackDesk {
     }
     /// Runs often. A look at open files costs a second, so an approval gets one per minute.
     private var wakeQueued = false
+    private var nextRecheck = 0.0
+    static func recheckDelay(_ duration: Double) -> Double {
+        min(60,max(5,4*duration))
+    }
     func wake() {
         guard read({ if wakeQueued { return false }; wakeQueued = true; return true }) else { return }
         queue.async { [self] in
             flag { wakeQueued = false }
             let now = elapsed()
             if now-lastWake >= 60 { lastWake = now; watch.wake() }
+            // Only idle-time previews back off. The approval clock above,
+            // a new scan and explicit requests stay independent.
+            let start = elapsed()
+            guard start >= nextRecheck else { return }
             recheck()
+            let end = elapsed()
+            nextRecheck = end + Self.recheckDelay(end-start)
         }
     }
 
