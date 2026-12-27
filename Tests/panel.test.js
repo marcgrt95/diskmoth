@@ -36,6 +36,12 @@ vm.runInContext(`
     assert(!taskTracking({activity:'uncertain',capture:'heartbeat_only'}).includes(trackingCopy.recent));
     const delivery=hookWindow({days:7,sinceUpdate:{since:100,clients:[{client:'codex',state:'silent',received:0,acknowledged:0,errors:0,pending:0,withoutSteps:2}]}});
     assert(delivery.includes(trackingCopy.silent) && !delivery.includes('undefined'));
+    const hookStatus=overrides=>hookWindow({sinceUpdate:{since:100,clients:[{client:'claude',
+      state:'partial',received:4,acknowledged:4,errors:0,pending:0,partial:1,baselineMissing:1,allPhases:true,...overrides}]}});
+    assert(hookStatus({}).includes(trackingCopy.baseline));
+    assert(hookStatus({partial:2}).includes(trackingCopy.partial));
+    assert(hookStatus({allPhases:false}).includes(trackingCopy.partial));
+    assert(hookStatus({state:'failing'}).includes(trackingCopy.failing));
     assert.equal(healthValue('cpu',null),'–');
     assert.equal(healthValue('cpu',0),'0 %');
     assert.equal(healthValue('write',0),'0 Byte/s');

@@ -823,7 +823,8 @@ const trackingCopy = {
   since:translateUI("Erfassung seit dem App-Update {0}"),
   history:translateUI("Die letzten {0} Tage"),
   ok:translateUI("Alle Phasen zugestellt"),
-  partial:translateUI("Einzelne Phasen fehlen"),
+  partial:translateUI("Der Ablauf ist nur teilweise belegt"),
+  baseline:translateUI("Für einzelne Schritte fehlt eine eindeutige Ausgangsmessung"),
   failing:translateUI("Zustellung fehlgeschlagen"),
   silent:translateUI("Noch keine Signale"),
   pending:translateUI("Zustellung steht aus"),
@@ -855,7 +856,8 @@ function hookWindow(h) {
   if (!w.clients) return '<p class="hint">'+esc(trackingText('unknown'))+'</p>';
   return '<h3>'+esc(trackingText('since',stamp(w.since)))+'</h3>'+w.clients.map(c=>
     '<div class="sp-line"><div><b>'+(c.client==='codex'?'Codex':'Claude')+'</b> · '+
-    esc(trackingText(c.state))+'<p>'+esc(trackingText('counts',c.acknowledged,c.received,c.errors,c.pending))+'</p>'+
+    esc(trackingText(c.state==='partial' && c.allPhases && c.baselineMissing>0 &&
+      c.baselineMissing===c.partial?'baseline':c.state))+'<p>'+esc(trackingText('counts',c.acknowledged,c.received,c.errors,c.pending))+'</p>'+
     (c.withoutSteps?'<p class="hint">'+esc(trackingText('missing',c.withoutSteps))+'</p>':'')+'</div></div>').join('')+
     '<h3>'+esc(trackingText('history',h.days))+'</h3>';
 }

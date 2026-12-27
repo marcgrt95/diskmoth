@@ -181,6 +181,14 @@ enum HealthProbeTests {
         }
         c = try result()
         precondition(c["state"] as? String == "ok" && c["acknowledged"] as? Int == 4)
+        try db.run("UPDATE hook_events SET code='baseline_missing' WHERE phase='step_end'")
+        c = try result()
+        precondition(c["state"] as? String == "partial" && c["allPhases"] as? Bool == true)
+        precondition(c["baselineMissing"] as? Int == 1 && c["errors"] as? Int == 0)
+        try db.run("UPDATE hook_events SET state='ambiguous' WHERE phase='step_begin'")
+        c = try result()
+        precondition(c["allPhases"] as? Bool == false && c["partial"] as? Int == 2)
+        try db.run("UPDATE hook_events SET state='acknowledged', code=NULL")
         // Old silent records remain visible under sessions, outside the current count.
         try db.run("""
             INSERT INTO sessions(id,client,state,startedAt,heartbeatAt,ownerDigest,pid,processStart)

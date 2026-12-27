@@ -45,7 +45,7 @@ struct HookWindow: Codable {
                 SELECT state,phase,code,count(*) FROM hook_events
                 WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code
                 """,[client,String(since),String(now)])
-            var errors = 0, ack = 0, total = 0, pending = 0, partial = 0
+            var errors = 0, ack = 0, total = 0, pending = 0, partial = 0, baselineMissing = 0
             var phases = Set<String>()
             for f in faults where f.client == client {
                 errors += max(0,f.count - (counts[f.bucket] ?? 0))
@@ -58,6 +58,7 @@ struct HookWindow: Codable {
                     ack += n
                     phases.insert(row[1])
                     if !row[2].isEmpty { partial += n }
+                    if row[2] == "baseline_missing" { baselineMissing += n }
                 case "failed": errors += n
                 case "ambiguous": partial += n
                 default: pending += n
@@ -77,7 +78,9 @@ struct HookWindow: Codable {
             let state = errors > 0 ? "failing" : (!valid || unknown > 0) ? "unknown" : pending > 0 ? "pending" :
                 total == 0 ? "silent" : phases.count == 4 && partial == 0 ? "ok" : "partial"
             clients.append(["client":client,"state":state,"received":total,"acknowledged":ack,
-                            "errors":errors,"pending":pending,"partial":partial,"withoutSteps":Int(missing ?? "") ?? 0])
+                            "errors":errors,"pending":pending,"partial":partial,"baselineMissing":baselineMissing,
+                            "allPhases":phases.isSuperset(of:["begin","step_begin","step_end","end"]),
+                            "withoutSteps":Int(missing ?? "") ?? 0])
         }
         return ["build":build,"since":since,"clients":clients,"unknownErrors":unknown]
     }
