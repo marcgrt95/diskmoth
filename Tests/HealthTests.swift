@@ -6,6 +6,7 @@ struct HealthTests {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
         let archive = try Archive(folder)
+        try backgroundReads()
         try rules(archive)
         try diskAccess(archive)
         try HealthProbeTests.run()
@@ -13,6 +14,37 @@ struct HealthTests {
         alerts()
         try history(archive.folder)
         print("Health checks passed")
+    }
+
+    private static func backgroundReads() throws {
+        precondition(StackDesk.recheckDelay(0) == 5 && StackDesk.recheckDelay(4) == 16)
+        precondition(StackDesk.recheckDelay(45) == 60)
+        let budget = BackgroundReads(), block = BackgroundReads.block
+        // Two queues share one allowance. Idle time does not accumulate burst credit.
+        precondition(budget.reserve(block,now:10) == 0)
+        precondition(budget.reserve(block,now:10) == 1.0/32)
+        precondition(budget.reserve(block,now:10) == 2.0/32)
+        precondition(budget.reserve(block,now:15) == 0)
+        let a = scanRoot+"/first", b = scanRoot+"/second"
+        let bytes = Data(repeating:1,count:block+23)
+        try bytes.write(to:URL(fileURLWithPath:a))
+        try bytes.write(to:URL(fileURLWithPath:b))
+        var amounts = [Int]()
+        let preview = BackgroundReads.Preview(cancelled:{false},pace:{ amounts.append($0) })
+        BackgroundReads.$preview.withValue(preview) {
+            precondition(StackBytes.compare(a,b) == true)
+            precondition(amounts.reduce(0,+) == bytes.count*2 && amounts.max() == block)
+            amounts.removeAll()
+            precondition(StackBytes.data(a) == bytes)
+            precondition(amounts.reduce(0,+) == bytes.count)
+        }
+        let stopped = BackgroundReads.Preview(cancelled:{true},pace:{ _ in fatalError() })
+        BackgroundReads.$preview.withValue(stopped) { precondition(StackBytes.compare(a,b) == nil) }
+        precondition(BackgroundReads.preview == nil && StackBytes.same(a,b))
+        var changed = bytes
+        changed[changed.endIndex-1] = 2
+        try changed.write(to:URL(fileURLWithPath:b))
+        precondition(BackgroundReads.$preview.withValue(preview) { StackBytes.compare(a,b) } == false)
     }
 
     private static func rules(_ archive: Archive) throws {
