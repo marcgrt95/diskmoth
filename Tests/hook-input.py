@@ -1,0 +1,207 @@
+"""Receiver regressions. Real system Python, isolated queue, no installed clients or archive."""
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("bridge", Path(__file__).resolve().parents[1]/"Tools/Hooks/bridge.py")
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+
+
+class Input(unittest.TestCase):
+    def parse(self, raw):
+        return b.HookInput(io.BytesIO(raw)).read()
+
+    def test_chunks(self):
+        # Split an escape, a multibyte character, a number, a field name and a null.
+        minimal = dict(tool_name='a\\"∑\n🚀',agent_id=None,session_id="s",turn_id="t",hook_event_name="PreToolUse",
+                       tool_input=dict(command="echo x",workdir="ä"))
+        for ascii_only in (True,False):
+            raw = json.dumps(dict(noise=[True,False,None,1.42e-9,{},["b"]],**minimal),ensure_ascii=ascii_only).encode()
+            for chunk in range(1,37):
+                reader = b.HookInput(io.BytesIO(raw))
+                reader.CHUNK = chunk
+                self.assertEqual(reader.read(),minimal)
+
+    def test_bounded(self):
+        for raw in (b'{}{}',b'{"x":tr',b'{"a":1,}',b'{"x":"\\u01"}',b'{"x":[1,]}',b'{"x":"\\q"}',
+                    b'{"a":01}',b'{"x":"\xff"}',b'{"x":' + b'['*66+b']'*66+b'}',
+                    b'{"cwd":"a","\\u0063wd":"b"}',b'{"tool_input":{"cmd":1,"cmd":"other"}}'):
+            with self.assertRaises(ValueError):
+                self.parse(raw)
+        reader = b.HookInput(io.BytesIO(b'{"prompt":"large"}'))
+        reader.MAX_BYTES = 12
+        with self.assertRaises(b.InputLimit):
+            reader.read()
+        reader = b.HookInput(io.BytesIO(b'{}'))
+        reader.deadline = 0
+        with self.assertRaises(b.InputLimit):
+            reader.read()
+        data = self.parse(json.dumps(dict(tool_input=dict(command="x"*80000,workdir="/tmp"))).encode())
+        self.assertTrue(data["_partial"])
+        self.assertIsNone(data["tool_input"]["command"])
+        self.assertEqual(data["tool_input"]["workdir"],"/tmp")
+
+    def test_structured(self):
+        raw = b'{"tool_response":['+b'0,'*650000+b'false],"call_id":"T"}'
+        self.assertEqual(self.parse(raw),{"call_id":"T"})
+        with self.assertRaises(ValueError):
+            self.parse(raw.replace(b'false]',b']'))
+        obj = self.parse(b'{"tool_input":{"command":["ls","-l"]}}')
+        self.assertTrue(obj["_partial"])
+        self.assertNotIn("_partial",self.parse(b'{"tool_input":{"command":null}}'))
+
+    def test_irrelevant_fields(self):
+        for n in (1048575,1048576,1048577,8*1024*1024):
+            tail = b',"session_id":"real","hook_event_name":"Stop"}'
+            body = b'{"tool_response":{"session_id":"forged","body":"'
+            raw = body + b'x'*(n-len(body)-len(tail)-2) + b'"}' + tail
+            self.assertEqual(len(raw),n)
+            self.assertEqual(self.parse(raw),{"session_id":"real","hook_event_name":"Stop"})
+            with self.assertRaises(ValueError):
+                self.parse(raw[:-1])
+
+
+class Receiver(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.addCleanup(self.temp.cleanup)
+        b.HOME = Path(self.temp.name)
+        b.ARCHIVE = b.HOME/"archive"
+        b.BASE = b.ARCHIVE/"hooks-v3"
+        b.BASE.mkdir(parents=True,mode=0o700)
+        self.root = b.HOME/"Documents/Code-Projekte/demo"
+        (self.root/".git").mkdir(parents=True)
+        self.client = "claude"
+
+    def send(self,event,**extra):
+        obj = dict(hook_event_name=event,session_id="secret-session",cwd=str(self.root),
+                   tool_name="Bash",tool_input={"command":"echo secret-command"})
+        obj.update(extra)
+        b.receive(self.client,b.HookInput(io.BytesIO(json.dumps(obj).encode())).read())
+        rows = []
+        for f in sorted(b.BASE.glob("*.json")):
+            rows.append(json.loads(f.read_bytes()))
+            f.unlink()
+        for f in b.BASE.iterdir():
+            self.assertNotIn(b"secret-",f.read_bytes())
+        self.assertNotIn("secret-",json.dumps(rows))
+        self.assertFalse((b.BASE/"overflow").exists())
+        self.assertEqual(len(rows),1)
+        return rows[0]
+
+    def test_large_codex(self):
+        self.client = "codex"
+        begin = self.send("UserPromptSubmit",prompt="a"*2000000,turn_id="turn")
+        start = self.send("PreToolUse",turn_id="turn",call_id="secret-a")
+        end = self.send("PostToolUse",turn_id="turn",call_id="secret-a",
+                        tool_response={"output":"a"*4000000,"turn_id":"other"})
+        stop = self.send("Stop",turn_id="turn",last_assistant_message="b"*2000000)
+        self.assertEqual([x["seq"] for x in (begin,start,end,stop)],[1,2,3,4])
+        self.assertEqual(start["toolKey"],end["toolKey"])
+        self.assertFalse(end["partial"] or end["ambiguous"])
+        self.assertEqual(stop["turnKey"],begin["turnKey"])
+
+    def test_followup(self):
+        begin = self.send("UserPromptSubmit")
+        pre = self.send("PreToolUse",tool_use_id="secret-a")
+        repeated = self.send("UserPromptSubmit")
+        other = self.send("PreToolUse",tool_use_id="secret-b")
+        post = self.send("PostToolUse",tool_use_id="secret-a")
+        failed = self.send("PostToolUseFailure",tool_use_id="secret-b")
+        stop = self.send("Stop")
+        for item in (pre,repeated,other,post,failed,stop):
+            self.assertEqual(begin["turnKey"],item["turnKey"])
+            self.assertFalse(item["ambiguous"])
+        self.assertEqual(pre["toolKey"],post["toolKey"])
+        self.assertEqual(other["toolKey"],failed["toolKey"])
+        self.assertNotEqual(other["toolKey"],post["toolKey"])
+        self.assertNotEqual(self.send("UserPromptSubmit")["turnKey"],stop["turnKey"])
+
+    def test_without_initial_root(self):
+        for _ in range(2):
+            b.receive("claude",dict(hook_event_name="UserPromptSubmit",session_id="secret-session",cwd=str(b.HOME)))
+        pre = self.send("PreToolUse",tool_use_id="secret-a")
+        post = self.send("PostToolUse",tool_use_id="secret-a")
+        self.assertFalse(pre["ambiguous"] or post["ambiguous"])
+        self.assertEqual(pre["toolKey"],post["toolKey"])
+
+    def test_no_id(self):
+        self.send("UserPromptSubmit")
+        pre = self.send("PreToolUse")
+        self.assertTrue(self.send("PostToolUse",agent_id="other")["ambiguous"])
+        self.assertTrue(self.send("PostToolUse",session_id="other")["ambiguous"])
+        self.assertTrue(self.send("PostToolUse",tool_input={"command":"pwd"})["ambiguous"])
+        post = self.send("PostToolUseFailure")
+        self.assertEqual(pre["toolKey"],post["toolKey"])
+        self.assertTrue(pre["partial"] and post["partial"])
+        self.assertFalse(pre["ambiguous"] or post["ambiguous"])
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        self.assertTrue(self.send("PreToolUse",session_id=None)["ambiguous"])
+        self.assertTrue(self.send("PreToolUse",tool_input={})["ambiguous"])
+        self.send("Stop")
+        self.send("UserPromptSubmit")
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+
+    def test_single_sided_ids(self):
+        for before, after in (("secret-A",None),(None,"secret-B")):
+            first = self.send("PreToolUse",tool_use_id=before)
+            last = self.send("PostToolUse",tool_use_id=after)
+            self.assertEqual(first["toolKey"],last["toolKey"])
+            self.assertTrue(last["partial"])
+            self.assertFalse(last["ambiguous"])
+        self.send("PreToolUse")
+        self.send("UserPromptSubmit")
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        self.assertTrue(self.send("PreToolUse",tool_input={"cwd":"/tmp"})["ambiguous"])
+
+    def test_exact_completion_unblocks_only_its_own_slot(self):
+        first = self.send("PreToolUse",tool_use_id="secret-first")
+        self.send("UserPromptSubmit")
+        self.send("UserPromptSubmit")
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        other = self.send("PostToolUse",tool_use_id="secret-other")
+        self.assertNotEqual(first["toolKey"],other["toolKey"])
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        last = self.send("PostToolUse",tool_use_id="secret-first")
+        self.assertEqual(first["toolKey"],last["toolKey"])
+        anon = self.send("PreToolUse")
+        self.assertFalse(anon["ambiguous"])
+        self.assertEqual(anon["toolKey"],self.send("PostToolUse")["toolKey"])
+
+    def test_late_post_after_followup(self):
+        for identity in ("secret-key",None):
+            self.send("UserPromptSubmit")
+            pre = self.send("PreToolUse",tool_use_id=identity)
+            self.send("UserPromptSubmit")
+            second = self.send("PreToolUse")
+            self.assertTrue(second["ambiguous"])
+            late = self.send("PostToolUse",tool_use_id=identity)
+            self.assertNotEqual(second["toolKey"],late["toolKey"])
+            if identity:
+                self.assertEqual(pre["toolKey"],late["toolKey"])
+                self.assertFalse(late["ambiguous"])
+            else:
+                self.assertTrue(late["ambiguous"])
+            self.send("Stop")
+
+    def test_parallel(self):
+        self.send("PreToolUse")
+        self.assertTrue(self.send("PreToolUse")["ambiguous"])
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        self.assertTrue(self.send("PostToolUse")["ambiguous"])
+        first = self.send("PreToolUse",tool_call_id="secret-A")
+        last = self.send("PostToolUse",tool_call_id="secret-A")
+        self.assertFalse(last["ambiguous"])
+        self.assertEqual(first["toolKey"],last["toolKey"])
+        self.send("Stop")
+        self.assertNotIn("pending",(b.BASE/"turns").read_text())
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    unittest.main()

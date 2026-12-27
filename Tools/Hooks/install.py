@@ -16,6 +16,7 @@ BASE = HOME / ".local/share/diskmoth-hooks"
 SOURCE = Path(__file__).with_name("bridge.py").read_bytes()
 # Build 41 worker. Keep its process, original snapshot and in-memory proofs alive.
 WORKER_SHA = "34840e463c48794374d572fc36d89436fc678a45f0479cc436e785251eed8fa3"
+BUILD42_SHA = "9652fca6c731843b17da8aaf78c2872a932f9839ff28c47b5de1d9771746c461"
 DIGEST = hashlib.sha256(SOURCE).hexdigest()[:20]
 TARGET = BASE / ("bridge-" + DIGEST + ".py")
 LABEL = "io.github.marcgrt95.diskmoth.tasks3"
@@ -107,20 +108,49 @@ def checked_bridge(path, sha):
 
 
 def update_receivers(original, undo):
-    # The only compatible change lives in enqueue(). Never unload a launch agent.
-    worker = BASE / ("bridge-" + WORKER_SHA[:20] + ".py")
-    checked_bridge(worker, WORKER_SHA)
-    args = command("serve")
-    args[3] = str(worker)
-    expected = dict(Label=LABEL,ProgramArguments=args,KeepAlive=True,RunAtLoad=True,ThrottleInterval=10)
-    if PLIST.resolve() != PLIST or plistlib.loads(PLIST.read_bytes()) != expected:
+    # Build 42 could be a clean install or a receiver update on a build 41 worker.
+    # Pin both scripts independently and never replace the resident worker or its plist.
+    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA)}
+    if PLIST.resolve() != PLIST:
         raise ValueError("Worker wurde geändert.")
+    job = plistlib.loads(PLIST.read_bytes())
+    for worker,sha in known.items():
+        args = command("serve")
+        args[3] = str(worker)
+        if job == dict(Label=LABEL,ProgramArguments=args,KeepAlive=True,RunAtLoad=True,ThrottleInterval=10):
+            checked_bridge(worker,sha)
+            break
+    else:
+        raise ValueError("Worker wurde geändert.")
+
     def worker_code(blob):
-        prefix, body = blob.split(b"\ndef enqueue(",1)
-        return prefix, body.split(b"\ndef receipt(",1)[1]
+        # Exclude only the receiver helpers, enqueue and stdin branch.
+        prefix = blob.split(b"\n# Receiver-only code.",1)[0].split(b"\ndef receive(",1)[0]
+        locks = blob.split(b"\n@contextmanager\ndef locked(",1)[1].split(b"\ndef enqueue(",1)[0]
+        serve, tail = blob.split(b"\ndef receipt(",1)[1].split(b'\n\nif __name__ == "__main__":',1)
+        return prefix.rstrip(), locks, serve.rsplit(b"\n    else:\n",1)[0], tail
     if worker_code(worker.read_bytes()) != worker_code(SOURCE):
         raise ValueError("Worker wurde geändert.")
-    current, destination = (TARGET, worker) if undo else (worker, TARGET)
+
+    pointer = BASE/("previous-"+DIGEST+".sha256")
+    if pointer.is_symlink():
+        raise ValueError("Unsicherer Zielpfad")
+    paths = {Path(shlex.split(hook["command"])[3]) for client,raw in original.items()
+             for groups in json.loads(raw)["hooks"].values() for group in groups
+             for hook in group["hooks"] if owned(hook,client)}
+    if undo or TARGET in paths:
+        # A previous invocation may have been interrupted between the two atomic replaces.
+        if not pointer.is_file() or pointer.stat().st_size != 64:
+            raise ValueError("Abweichende Brücke")
+        prior = pointer.read_bytes()
+        checked_bridge(pointer,hashlib.sha256(prior).hexdigest())
+        previous = next((p for p,sha in known.items() if sha.encode()==prior),None)
+    else:
+        previous = next(iter(paths)) if len(paths)==1 else None
+    if previous not in known:
+        raise ValueError("Abweichende Brücke")
+    checked_bridge(previous,known[previous])
+    destination = previous if undo else TARGET
     revisions = {}
     for client, raw in original.items():
         doc = json.loads(raw)
@@ -131,7 +161,7 @@ def update_receivers(original, undo):
                     if not owned(hook, client):
                         continue
                     if (name in seen or set(group) != {"hooks"} or len(group["hooks"]) != 1
-                            or shlex.split(hook["command"])[3] != str(current)):
+                            or shlex.split(hook["command"])[3] not in {str(previous),str(TARGET)}):
                         raise ValueError("Abweichende Matcher oder doppelte Einträge")
                     seen.add(name)
                     hook["command"] = shlex.join([*command(client)[:3],str(destination),client])
@@ -141,6 +171,11 @@ def update_receivers(original, undo):
     if not undo and not TARGET.exists():
         write(TARGET,SOURCE)
     checked_bridge(TARGET, hashlib.sha256(SOURCE).hexdigest())
+    if not undo:
+        prior = known[previous].encode()
+        if not pointer.exists():
+            write(pointer,prior)
+        checked_bridge(pointer,hashlib.sha256(prior).hexdigest())
     return revisions
 
 
@@ -224,6 +259,8 @@ def main():
             PLIST.unlink()
             snapshot.unlink()
         raise
+    if args.mode == "undo-update":
+        (BASE/("previous-"+DIGEST+".sha256")).unlink()
     if restore:
         subprocess.run(["launchctl","bootout",domain,str(PLIST)],check=True)
         PLIST.unlink()
