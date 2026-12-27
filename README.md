@@ -5,7 +5,7 @@
 
 [English quick start](#english-quick-start) · [Erste Schritte](#in-drei-schritten-starten) · [Für Entwickler](#entwicklung)
 
-DiskMoth ist eine kostenlose App für macOS ab Version 13. Sie zeigt dir, wie viel Platz auf deinem Mac frei ist, welche Ordner gewachsen sind und wo du Platz zurückgewinnen kannst.
+DiskMoth ist eine kostenlose App für macOS ab Version 13. Sie zeigt dir, was deinen Mac auslastet, wie viel Platz auf deinem Mac frei ist, welche Ordner gewachsen sind und wo du Platz zurückgewinnen kannst.
 
 Wenn Deutsch in macOS an erster Stelle steht, spricht DiskMoth Deutsch. In allen anderen Fällen wählt die App Englisch.
 
@@ -36,6 +36,7 @@ Die Menüleiste zeigt den aktuellen freien Speicher. Schließt du das Fenster, m
 
 | Frage | Ansicht |
 | --- | --- |
+| Was hat meinen Mac ausgebremst? | **Auslastung** zeigt die größten Verbraucher am gewählten Messpunkt. |
 | Was kann ich heute freigeben? | **Aufräumen** zeigt die größte geprüfte Gruppe und die Folgen einer Änderung. Öffne den Vorschlag, prüfe die einzelnen Pfade und wähle selbst aus. |
 | Was ist heute gewachsen? | **Verlauf** vergleicht Messpunkte und Vollscans. Schreibzugriffe, Pfadzuwachs und ungeklärter Platzverlust stehen getrennt. |
 | Warum liegen hier so viele Testversionen? | **Stapel** gruppiert ähnliche Pakete und zeigt, wofür eine spätere Fassung oder eine Kopie vorliegt. |
@@ -68,6 +69,33 @@ diskmoth="$PWD/.build/DiskMoth.app/Contents/MacOS/DiskMoth"
 
 Codex und Claude können optional über die [lokalen Hooks](Tools/Hooks/README.md) und den MCP-Server mit DiskMoth arbeiten. Die Hooks werden separat eingerichtet. Der Server startet mit `"$diskmoth" mcp` und kommuniziert über stdin und stdout. Lokale Agenten können auch Aufgaben registrieren oder einen Dialog anfragen.
 
+## Auslastung in DiskMoth 5.0
+
+Wenn dein Mac langsam wird, öffne **Auslastung**. Klicke auf eine Spitze oder springe mit den Pfeiltasten von Messung zu Messung. Die vier Kurven zeigen CPU, Arbeitsspeicher, Swap und freien Platz zur selben Zeit. Darunter siehst du die größten gemessenen Beiträge von Apps, Projekten und Sitzungen. **Zur letzten Messung** bringt dich zurück. Unten kannst du CPU und RAM zusätzlich in der Menüleiste einblenden.
+
+DiskMoth misst normalerweise alle 15 Sekunden, in der geöffneten Ansicht alle fünf Sekunden. Für die letzten 15 Minuten siehst du alle Messpunkte. Bei älteren Werten behält die Ansicht die Tiefst- und Höchstwerte jeder Kurve, die stärkste Diagnose und die Ränder von Messlücken. Der Zeitraum bis zu einer Stunde nutzt Minutenblöcke, der Rest Viertelstunden. Eine Lücke beginnt nach mehr als 45 Sekunden, bei einem Neustart oder wenn zwei Messungen zeitlich nicht vergleichbar sind.
+
+- **CPU und RAM.** 100 % CPU entsprechen allen logischen Kernen des Mac. Die Prozesswerte beruhen auf der verbrauchten Rechenzeit und dem Speicherbedarf laut macOS. Der Speicherdruck und die Änderung der Swap-Belegung helfen, Engpässe einzuschätzen. Für die Grafik zeigt DiskMoth die höchste verfügbare Auslastung eines Geräts. macOS liefert die thermische Last als Stufe.
+- **Laufwerke.** Die Datenraten beziehen sich auf erfasste physische Laufwerke, einschließlich externer Laufwerke. Die Prozesswerte stammen aus eigenen Zählern. Die beobachtete Schreibmenge einer Gruppe zählt ab der angegebenen Uhrzeit und enthält Überschreibungen. Wie viel Platz tatsächlich verloren ging, siehst du am freien Speicher.
+- **Zuordnung.** Die App prüft die Prozesshierarchie, das Arbeitsverzeichnis und, falls vorhanden, die lokale Sitzungskennung. Für eine indirekte Zuordnung müssen Client, Projektordner und offener Arbeitsschritt zusammenpassen. Die Ansicht zeigt die größten Gruppen und markiert mehrdeutige Zuordnungen. Sehr kurze Prozesse können zwischen zwei Messungen liegen. Die geschätzte CPU-Differenz enthält auch Unterschiede zwischen den Messzeitpunkten.
+- **Auffälligkeiten.** DiskMoth meldet unter anderem mögliche Neustartschleifen, fünf Minuten ohne erkennbare Aktivität bei einem erfassten Test und Server, die nach einem belegten Aufgabenende weiterhin auf Verbindungen warten. Prüfe den Fortschritt im jeweiligen Projekt. Alle Hinweise dienen zur Diagnose. Du entscheidest selbst, ob du eine Aufgabe beendest.
+
+Der Verlauf liegt lokal in `load-v1.sqlite` im Datenordner der App. Er enthält Messzeiten, Werte, gekürzte Gruppenlisten mit App-, Prozess- und Projektnamen sowie lokalen Sitzungskennungen. Argumente, Umgebungsvariablen und Portnummern bleiben außen vor. DiskMoth zeigt bis zu 24 Stunden und entfernt ältere Einträge beim Start der Messung und danach etwa alle fünf Minuten. Bei geschlossener App ruht diese Bereinigung.
+
+### Mit Codex und Claude arbeiten
+
+```bash
+diskmoth="$HOME/Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
+"$diskmoth" agent health --json
+"$diskmoth" agent preflight --json
+```
+
+`data.load` nennt den Stand, den wichtigsten Engpass und die Empfehlung. Mit `agent health --at UNIX --json` erhältst du die Details zur letzten Messung bis zu diesem Zeitpunkt, höchstens 45 Sekunden davor. Über **Für KI vorbereiten** kannst du den Auftrag mit dem ausgewählten Zeitpunkt kopieren. Die MCP-Werkzeuge heißen `storage_health` und `storage_preflight`. Die vorhandene Hook-Auswertung unterstützt weiterhin `--days 1…30`.
+
+Beim Start und beim Lebenszeichen einer registrierten Sitzung erhält der Client die Empfehlung automatisch. `go` bedeutet freie Kapazität, `watch` weiter beobachten, `limit` weniger parallel starten und `wait` vor einer weiteren großen Aufgabe erneut prüfen. Bei `unknown` fehlt eine aktuelle Grundlage. Die Auswertung läuft lokal ohne Modellaufruf.
+
+Mit `messen --wait 60 -- BEFEHL` wartet DiskMoth vor dem Start bis zu 60 Sekunden. Bei mehreren solchen Aufrufen erhält pro geeigneter Messung ein Auftrag den nächsten Startplatz. Nach Ablauf der Frist startet der Auftrag mit einem Hinweis, auch wenn aktuelle Messwerte fehlen. Erlaubt sind 1 bis 300 Sekunden. Bei einem vorhandenen Aufgabenplaner kannst du dessen Startbefehl nach `--` einsetzen. Der Planer prüft seine eigenen Sperren weiterhin selbst.
+
 ## Messlücken in 4.2 ab Build 40
 
 DiskMoth misst den freien Platz normalerweise alle 15 Sekunden, bei einem Einbruch auch alle fünf Sekunden. Prozesssuche, Auswertung und das Schreiben des Verlaufs laufen getrennt. Bei hoher Last kann die Prozesszuordnung fehlen, obwohl ein Speicherwert vorliegt. Wenn macOS schläft oder keinen Wert liefert, bleibt die Messreihe unterbrochen.
@@ -94,12 +122,14 @@ python3 -B Tests/language.py "$diskmoth"
 bash Tests/scanner.sh "$diskmoth"
 bash Tests/ablauf.sh "$diskmoth"
 bash Tests/nachmessung.sh
-bash Tests/scenarios.sh "$diskmoth" --release 4.2
+bash Tests/scenarios.sh "$diskmoth" --release 5.0
 python3 -B Tests/portable.py "$diskmoth"
 node Tests/panel.test.js
+bash Tests/health.sh
+python3 -B Tests/health-window.py "$diskmoth"
 ```
 
-Für die WebKit- und Chromium-Tests brauchst du zusätzlich Playwright mit beiden Browsern. Starte den Test mit `node Tests/webview.js`. Die App selbst braucht weder Node noch Playwright.
+Für die WebKit- und Chromium-Tests brauchst du zusätzlich Playwright mit beiden Browsern. Starte `node Tests/webview.js` und `node Tests/health-panel.js`. Die App selbst braucht weder Node noch Playwright.
 
 ### Sprache prüfen
 
@@ -110,7 +140,7 @@ Mit `DISKMOTH_LANGUAGE=en` oder `DISKMOTH_LANGUAGE=de` kannst du die Sprache fü
 ```bash
 ./build.sh .build/universal --universal
 bash Tools/dmg.sh --preview
-python3 -B Tests/localized-window.py .build/dist/DiskMoth-4.2.0-universal-preview.dmg
+python3 -B Tests/localized-window.py .build/dist/DiskMoth-5.0.0-universal-preview.dmg
 ```
 
 Der erste Aufruf baut die App für Apple Silicon und Intel. Der zweite baut sie in einem neuen Ordner noch einmal und erstellt ein lokales Test-DMG mit SHA-256-Prüfsumme unter `.build/dist`. Der Fenstertest kopiert die App aus dem DMG und startet beide Sprachen mit getrennten Testordnern.
@@ -118,6 +148,10 @@ Der erste Aufruf baut die App für Apple Silicon und Intel. Der zweite baut sie 
 Für die Verteilung sind eine Signatur mit Developer ID Application und ein Schlüsselbundprofil für `notarytool` vorgesehen. Setze `DISKMOTH_SIGNING_IDENTITY` und `DISKMOTH_NOTARY_PROFILE` und starte `bash Tools/dmg.sh --release`. Das Skript signiert App und DMG, reicht beide bei Apple ein, heftet die Tickets an und prüft das Ergebnis. Es veröffentlicht nichts auf GitHub.
 
 ## English quick start
+
+In 5.0, open **System load** and select a peak to see which apps, projects and sessions were active at that time. The CPU scale covers the whole Mac. Compare memory pressure, swap, drive traffic and free space at the same instant. Short-lived processes may go unobserved. GPU figures depend on available device counters. You can show CPU and RAM in the menu bar. DiskMoth flags possible stalls and lingering servers for review.
+
+The local load history includes process and project names and local session IDs. DiskMoth displays up to 24 hours and prunes older frames during monitoring. Use `agent health --json` for current load, `agent health --at UNIX --json` for a historical snapshot and `agent preflight --json` before a build. Optional `messen --wait 60 -- COMMAND` staggers participating launches, then starts the command after at most 60 seconds even if readings are unavailable.
 
 In build 40 and later, dashed lines connect readings more than three minutes apart. Hover over the chart or open **Sampling gaps** below History to check the duration, change in free space and available evidence. A dashed line does not imply a steady change. The capacity timer runs independently of process lookups, analysis and disk writes. Older readings do not include a cause.
 

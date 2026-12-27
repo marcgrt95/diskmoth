@@ -172,6 +172,20 @@ final class Monitor {
     private var maintenance = 0
     private let revisions = DispatchQueue(label:"io.github.marcgrt95.diskmoth.revisions", qos:.utility)
     private var recorder: CapacityRecorder?
+    private var health: HealthTimeline?
+    var onHealth: (([HealthFrame], Bool) -> Void)?
+    private var healthVisible = false
+
+    func setHealthVisible(_ enabled: Bool) {
+        queue.async { [self] in
+            healthVisible = enabled
+            updateSampling()
+        }
+    }
+
+    private func updateSampling() {
+        recorder?.setFast(actionObserved || burst || (watching && healthVisible))
+    }
     private var live: Mission.Live?
     private let panelQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.panel",qos:.utility)
     private var panelPending = false
@@ -235,12 +249,12 @@ final class Monitor {
     private var lastAttempt = 0
     private var lastProbe = 0
     private var burst = false {
-        didSet { recorder?.setFast(actionObserved || burst) }
+        didSet { updateSampling() }
     }
     private var lastGapScan = 0
     private var scanGap = 0
     private var actionObserved = false {
-        didSet { recorder?.setFast(actionObserved || burst) }
+        didSet { updateSampling() }
     }
     private var lastCapacityProbe: LossEpisode.Point?
     private var lastWork = 0
@@ -269,6 +283,7 @@ final class Monitor {
     func setWatching(_ visible: Bool) {
         queue.async { [self] in
             watching = visible
+            updateSampling()
             if visible { panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing { stackDesk.refresh() } }
             if visible, let scan, board.advice?.scanAt != scan.at, !board.advising { refreshAdvice(scan) }
         }
@@ -327,16 +342,22 @@ final class Monitor {
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
             pulses = Archive.compact(archive.pulses(), now: now)
-            let sampler = ProcessSampler()
+            let sampler = HealthProbe(folder:archive.folder)
+            let timeline = HealthTimeline(folder:archive.folder) { [weak self] frames, failed in
+                self?.onHealth?(frames,failed)
+            }
+            health = timeline
             recorder = CapacityRecorder(initial: pulses, consumer: queue,
                 read: { capacity(at: scanRoot) },
                 inspect: { at, free in
-                    let sample = sampler.sample(at: at, free: free)
+                    let (sample, load) = sampler.sample(at:at,free:free)
+                    timeline.observe(load)
                     return Pulse(at: at, free: free, elapsed: sample.elapsed, writers: resolveOpenPaths(sample.writers))
                 },
                 persist: { [archive] values in try archive.save(values) },
                 updated: { [weak self] values in self?.tick(values) })
             recorder?.start()
+            updateSampling()
             probes = archive.probes()
             let settings = archive.settings()
             board.target = settings.target
@@ -442,7 +463,7 @@ final class Monitor {
         queue.sync {
             closing = true
             budgetTimer?.cancel()
-            if measurementLock >= 0 { try? recorder?.stop() }
+            if measurementLock >= 0 { try? recorder?.stop(); health?.stop() }
             signalSource?.cancel()
             // Exit releases the flock. Keep it until then, even if an analyst is still unwinding.
             if measurementLock >= 0 { archive.release() }

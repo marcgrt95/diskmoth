@@ -19,6 +19,43 @@ const context = vm.createContext({
 vm.runInContext(fs.readFileSync(new URL('../Resources/panel.js', 'file://' + __filename), 'utf8'), context);
 vm.runInContext(`
   assert.equal(view, 'measures');
+  {
+    // Each cursor, label and group belongs to an actual observation.
+    const first={at:100,ram:10e9,free:12e9,cpu:null,swap:0};
+    const high={at:105,ram:11e9,free:8e9,cpu:96,swap:0};
+    const after={at:180,gap:true,free:9e9,ram:null,cpu:0,swap:0};
+    const curve=healthSeries([first,high,after],900);
+    assert.equal(curve.lanes[0].peak,high);
+    assert.equal(curve.lanes[3].peak,high);
+    assert.equal(curve.lanes[0].stroke.split('M').length,3);
+    assert.equal(curve.gaps[0][0],high);
+    assert.equal(curve.gaps[0][1],after);
+    assert.equal(healthValue('cpu',null),'–');
+    assert.equal(healthValue('cpu',0),'0 %');
+    assert.equal(healthValue('write',0),'0 Byte/s');
+    assert(!/NaN|undefined|Infinity/.test(healthPlots(healthSeries([first],900))));
+    const row={kind:'app',name:'<test>',attribution:'ambiguous',cpu:5,ram:11e9,process:'<process>'};
+    const busy={reason:'memory',advice:'wait',cpu:96,groups:[row,{...row,name:'Demo',cpu:90,ram:2e9}]};
+    assert(healthLeader(busy).includes('&lt;test&gt;'));
+    assert(healthTable(busy).includes(healthWords.attr_ambiguous));
+    assert(!healthTable(busy).includes('<process>'));
+    assert(healthFlags([{kind:'restart',name:'<test>',process:'<process>'}]).includes('&lt;process&gt;'));
+    assert(healthStats(busy).includes(healthWords.advice_wait));
+    assert(!healthStats({...busy,reason:'gpu'}).includes('&lt;test&gt;'));
+    assert(healthStats({...busy,reason:'gpu'}).includes(healthWords.gpuOnly));
+    assert(healthStats({...busy,reason:'thermal'}).includes(healthWords.thermalOnly));
+    assert(healthStats({...busy,reason:'busy',advice:'watch'}).includes(healthWords.advice_watch));
+    assert.equal(healthWritten({writtenBytes:0},105),'');
+    assert.equal(healthWritten({observedSince:106,writtenBytes:0},105),'');
+    assert(healthWritten({observedSince:103,writtenBytes:0},105).includes('0 Byte'));
+    assert(healthWritten({observedSince:103,writtenBytes:2e9},105).includes(healthWords.observed));
+    assert(healthWarning({...row,partial:true}).includes(healthWords.partial));
+    const coverage=healthTable({groups:[],skippedDirectories:3,unassignedCPU:0});
+    assert(coverage.includes(healthWords.unassigned) && coverage.includes('0 %') && coverage.includes(healthWords.skippedDirectories));
+    healthUI.pinned=busy;
+    assert(!healthStats(busy).includes(healthWords.advice_wait));
+    healthUI.pinned=null;
+  }
   assert.equal(messages.length, 0);
   assert(clearHead().includes('data-action="scan"') && !clearHead().includes('NaN'));
   {

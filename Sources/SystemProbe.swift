@@ -209,92 +209,137 @@ func readSystem() -> SystemReading {
     return SystemReading(volumes: volumes, snapshots: allSnapshots, deleted: deleted)
 }
 
-private struct ProcessCounter {
+/// Shared by the writer pulse and the host load sample. One kernel read per PID.
+struct ProcessCounter {
     let started: UInt64
     let written: UInt64
     let process: String
     let path: String
     let parent: Int32
+    var read: UInt64 = 0
+    var user: UInt64 = 0
+    var system: UInt64 = 0
+    var footprint: UInt64 = 0
+    var processKey: String?
+    var image: UUID?
+    var own = false
+    var startedAt: Int?
+    var bundle: String?
+
+    static func application(_ process: String, _ path: String) -> String {
+        let lower = path.lowercased()
+        let name = process.lowercased()
+        // A checkout below .codex/worktrees can also be started in Terminal.
+        if lower.contains("/codex.app/") || name == "codex" || lower.hasSuffix("/codex") { return "Codex" }
+        if lower.contains("/claude.app/") || name == "claude" || lower.hasSuffix("/claude")
+            || lower.contains("/.local/share/claude/versions/") { return "Claude" }
+        guard let app = path.split(separator:"/").first(where:{ $0.hasSuffix(".app") }) else { return "" }
+        return String(app.dropLast(4))
+    }
+}
+
+struct ProcessBatch {
+    var current: [Int32:ProcessCounter] = [:]
+    var previous: [Int32:ProcessCounter] = [:]
+    var tick: UInt64 = 0
+    var since: UInt64 = 0
+    var count = 0
+
+    /// A reused PID is a new process, even if its executable is the same.
+    func baseline(_ pid: Int32, _ entry: ProcessCounter) -> ProcessCounter? {
+        if let prior = previous[pid], prior.started == entry.started { return prior }
+        guard since > 0, entry.started > since, entry.started <= tick else { return nil }
+        return ProcessCounter(started:entry.started,written:0,process:"",path:"",parent:0)
+    }
+
+    /// A parent that started later is unrelated. Also bound damaged or cyclic trees.
+    func lineage(_ pid: Int32) -> [Int32] {
+        var ids = [Int32]()
+        var id = pid
+        while let entry = current[id], ids.count < 24, !ids.contains(id) {
+            ids.append(id)
+            guard entry.parent > 1, let parent = current[entry.parent],
+                  parent.started > 0, parent.started <= entry.started else { break }
+            id = entry.parent
+        }
+        return ids
+    }
+
+    func appOf(_ ids: [Int32]) -> String {
+        var bundle = ""
+        for id in ids {
+            guard let entry = current[id] else { break }
+            let app = entry.bundle ?? ProcessCounter.application(entry.process,entry.path)
+            if app == "Codex" || app == "Claude" { return app }
+            if bundle.isEmpty { bundle = app }
+        }
+        return bundle
+    }
 }
 
 final class ProcessSampler {
     private var counters: [Int32: ProcessCounter] = [:]
     private var lastTime: Int?
     private var lastTick: UInt64 = 0
+    private let boot = SessionIdentity.bootTime()
 
-    func sample(at: Int, free: Int64) -> Pulse {
+    func sample(at: Int, free: Int64) -> Pulse { inspect(at:at,free:free).0 }
+
+    func inspect(at: Int, free: Int64) -> (Pulse, ProcessBatch) {
         let estimate = proc_listallpids(nil, 0)
         let elapsed = lastTime.map { at - $0 }.flatMap { $0 > 0 && $0 <= 90 ? $0 : nil }
         lastTime = at
-        guard estimate > 0 else {
-            counters.removeAll()
-            return Pulse(at: at, free: free, elapsed: nil, writers: [])
-        }
+        var batch = ProcessBatch(previous:counters,tick:mach_absolute_time(),since:lastTick)
+        defer { counters = batch.current; lastTick = batch.tick }
+        let empty = Pulse(at:at,free:free,elapsed:nil,writers:[])
+        guard estimate > 0 else { return (empty,batch) }
         var pids = [pid_t](repeating: 0, count: Int(estimate) + 256)
         let bufferSize = Int32(pids.count * MemoryLayout<pid_t>.stride)
         let count = pids.withUnsafeMutableBufferPointer { proc_listallpids($0.baseAddress, bufferSize) }
-        var next: [Int32: ProcessCounter] = [:]
+        batch.current.reserveCapacity(max(0,Int(count)))
+        let uid = getuid()
         for pid in pids.prefix(max(0, Int(count))) where pid > 0 {
+            batch.count += 1
             var usage = rusage_info_v2()
-            guard read_process_usage(pid, &usage) == 0 else { continue }
-            if let prior = counters[pid], prior.started == usage.ri_proc_start_abstime {
-                next[pid] = ProcessCounter(started: prior.started, written: usage.ri_diskio_byteswritten,
-                                           process: prior.process, path: prior.path, parent: prior.parent)
-                continue
+            guard read_process_usage(pid, &usage) == 0, usage.ri_proc_start_abstime > 0 else { continue }
+            let started = usage.ri_proc_start_abstime
+            let image = UUID(uuid:usage.ri_uuid)
+            let prior = counters[pid].flatMap { $0.started == started && $0.image == image ? $0 : nil }
+            var short = proc_bsdinfo()
+            let size = Int32(MemoryLayout.size(ofValue:short))
+            let known = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &short, size) == size
+            var process = prior?.process ?? ""
+            var path = prior?.path ?? ""
+            if prior == nil {
+                var name = [CChar](repeating: 0, count: 1024)
+                var executable = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+                if proc_name(pid,&name,UInt32(name.count)) > 0 { process = String(cString:name) }
+                if proc_pidpath(pid,&executable,UInt32(executable.count)) > 0 { path = String(cString:executable) }
             }
-            var name = [CChar](repeating: 0, count: 1024)
-            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-            var short = proc_bsdshortinfo()
-            _ = proc_name(pid, &name, UInt32(name.count))
-            _ = proc_pidpath(pid, &path, UInt32(path.count))
-            _ = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &short, Int32(MemoryLayout.size(ofValue: short)))
-            next[pid] = ProcessCounter(started: usage.ri_proc_start_abstime, written: usage.ri_diskio_byteswritten,
-                                       process: String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self),
-                                       path: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self),
-                                       parent: Int32(short.pbsi_ppid))
+            let key = prior?.processKey ?? boot.map { digest([String($0),String(pid),String(started)]) }
+            batch.current[pid] = ProcessCounter(started:started,written:usage.ri_diskio_byteswritten,
+                process:process,path:path,parent:known ? Int32(bitPattern:short.pbi_ppid) : 0,
+                read:usage.ri_diskio_bytesread,user:usage.ri_user_time,system:usage.ri_system_time,
+                footprint:usage.ri_phys_footprint,processKey:key,image:image,own:known && short.pbi_uid == uid,
+                startedAt:known ? Int(exactly:short.pbi_start_tvsec) : nil,
+                bundle:prior?.bundle ?? ProcessCounter.application(process,path))
         }
-        guard elapsed != nil, !counters.isEmpty else {
-            lastTick = mach_absolute_time()
-            counters = next
-            return Pulse(at: at, free: free, elapsed: nil, writers: [])
-        }
-        func appOf(_ pid: Int32) -> String {
-            var current = pid
-            var bundle = ""
-            for _ in 0..<12 {
-                guard let entry = next[current] else { break }
-                let path = entry.path.lowercased()
-                let name = entry.process.lowercased()
-                if path.contains("/codex.app/") || path.contains("/.codex/") || name == "codex" { return "Codex" }
-                if path.contains("/.claude/") || path.contains("/claude.app/") || name == "claude" {
-                    return "Claude"
-                }
-                if bundle.isEmpty, let app = entry.path.components(separatedBy: "/").first(where: { $0.hasSuffix(".app") }) {
-                    bundle = String(app.dropLast(4))
-                }
-                if entry.parent <= 1 || entry.parent == current { break }
-                if let parent = next[entry.parent], parent.started > entry.started { break }
-                current = entry.parent
-            }
-            return bundle
-        }
-        let since = lastTick
-        lastTick = mach_absolute_time()
-        let writers = next.compactMap { pid, entry -> Writer? in
-            var old = counters[pid].flatMap { $0.started == entry.started ? $0.written : nil }
-            // A process that started after the previous sample wrote everything within this interval.
-            // Any other unknown PID has no baseline, so its lifetime writes are not claimed.
-            if old == nil, since > 0, entry.started > since { old = 0 }
-            guard let old, entry.written > old, entry.written - old >= UInt64(mib) else { return nil }
+        guard elapsed != nil, !counters.isEmpty else { return (empty,batch) }
+        let writers = batch.current.compactMap { pid, entry -> Writer? in
+            guard let old = batch.baseline(pid,entry)?.written,
+                  entry.written > old, entry.written - old >= UInt64(mib) else { return nil }
             let amount = entry.written - old
-            let app = appOf(pid)
-            return Writer(pid: pid, process: entry.process.isEmpty ? "PID \(pid)" : entry.process,
-                          app: app, written: amount,
-                          processKey: SessionIdentity.bootTime().map { digest([String($0),String(pid),String(entry.started)]) },
-                          cwd: amount >= 8 * UInt64(mib) || ["Claude","Codex","Xcode"].contains(app) ? workingDirectory(pid) : nil)
-        }.sorted { $0.written > $1.written }
-        counters = next
-        return Pulse(at: at, free: free, elapsed: elapsed, writers: Array(writers.prefix(12)))
+            let app = batch.appOf(batch.lineage(pid))
+            return Writer(pid:pid,process:entry.process.isEmpty ? "PID \(pid)" : entry.process,
+                          app:app,written:amount,processKey:entry.processKey)
+        }.sorted { $0.written > $1.written }.prefix(12).map { writer in
+            var value = writer
+            if writer.written >= 8 * UInt64(mib) || ["Claude","Codex","Xcode"].contains(writer.app) {
+                value.cwd = workingDirectory(writer.pid)
+            }
+            return value
+        }
+        return (Pulse(at:at,free:free,elapsed:elapsed,writers:writers),batch)
     }
 }
 

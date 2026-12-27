@@ -1,0 +1,199 @@
+import Foundation
+
+@main
+struct HealthTests {
+    static func main() throws {
+        guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
+              Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
+        let archive = try Archive(folder)
+        try HealthProbeTests.run()
+        try analysis()
+        alerts()
+        try history(archive.folder)
+        print("Health checks passed")
+    }
+
+    private static func reading(_ at: Int, cpu: Double = 25) -> HealthSample {
+        HealthSample(at:at,free:60 * gb,elapsed:15,cpu:cpu,readPerSecond:0,writePerSecond:0,
+                     memoryUsed:30 * gb,memoryTotal:32 * gb,swapUsed:12 * gb,pressure:"normal",thermal:"nominal")
+    }
+
+    private static func worker(_ n: Int, _ project: String = "Sample") -> HealthProcess {
+        HealthProcess(pid:Int32(n),processKey:"key-\(n)",process:"xctest",app:"Codex",project:project,
+                      sessionID:"S_\(n)",sessionState:"active",attribution:"session",cpu:10,
+                      readPerSecond:0,writePerSecond:0,footprint:400_000,lastStepAt:1)
+    }
+
+    private static func analysis() throws {
+        var analysis = HealthAnalysis()
+        let first = analysis.observe(reading(0))
+        precondition(first.advice == "unknown" && first.gap)
+        let stable = analysis.observe(reading(15))
+        precondition(stable.reason == "normal" && stable.swapDelta == 0 && stable.advice == "go")
+        precondition(analysis.observe(reading(30,cpu:97)).reason == "busy")
+        precondition(analysis.observe(reading(45,cpu:80)).reason == "busy")
+        let high = analysis.observe(reading(60,cpu:96))
+        precondition(high.reason == "cpu" && high.duration == 30 && high.advice == "wait")
+        let gap = analysis.observe(reading(130,cpu:99))
+        precondition(gap.gap && gap.swapDelta == nil && gap.reason == "warming")
+        var sample = reading(145)
+        sample.pressure = "warning"
+        sample.swapUsed = 13 * gb
+        let pressure = analysis.observe(sample)
+        precondition(pressure.reason == "memory" && pressure.advice == "wait" && pressure.swapDelta == gb)
+        sample = reading(160)
+        sample.thermal = "serious"
+        precondition(analysis.observe(sample).reason == "thermal")
+        sample = reading(175)
+        sample.pressure = nil
+        precondition(analysis.observe(sample).advice == "unknown")
+        for (resource, start) in [("gpu",190),("io",250)] {
+            for t in stride(from:start,through:start+30,by:15) {
+                sample = reading(t)
+                if resource == "gpu" { sample.gpu = 95 }
+                else { sample.writePerSecond = 400_000_000 }
+                let observation = analysis.observe(sample)
+                if t == start+30 { precondition(observation.reason == resource && observation.advice == (resource == "io" ? "watch" : "limit")) }
+            }
+        }
+        var a = worker(1), b = worker(2)
+        b.cpu = nil
+        a.writePerSecond = 123
+        var other = worker(3,"B")
+        other.app = "Claude"
+        other.footprint = 2_000_000
+        other.sessionID = nil
+        other.attribution = "ambiguous"
+        sample = reading(295)
+        sample.processes = [a,b,other]
+        sample.pressure = "warning"
+        let frame = analysis.observe(sample)
+        let app = frame.groups.first { $0.kind == "app" && $0.name == "Codex" }!
+        precondition(app.count == 2 && app.cpu == 10 && app.write == 123 && app.ram == 800_000)
+        precondition(frame.groups.first?.name == "Claude")
+        precondition(app.partial && app.writtenBytes == 1845 && app.observedSince == 280)
+        precondition(frame.unassignedCPU == 5)
+        sample.at += 15
+        let again = analysis.observe(sample)
+        precondition(again.groups.first { $0.name == "Codex" }?.writtenBytes == 3690)
+        sample.at += 120
+        precondition(analysis.observe(sample).groups.first { $0.name == "Codex" }?.writtenBytes == nil)
+        precondition(analysis.observe(reading(sample.at+15,cpu:84)).advice == "watch")
+        precondition(frame.groups.filter { $0.kind == "session" }.count == 2)
+        precondition(frame.groups.first { $0.kind == "project" && $0.name == "B" }?.attribution == "ambiguous")
+        let data = String(decoding:try JSONEncoder().encode(frame),as:UTF8.self)
+        precondition(!data.contains("processKey") && !data.contains("pid") && !data.contains("key-"))
+        let panel = HealthPanel([first,stable],known:[first.at],expanded:true,menu:true,saveFailed:false,now:20)
+        precondition(panel.order == [0,15] && panel.samples.count == 1 && !panel.stale)
+        let home = HealthPanel([first,stable],known:[],expanded:false,menu:false,saveFailed:true,now:66)
+        precondition(home.order == [15] && home.stale && home.saveFailed)
+    }
+
+    private static func alerts() {
+        func detect(_ process: HealthProcess, extra: [HealthProcess] = []) -> [HealthFrame.Alert] {
+            var analysis = HealthAnalysis()
+            var frame: HealthFrame?
+            for at in stride(from:500,through:815,by:15) {
+                var s = reading(at)
+                s.processes = [process] + extra
+                frame = analysis.observe(s)
+            }
+            precondition(analysis.observe(reading(1000)).alerts.isEmpty)
+            return frame!.alerts
+        }
+        var idle = worker(1)
+        idle.cpu = 0
+        precondition(detect(idle).first?.kind == "idle")
+        var peer = worker(2)
+        peer.sessionID = idle.sessionID
+        peer.writePerSecond = 20
+        precondition(detect(idle,extra:[peer]).isEmpty)
+        idle.process = "claude"
+        precondition(detect(idle).isEmpty)
+        idle.cpu = 98
+        precondition(detect(idle).first?.kind == "busy")
+        idle.cpu = 0
+        idle.sessionState = "finished"
+        idle.isListener = true
+        precondition(detect(idle).first?.kind == "server")
+        idle.isListener = false
+        precondition(detect(idle).first?.kind == "lingering")
+        idle.attribution = "step"
+        precondition(detect(idle).isEmpty)
+        var watcher = ProcessWatch()
+        for i in 1...4 {
+            var row = worker(i)
+            row.sessionID = "S_same"
+            var s = reading(15*i)
+            s.processes = [row]
+            let alerts = watcher.check(s)
+            if i < 4 { precondition(alerts.isEmpty) }
+            else { precondition(alerts.first?.kind == "restart") }
+        }
+    }
+
+    private static func history(_ folder: URL) throws {
+        let start = epoch() - 8000
+        let store = try HealthHistory(folder,write:true)
+        var analysis = HealthAnalysis()
+        let old = analysis.observe(reading(start-90_000))
+        try store.record(old)
+        var rows = [HealthFrame]()
+        for delta in stride(from:0,through:7995,by:15) where !(7000...7300).contains(delta) {
+            var s = reading(start+delta,cpu:delta > 7900 ? 98 : 35)
+            s.processes = [worker(1)]
+            if delta == 30 { s.cpu = 99 }
+            if delta == 45 { s.memoryUsed = 31 * gb }
+            if delta == 60 { s.swapUsed = 14 * gb }
+            if delta == 75 { s.free = 20 * gb }
+            let frame = analysis.observe(s)
+            try store.record(frame)
+            rows.append(frame)
+        }
+        let last = rows.last!
+        let chart = try HealthHistory(folder).chart(now:last.at)
+        precondition(chart.map(\.at) == HealthFrame.compact(rows,now:last.at).map(\.at))
+        precondition(chart.count < 200 && chart.last?.at == last.at && chart.filter(\.gap).count == 2)
+        let visible = Set(chart.map(\.at))
+        for delta in [30,45,60,75] { precondition(visible.contains(start+delta)) }
+        let plan = HealthReport(folder:folder,now:last.at)
+        precondition(plan.action == "wait")
+        var elapsed = 0.0
+        let result = HealthReport.delay(seconds:7,folder:folder,uptime:{ elapsed },sleep:{ elapsed += $0 })
+        precondition(result == .timeout)
+        precondition(elapsed == 7)
+        precondition(HealthReport(folder:folder,now:last.at+50).action == "unknown")
+        precondition(HealthReport(folder:folder,now:last.at,at:start+7200).state == "missing")
+        let history = HealthReport(folder:folder,now:last.at,at:start+30)
+        precondition(history.state == "historical" && history.action == "unknown" && history.frame?.at == start+30)
+        let archived = try store.lookup(at:old.at,now:last.at)
+        precondition(archived == nil)
+        let first = try store.claim(last.at)
+        let second = try HealthHistory(folder,reserving:true).claim(last.at)
+        precondition(first && !second)
+        let staleAdmission = try store.claim(last.at-15)
+        precondition(!staleAdmission)
+        var backlog = HealthBacklog()
+        for row in rows.suffix(61) { backlog.enqueue(row) }
+        precondition(backlog.pending.count == 60 && backlog.pending[0].gap)
+        do {
+            try backlog.drain { _ in throw AgentError.store }
+            fatalError()
+        } catch { precondition(backlog.pending.count == 60) }
+        var flushed = [Int]()
+        backlog.drain { flushed.append($0.at) }
+        precondition(flushed == rows.suffix(60).map(\.at) && backlog.pending.isEmpty)
+        let gentle = analysis.observe(reading(last.at+15))
+        try store.record(gentle)
+        let renewed = try store.claim(gentle.at)
+        precondition(renewed)
+        let mode = try FileManager.default.attributesOfItem(atPath:folder.appendingPathComponent("load-v1.sqlite").path)
+        precondition((mode[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let request = try ToolRegistry.parse(["health","--at",String(start+30),"--json"])
+        precondition(request.1.at == start+30)
+        for args in [["--at","-1"],["--at","2","--days","2"],["--at","1","--at","1"]] {
+            do { _ = try ToolRegistry.parse(["health"]+args+["--json"]); fatalError() }
+            catch { precondition((error as? AgentError)?.code == "invalid_arguments") }
+        }
+    }
+}

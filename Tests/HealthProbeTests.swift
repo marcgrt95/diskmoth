@@ -1,0 +1,194 @@
+import Foundation
+
+/// Called by the synthetic health suite, never against the user's store.
+enum HealthProbeTests {
+    static func run() throws {
+        host()
+        let root = ProjectRoot(scanRoot + "/Worktrees/Probe/test")!
+        let peer = ProjectRoot(scanRoot + "/Worktrees/Probe/peer")!
+        try processes(root,peer)
+        directories(root)
+        try registry(root)
+    }
+
+    private static func host() {
+        let span = UInt64((10 / HealthHost.secondsPerTick).rounded())
+        let old = HealthHost(at:100,continuous:1,ticks:.init(user:UInt32.max,system:5,idle:30,nice:2),
+                             disks:[1:.init(read:500,written:200),2:.init(read:0,written:0)])
+        var now = HealthHost(at:110,continuous:1+span,ticks:.init(user:0,system:6,idle:36,nice:2),
+                             disks:[1:.init(read:1_000,written:400),2:.init(read:500,written:0)])
+        func sample(_ previous: HealthHost? = old) -> HealthSample {
+            var value = HealthSample(at:now.at,free:0)
+            now.interval(since:previous,awake:span,into:&value)
+            return value
+        }
+        precondition(sample(nil).cpu == nil && sample(nil).writePerSecond == nil)
+        precondition(sample().cpu == 25)
+        precondition(abs(sample().readPerSecond! - 100) < 0.001 && abs(sample().writePerSecond! - 20) < 0.001)
+        now.disks[2] = nil
+        now.disks[3] = .init(read:20_000_000,written:0)
+        precondition(sample().writePerSecond == nil && sample().cpu == 25)
+        now.disks = [1:.init(read:10,written:250),2:.init(read:0,written:0)]
+        precondition(sample().readPerSecond == nil)
+        now.continuous += span
+        now.at += 10
+        precondition(sample().elapsed == nil && sample().cpu == nil)
+        now.continuous -= span
+        precondition(sample().elapsed == nil)
+    }
+
+    private static func processes(_ root: ProjectRoot, _ peer: ProjectRoot) throws {
+        var workload = ProcessCounter(started:50,written:0,process:"swift",path:"/bin/swift",parent:10,
+            read:1_000,user:100,system:20,footprint:50_000,processKey:"child",own:true,startedAt:160)
+        var old = workload
+        old.user = 70
+        old.system = 10
+        old.read = 100
+        let wrapper = ProcessCounter(started:40,written:0,process:"daemon",path:"/bin/daemon",parent:8)
+        let agent = ProcessCounter(started:5,written:0,process:"Codex",path:"/Applications/Codex.app/bin/agent",parent:1)
+        let live = HealthJob(id:"S_active",client:"codex",root:root,pid:10,start:40,state:"active",openStep:155,lastStep:155)
+        let finished = HealthJob(id:"S_active",client:"codex",root:root,pid:10,start:40,state:"finished",lastStep:196)
+        let hook = HealthJob(id:"S_hook",client:"codex",root:root,pid:123,start:55,state:"active",openStep:155,lastStep:155)
+        let other = HealthJob(id:"S_other",client:"codex",root:root,pid:124,start:56,state:"active",openStep:155,lastStep:155)
+        var batch = ProcessBatch(current:[8:agent,10:wrapper,19:workload],previous:[19:old],tick:200,since:100,count:4)
+        var attribution = HealthAttribution()
+        func read(_ jobs: [HealthJob]?, _ roots: [Int32:ProjectRoot] = [:]) -> HealthProcess {
+            var value = HealthSample(at:200,free:1,elapsed:10)
+            attribution.apply(batch,to:&value,jobs:jobs,roots:roots,cores:4)
+            precondition(value.processes.count == batch.current.count)
+            precondition(value.unreadable == 4 - batch.current.count)
+            return value.processes.first { $0.pid == 19 }!
+        }
+        let child = read([live,other])
+        precondition(child.cpu == 10 && child.readPerSecond == 90 && child.writePerSecond == 0)
+        precondition(child.footprint == 50_000 && child.sessionID == live.id && child.app == "Codex")
+        precondition(child.lastStepAt == 155 && child.attribution == "session" && child.worktree == "test")
+        let outer = HealthJob(id:"S_outer",client:"codex",root:peer,pid:8,start:5,state:"active")
+        let nested = read([outer,live],[8:peer])
+        precondition(nested.sessionID == live.id && nested.worktree == root.worktree)
+        let shared = HealthJob(id:"S_shared",client:"codex",root:peer,pid:10,start:40,state:"active")
+        let duplicate = HealthJob(id:"S_duplicate",client:"codex",root:root,pid:10,start:40,state:"active")
+        precondition(read([outer,live,shared],[8:peer]).sessionID == nil)
+        precondition(read([live,shared],[19:peer]).sessionID == shared.id)
+        precondition(read([live,duplicate],[19:root]).sessionID == nil)
+        precondition(read([live,shared],[19:root]).sessionID == live.id)
+        batch.current[10] = nil
+        let blocked = read(nil)
+        precondition(blocked.sessionState == nil && blocked.sessionID == nil)
+        precondition(attribution.sessions["child"] == live.id)
+        let stale = HealthJob(id:live.id,client:"codex",root:root,pid:10,start:40,state:"uncertain")
+        precondition(read([stale]).sessionState == nil && attribution.sessions["child"] == live.id)
+        let orphan = read([finished])
+        precondition(orphan.sessionState == "finished" && orphan.sessionID == live.id)
+        let data = try JSONEncoder().encode(orphan)
+        precondition(!String(decoding:data,as:UTF8.self).contains(root.path))
+
+        // A new process with the same PID cannot inherit the prior child's
+        // membership. Lifetime counters require a start inside this interval.
+        batch.current[19] = ProcessCounter(started:60,written:300,process:"node",path:"/bin/node",parent:1,processKey:"new")
+        precondition(read(nil).sessionID == nil && attribution.sessions.isEmpty)
+        let replaced = read([finished])
+        precondition(replaced.cpu == nil && replaced.writePerSecond == nil && replaced.sessionID == nil)
+        batch.current[19] = ProcessCounter(started:120,written:300,process:"node",path:"/bin/node",parent:1,processKey:"newer")
+        precondition(read([]).writePerSecond == 30)
+
+        batch.current[10] = wrapper
+        batch.current[19] = workload
+        var later = live
+        later.registeredAt = 170
+        precondition(read([later]).sessionID == nil)
+        let step = read([hook],[19:root])
+        precondition(step.sessionID == hook.id && step.attribution == "step")
+        let conflict = read([hook,other],[19:root])
+        precondition(conflict.sessionID == nil && conflict.attribution == "ambiguous")
+        precondition(read([hook],[19:peer]).sessionID == nil)
+        precondition(read([hook],[10:root]).attribution == "ancestor")
+        precondition(read([live],[19:peer]).attribution == "ambiguous")
+        workload.startedAt = 140
+        workload.read = 1
+        batch.current[19] = workload
+        precondition(read([hook],[19:root]).sessionID == nil && read([]).readPerSecond == nil)
+        batch.current[10] = ProcessCounter(started:51,written:0,process:"Claude",path:"",parent:1)
+        precondition(read([live]).sessionID == nil && read([]).app.isEmpty)
+        batch.current[10] = ProcessCounter(started:49,written:0,process:"Claude",path:"",parent:1)
+        precondition(read([hook],[19:root]).sessionID == nil && read([]).app == "Claude")
+        batch.current[19] = ProcessCounter(started:50,written:0,process:"",path:"",parent:1)
+        precondition(read([]).process.isEmpty)
+        precondition(ProcessCounter.application("tool","/tmp/demo/.codex/worktrees/demo/bin/tool").isEmpty)
+    }
+
+    private static func directories(_ root: ProjectRoot) {
+        let counter = ProcessCounter(started:5,written:0,process:"node",path:"/bin/node",parent:1,own:true)
+        var batch = ProcessBatch()
+        for pid: Int32 in 10...209 { batch.current[pid] = counter }
+        var directories = HealthDirectories()
+        var probes = Set<Int32>()
+        let roots = directories.read(batch,writers:[],at:100,cwd:{ pid in
+            probes.insert(pid)
+            return pid == 10 || pid == 11 ? root.path : nil
+        },start:{ $0 == 10 ? "5" : "6" })
+        precondition(roots.count == 1 && roots[10]?.name == "Probe" && probes.count == HealthDirectories.budget)
+        batch.previous = batch.current
+        let next = directories.read(batch,writers:[],at:105,cwd:{ pid in
+            precondition(pid == 10 || !probes.contains(pid))
+            return nil
+        })
+        precondition(next.isEmpty)
+        var rotation = HealthDirectories()
+        var many = ProcessBatch()
+        for pid: Int32 in 1...65 { many.current[pid] = counter }
+        many.previous = many.current
+        many.current[65]?.user = 200
+        many.current[64]?.read = 900
+        many.current[63] = ProcessCounter(started:5,written:800,process:"node",path:"/bin/node",parent:1,own:true)
+        let one = rotation.read(many,writers:[],at:100,cwd:{ _ in root.path },start:{ _ in "5" })
+        precondition(one.count == 64 && rotation.skipped == 1)
+        precondition(one[65] != nil && one[64] != nil && one[63] != nil)
+        let two = rotation.read(many,writers:[],at:105,cwd:{ _ in root.path },start:{ _ in "5" })
+        precondition(two.count == 64 && rotation.skipped == 1 && Set(one.keys).union(two.keys).count == 65)
+        let writer = Writer(pid:1,process:"node",app:"",written:100,cwd:root.path)
+        let all = rotation.read(many,writers:[writer],at:110,cwd:{ _ in root.path },start:{ _ in "5" })
+        precondition(all.count == 65 && rotation.skipped == 0)
+    }
+
+    private static func registry(_ root: ProjectRoot) throws {
+        guard let folder = Archive.testLocation, Archive.permitsTestConfirmation(paths:[root.path]) else { fatalError() }
+        let location = folder.appendingPathComponent("probe-" + UUID().uuidString)
+        let archive = try Archive(location)
+        let db = try AgentStore(archive.folder,write:true)
+        try FileManager.default.createDirectory(atPath:root.path,withIntermediateDirectories:true)
+        let stamp = DirectoryStamp.read(root.path)!
+        try db.run("""
+            INSERT INTO sessions(id,client,state,startedAt,heartbeatAt,ownerDigest,pid,processStart)
+            VALUES('S_fixture','codex','active',50,100,'test',42,'888')
+            """)
+        try db.run("INSERT INTO session_roots(sessionID,canonicalPath,device,inode) VALUES('S_fixture',?,?,?)",
+                   [root.path,String(stamp.device),String(stamp.inode)])
+        try db.run("INSERT INTO runs(id,sessionID) VALUES('R_fixture','S_fixture')")
+        let extraRoot = try db.run("INSERT OR IGNORE INTO session_roots SELECT * FROM session_roots")
+        let extraRun = try db.run("INSERT OR IGNORE INTO runs(id,sessionID) VALUES('R_another','S_fixture')")
+        precondition(extraRoot == 0 && extraRun == 0)
+        try db.run("INSERT INTO run_steps(stepID,runID,basis,startedAt) VALUES('step','R_fixture','hook',60)")
+        func read(_ time: Int, tracking: Set<String> = []) throws -> [HealthJob] {
+            try HealthJob.read(db,at:time,tracking:tracking)
+        }
+        let job = try read(150).first!
+        precondition(job.openStep == 60 && job.lastStep == 60 && job.start == 888)
+        try db.run("UPDATE run_steps SET startedAt=49")
+        let registering = try read(150)
+        precondition(registering.first?.openStep == 49)
+        try db.run("UPDATE run_steps SET startedAt=10")
+        let delayed = try read(150)
+        precondition(delayed.first?.openStep == nil && delayed.first?.lastStep == nil)
+        let stale = try read(400)
+        precondition(stale.first?.state == "uncertain")
+        try db.run("UPDATE run_steps SET endedAt=101")
+        try db.run("UPDATE sessions SET endedAt=110,state='succeeded'")
+        let untracked = try read(150)
+        let tracked = try read(150,tracking:["S_fixture"])
+        precondition(untracked.isEmpty && tracked.first?.state == "finished" && tracked.first?.lastStep == 101)
+        try db.run("UPDATE session_roots SET inode='0'")
+        let moved = try read(150,tracking:["S_fixture"])
+        precondition(moved.isEmpty)
+    }
+}

@@ -131,7 +131,7 @@ def main():
         binary = HOME/"Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
         info = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())
         if (info.get("CFBundleIdentifier") != "io.github.marcgrt95.diskmoth" or snapshot.exists()
-                or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2")):
+                or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2","5.0")):
             raise SystemExit("App-Version oder Sicherung prüfen.")
         if PLIST.exists() or PLIST.is_symlink() or TARGET.is_symlink():
             raise SystemExit("Bestehenden Worker und bisherige Version prüfen.")

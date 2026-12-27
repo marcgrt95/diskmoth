@@ -12,6 +12,12 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
     private var ready = false
     private var previewActive = false
     private var previewing = false
+    private var loadFrames = [HealthFrame]()
+    private var sentLoad = Set<Int>()
+    private var loadFailed = false
+    private var loadExpanded = false
+    private var lastStale = true
+    private var menuLoad = Archive.testLocation == nil && UserDefaults.standard.bool(forKey:"showSystemLoad")
     private var sentScan: Int?
     private var sentResidue: String?
     private var status: NSStatusItem!
@@ -28,7 +34,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         symbol?.accessibilityDescription = "DiskMoth"
         status.button?.image = symbol ?? NSImage(systemSymbolName: "internaldrive", accessibilityDescription: "DiskMoth")
         status.button?.target = self
-        status.button?.action = #selector(show)
+        status.button?.action = #selector(showFromMenu)
         status.button?.toolTip = "DiskMoth"
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -61,6 +67,13 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         do {
             let archive = try Archive()
             let monitor = Monitor(archive: archive) { [weak self] in self?.refresh($0) }
+            monitor.onHealth = { [weak self] frames, failed in
+                guard let self else { return }
+                self.loadFrames = frames
+                self.loadFailed = failed
+                self.updateMenu()
+                self.sendLoad()
+            }
             monitor.confirmMerge = { [weak self] in self?.confirmMerge($0) ?? false }
             monitor.confirmSteps = { [weak self] in self?.confirmSteps($0) ?? false }
             monitor.confirmStack = { [weak self] in self?.confirmStack($0,mode:$1) ?? false }
@@ -132,11 +145,33 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         }
     }
 
+    @objc private func showFromMenu() {
+        show()
+        if menuLoad && ready && board.pendingDialogs.isEmpty {
+            web.evaluateJavaScript("window.storageHealth()")
+        }
+    }
+
+    private func sendLoad() {
+        guard ready, canShowPreview else { return }
+        let panel = HealthPanel(loadFrames,known:sentLoad,expanded:loadExpanded,menu:menuLoad,
+                                saveFailed:loadFailed,now:epoch())
+        guard let data = try? JSONEncoder().encode(panel), let payload = String(data:data,encoding:.utf8) else { return }
+        lastStale = panel.stale
+        sentLoad = Set(panel.order)
+        web.callAsyncJavaScript("window.storageLoad(JSON.parse(payload))",
+            arguments:["payload":payload],in:nil,in:.page) { [weak self] result in
+            if case .failure = result { self?.sentLoad = [] }
+        }
+    }
+
     @objc private func show() {
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         monitor?.setWatching(true)
+        monitor?.setHealthVisible(loadExpanded)
         sendState()
+        sendLoad()
         sendScan(force: false)
     }
 
@@ -153,8 +188,21 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         monitor?.setWatching(false)
     }
 
-    func windowDidMiniaturize(_ notification: Notification) { endPreview() }
-    func applicationDidHide(_ notification: Notification) { endPreview() }
+    func windowDidMiniaturize(_ notification: Notification) { pauseDetails() }
+    func applicationDidHide(_ notification: Notification) { pauseDetails() }
+    func windowDidDeminiaturize(_ notification: Notification) { resumeDetails() }
+    func applicationDidUnhide(_ notification: Notification) { resumeDetails() }
+
+    private func pauseDetails() {
+        endPreview()
+        monitor?.setHealthVisible(false)
+    }
+
+    private func resumeDetails() {
+        guard canShowPreview else { return }
+        monitor?.setHealthVisible(loadExpanded)
+        sendLoad()
+    }
 
     private var canShowPreview: Bool {
         window.isVisible && !window.isMiniaturized && !NSApp.isHidden
@@ -172,8 +220,12 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true
+        loadExpanded = false
+        monitor?.setHealthVisible(false)
         sentResidue = nil
+        sentLoad = []
         sendState()
+        sendLoad()
         sendScan(force: true)
     }
 
@@ -205,6 +257,18 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
             status.button?.title += " •"
             tip += dm("\nÖffne DiskMoth, um die Auswahl zu bestätigen.")
         }
+        if let latest = loadFrames.last, (0...HealthHistory.freshness).contains(epoch() - latest.at) {
+            var readings: [String] = []
+            if let cpu = latest.cpu { readings.append("CPU \(Int(cpu.rounded())) %") }
+            if let used = latest.ram, let total = latest.total, total > 0 {
+                readings.append("RAM \(Int((100 * Double(used) / Double(total)).rounded())) %")
+            }
+            if !readings.isEmpty {
+                let text = readings.joined(separator:" · ")
+                tip += "\n" + text
+                if menuLoad { status.button?.title += " · " + text }
+            }
+        }
         status.button?.toolTip = tip
     }
 
@@ -213,6 +277,8 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         if next.stacks?.active != nil, board.stacks?.active == nil { window?.closePreview() }
         board = next
         updateMenu()
+        let stale = loadFrames.last.map { !(0...HealthHistory.freshness).contains(epoch() - $0.at) } ?? true
+        if stale != lastStale { sendLoad() }
         sendState()
     }
 
@@ -488,6 +554,17 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
               let action = body["action"] as? String else { return }
         let value = body["value"]
         switch action {
+        case "healthView":
+            guard let enabled = value as? Bool else { return }
+            loadExpanded = enabled
+            monitor?.setHealthVisible(enabled)
+            sendLoad()
+        case "healthMenu":
+            guard let enabled = value as? Bool, window.isVisible else { return }
+            menuLoad = enabled
+            if !testing { UserDefaults.standard.set(enabled,forKey:"showSystemLoad") }
+            updateMenu()
+            sendLoad()
         case "openPending","declinePending":
             guard message.webView === web, window.isKeyWindow, NSApp.isActive, let id = value as? String,
                   board.pendingDialogs.contains(where:{ $0.id == id && $0.expiresAt > epoch() }) else { return }
