@@ -74,8 +74,8 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stack-windo
             time.sleep(5)
             return seen()
         finally: process.terminate(); process.wait(30)
-    # Right after the start the app still refreshes its evidence and refuses. A person would click again.
-    press = "if(document.querySelector('.piles [role=progressbar]')){clearInterval(window.pick);return;}if(Date.now()-(window.last||0)<900)return;const b=document.querySelector('[data-action=%s]');if(!b||b.disabled)return;window.last=Date.now();b.click();"
+    # A single click must survive the initial inventory refresh.
+    press = "const b=document.querySelector('[data-action=%s]');if(!b||b.disabled)return;clearInterval(window.pick);b.click();"
 
     def task(tree,name):
         start = subprocess.run(["/bin/bash","-c",'exec "$@" 3>&1 1>&2',"x",app,"agent","session","start","--root",tree,

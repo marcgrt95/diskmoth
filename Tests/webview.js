@@ -696,8 +696,17 @@ async function run(browser, name) {
     await page.click('[data-action=stackKeep][data-keep="5"]');
     assert.deepEqual(await last(),{action:'stackKeep',value:{id:'st_a',keep:5}});
     await update({...state,stacks:piles});
-    await page.click('[data-action=stackRun]');
+    // No bridge response yet. The click itself must acknowledge the request exactly once.
+    assert.deepEqual(await page.evaluate(()=>{
+      const b=document.querySelector('[data-action=stackRun]'), before=window.sent.length;
+      b.click(); b.click();
+      return [b.disabled,b.textContent,b.getAttribute('aria-busy'),window.sent.length-before];
+    }),[true,'Prüfung läuft …','true',1]);
+    assert.match(await page.innerText('#feedback'),/bereitet den Dialog vor/);
     assert.deepEqual(await last(),{action:'stackRun',value:'st_a'});
+    await update({...state,stacks:piles,stackPreparing:'st_a'});
+    assert(await page.isDisabled('[data-action=stackRun]'));
+    await update({...state,stacks:piles});
     await page.click('[data-action=stackLater]');
     assert.deepEqual(await last(),{action:'stackLater',value:'st_a'});
     await page.click('[data-action=stackPick]');

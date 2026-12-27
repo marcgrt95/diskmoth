@@ -802,7 +802,7 @@ final class StackDesk {
         // A rule that changed in between has already said why.
         guard state.message == nil else { return }
         let missed = read { self.missed }
-        state.message = missed ? dm("Nichts gelöscht. DiskMoth konnte den Löschdialog nicht öffnen, weil das Fenster nicht im Vordergrund war. Hol DiskMoth nach vorn und klicke noch einmal auf Löschen."):words
+        state.message = missed ? dm("DiskMoth konnte den Dialog nicht öffnen. Nichts gelöscht."):words
         state.messageCalm = !missed
     }
 
