@@ -54,7 +54,9 @@ struct HealthFrame: Codable {
             else if evidence.count == 1 { attribution = evidence.first }
             else { attribution = "cwd" }
             if kind == "session" {
-                name = [first.app, first.project, String(key.suffix(8))]
+                // A CLI wrapper may belong to Terminal, or even DiskMoth.
+                // Keep the registered client separate from the observed app.
+                name = [first.sessionClient ?? first.app, first.project, String(key.suffix(8))]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             } else { name = key }
             cpu = Self.sum(members.compactMap(\.cpu)).map { min(100, $0) }

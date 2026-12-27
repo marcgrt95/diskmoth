@@ -36,7 +36,24 @@ with tempfile.TemporaryDirectory(prefix="diskmoth-load.", dir="/private/tmp") as
               document.body.append('NATIVE-LOAD-OK');"""},
         {"text": str(output)}, {"quit": True}
     ]))
-    subprocess.run([binary, "--skript", script],check=True,timeout=60)
+    # Exercise the real session owner and its child across several samples.
+    # Only the artificial project, never a user's checkout, may be attributed.
+    tree = root/"Documents/Code-Projekte/sample-load"
+    tree.mkdir(parents=True)
+    (tree/"out").mkdir()
+    os.environ.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    subprocess.run(["git", "init", "-q", tree], check=True)
+    subprocess.run(["git", "-C", tree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "test", "--allow-empty"], check=True)
+    with subprocess.Popen([binary, "--skript", script]) as window:
+        time.sleep(3)
+        job = subprocess.run([binary, "messen", "--wait", "1", "--client", "codex",
+                              "--task", "smoke", "--pfad", tree/"out", "--json", "--",
+                              sys.executable, "-c", "import time; time.sleep(16)", "private-argument-marker"],
+                             cwd=tree, capture_output=True, timeout=50)
+        assert window.wait(timeout=45) == 0
+    assert job.returncode == 0, job.stderr[:256]
+    session = json.loads(job.stdout)["data"]["sessionID"]
     assert "NATIVE-LOAD-OK" in output.read_text()
     assert (home/"load-v1.sqlite").is_file()
     report = cli("health")
@@ -48,6 +65,11 @@ with tempfile.TemporaryDirectory(prefix="diskmoth-load.", dir="/private/tmp") as
     old = cli("health","--at",str(at))["load"]
     assert old["state"] == "historical" and old["sample"]["at"] == at and old["advice"] == "unknown"
     assert old["sample"]["groups"] and old["sample"]["cpu"] == current["cpuPercent"]
+    groups = old["sample"]["groups"]
+    assert any(g["kind"] == "session" and g["sessionID"] == session and g["count"] >= 2 and
+               g["attribution"] == "session" and g["name"].startswith("Codex · ") for g in groups)
+    assert any(g["kind"] == "project" and g["name"] == tree.name for g in groups)
+    assert "private-argument-marker" not in json.dumps(old)
     assert cli("health","--at","0")["load"]["state"] == "missing"
     assert cli("preflight")["load"]["at"] == at
     for protocol in ("2025-06-18", "2025-11-25"):

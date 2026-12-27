@@ -32,6 +32,7 @@ struct HealthProcess: Codable {
     var project: String?
     var worktree: String?
     var sessionID: String?
+    var sessionClient: String?
     var sessionState: String?
     var attribution: String?
     var cpu: Double?
@@ -335,6 +336,7 @@ struct HealthAttribution {
                 item.project = job.root.name
                 item.worktree = job.root.worktree
                 item.sessionID = job.id
+                item.sessionClient = job.client.capitalized
                 item.sessionState = job.state
                 item.attribution = evidence
                 item.lastStepAt = job.lastStep

@@ -58,6 +58,7 @@ struct HealthTests {
         }
         var a = worker(1), b = worker(2)
         b.cpu = nil
+        b.sessionClient = "Claude"
         a.writePerSecond = 123
         var other = worker(3,"B")
         other.app = "Claude"
@@ -80,6 +81,7 @@ struct HealthTests {
         precondition(analysis.observe(sample).groups.first { $0.name == "Codex" }?.writtenBytes == nil)
         precondition(analysis.observe(reading(sample.at+15,cpu:84)).advice == "watch")
         precondition(frame.groups.filter { $0.kind == "session" }.count == 2)
+        precondition(frame.groups.first { $0.sessionID == b.sessionID }?.name.hasPrefix("Claude · ") == true)
         precondition(frame.groups.first { $0.kind == "project" && $0.name == "B" }?.attribution == "ambiguous")
         let data = String(decoding:try JSONEncoder().encode(frame),as:UTF8.self)
         precondition(!data.contains("processKey") && !data.contains("pid") && !data.contains("key-"))
