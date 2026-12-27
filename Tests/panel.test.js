@@ -67,6 +67,10 @@ vm.runInContext(`
     assert.equal(compassSpark(),'');
     assert(!systemPage().includes('DiskMoth konnte die APFS-Volumes nicht abfragen.'));
     assert(systemPage().includes('Scans · 0'));
+    for (const [access, color, label] of [[undefined, '', 'nicht geprüft'], [false, 'bad', 'fehlt'], [true, 'ok', 'aktiv']]) {
+      board.freshness.fullDiskAccess = access;
+      assert(systemPage().includes('Festplattenvollzugriff</span><strong class="' + color + '">' + label + '</strong>'));
+    }
     assert(projectsPage().includes('class="primary" data-action="workspace-add"'));
     const quiet={...fresh,scanAt:10,scanning:false,free:17e9,total:256e9,
       freshness:{scanAt:10,scanComplete:true,pulseAge:1},

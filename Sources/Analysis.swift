@@ -619,8 +619,25 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
     return result
 }
 
-func fullDiskAccess() -> Bool {
-    access(NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db", R_OK) == 0
+// Only the running monitor tests its own effective access. Neither stat/access nor
+// an empty list of denied paths tells us whether an actual open would succeed.
+enum DiskAccessProbe {
+    static func measure() -> Bool? {
+        let env = ProcessInfo.processInfo.environment
+        guard scanRoot == dataRoot, env["DISKMOTH_HOME"] == nil, env["DISKMOTH_WURZEL"] == nil else { return nil }
+        return probe("/Library/Application Support/com.apple.TCC/TCC.db", owner: 0)
+    }
+
+    static func probe(_ path: String, owner: uid_t) -> Bool? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard fd >= 0 else { return failure(errno) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == owner, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return true // No contents read.
+    }
+
+    static func failure(_ code: Int32) -> Bool? { code == EPERM ? false : nil }
 }
 
 func freshness(archive: Archive, pulses: [Pulse], now: Int = epoch(), events: Bool? = nil) -> Freshness {
@@ -641,21 +658,14 @@ func freshness(archive: Archive, pulses: [Pulse], now: Int = epoch(), events: Bo
     }
     if let end = pulses.last, now - end.at > 180 { gap += now - max(end.at, now - 7_200) }
     let changed = latest.flatMap { new in previous.map { coverageChanges(after: new, before: $0) } } ?? []
-    let whole = latest?.root == nil
+    let monitor = archive.owner()
     return Freshness(pulseAt: pulses.last?.at, pulseAge: pulses.last.map { now - $0.at },
-                     measuring: archive.owner() != nil,
+                     measuring: monitor != nil,
                      scanAt: latest?.at, scanAge: latest.map { now - $0.at },
                      scanSeconds: latest.map { $0.at - $0.from }, scanComplete: latest.map { !$0.incomplete } ?? false,
                      denied: latest?.accessDeniedCount ?? 0, blocked: latest?.blocked.map(\.path) ?? [],
                      skipped: latest?.skipped ?? [],
-                     fullDiskAccess: whole ? latest.map { scan in
-                         !scan.denied.contains { item in
-                             item.kind == nil && !item.isSkipped && (
-                                 item.path.hasSuffix("/Library/Application Support/com.apple.TCC")
-                                     || item.path.hasSuffix("/Library/Application Support/MobileSync")
-                             )
-                         }
-                     } : nil,
+                     fullDiskAccess: monitor.flatMap { archive.diskAccess(for: $0) },
                      accessChanged: Array(changed.prefix(12)), scans: dates.count, historyFrom: pulses.first?.at,
                      archiveBytes: archive.size(), gapSeconds: gap, events: events)
 }

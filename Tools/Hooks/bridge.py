@@ -416,6 +416,22 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
     turns = {k:v for k,v in turns.items() if now - v["at"] < 86400}
     group = hashed(principal,turn)
     previous = turns.get(group)
+    if event == "SessionEnd":
+        # A session notification is a fallback, never the beginning of a turn.
+        # Codex normally omits turn_id here, even after an acknowledged Stop.
+        if not turn:
+            if not sid:
+                return
+            matches = [(k, v) for k, v in turns.items()
+                       if not v.get("ended") and (k == group or v.get("principal") == principal)]
+            if len(matches) != 1:
+                return
+            group, previous = matches[0]
+            if previous.get("ambiguous") or not previous.get("roots"):
+                return
+        # A specific turn with a lost start still belongs in the delivery audit.
+        if previous and (previous.get("ended") or not previous.get("roots")):
+            return
     if not previous or (phase == "begin" and not turn):
         state = dict(id=hashed(group,turn or uuid.uuid4().hex),roots=[],seq=0,
                      ambiguous=bool(not sid or (not turn and previous and not previous.get("ended"))))
@@ -424,8 +440,10 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples):
     state.update(at=now,seq=state["seq"]+1)
     if phase == "end":
         state["ended"] = True
-    if phase == "end":
+        state.pop("principal", None)
         current = state["roots"] or current
+    elif turn and not state.get("ended"):
+        state["principal"] = principal
     state["roots"] = list(dict.fromkeys(state["roots"] + current))[:12]
     turns[group] = state
     if len(encode(turns)) > 1048576:

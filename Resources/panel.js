@@ -3502,7 +3502,7 @@ function systemPage() {
       <p class="hint">${translateUI("{0}DiskMoth scannt stündlich. Ändert sich der freie Platz, startet der Scan früher.", (f.scanAt && timing ? timing + '. ' : ''))}</p></div>
     <div class="card"><span class="label">${translateUI("Dateisystemereignisse")}</span><strong class="${f.events ? 'ok' : 'bad'}">${f.events ? translateUI("aktiv") : translateUI("nicht aktiv")}</strong>
       <p class="hint">${translateUI("Ändert sich der freie Platz um mindestens 1 GB, misst DiskMoth die zuletzt geänderten Ordner erneut.")}</p></div>
-    <div class="card"><span class="label">${translateUI("Festplattenvollzugriff")}</span><strong class="${f.fullDiskAccess === false ? 'bad' : 'ok'}">${f.fullDiskAccess === false ? translateUI("fehlt") : f.fullDiskAccess ? translateUI("aktiv") : translateUI("nicht geprüft")}</strong>
+    <div class="card"><span class="label">${translateUI("Festplattenvollzugriff")}</span><strong class="${f.fullDiskAccess === false ? 'bad' : f.fullDiskAccess === true ? 'ok' : ''}">${f.fullDiskAccess === false ? translateUI("fehlt") : f.fullDiskAccess ? translateUI("aktiv") : translateUI("nicht geprüft")}</strong>
       <p class="hint">${f.scanAt && Number.isFinite(f.denied) ? `${translateUI("Nicht lesbare Pfade beim letzten Scan ·")} ` + f.denied + '. ' : ''}${button(translateUI("Einstellungen öffnen"), 'privacy')}</p></div>
     <div class="card"><span class="label">${translateUI("Verlauf")}</span><strong>${fmt(f.archiveBytes)}</strong>
       <p class="hint">${translateUI("{0}DiskMoth speichert Messpunkte für 7 Tage und ausgewählte Scans für 14 Tage. Zusammen belegen sie höchstens 60 MiB.", (history ? history + '. ' : ''))}</p></div></div>
