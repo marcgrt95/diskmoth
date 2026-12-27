@@ -6,12 +6,52 @@ struct HealthTests {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
         let archive = try Archive(folder)
+        try rules(archive)
         try diskAccess(archive)
         try HealthProbeTests.run()
         try analysis()
         alerts()
         try history(archive.folder)
         print("Health checks passed")
+    }
+
+    private static func rules(_ archive: Archive) throws {
+        let path = scanRoot+"/Documents/Code-Projekte/Demo"
+        try FileManager.default.createDirectory(atPath:path,withIntermediateDirectories:true)
+        let stamp = DirectoryStamp.read(path)!
+        let moved = SessionLock(path:"/missing",code:"session_uncertain",id:"m",movedDevice:stamp.device,movedInode:String(stamp.inode))
+        let mixed = SessionLock(path:"/a/b",code:"mixed_parent",id:"p")
+        let locks = [mixed,moved,SessionLock(path:"/Ä/Kit",code:"keep",id:"k"),
+                     SessionLock(path:"/a/b/dev",code:"keep",id:"d"), SessionLock(path:path,code:"keep",id:"t")]
+        for list in [locks,Array(locks.reversed()),locks+[SessionLock(path:"/",code:"keep",id:"root")]] {
+            let rule = RuleIndex(locks:list), merge = RuleIndex(locks:list,merge:true)
+            for target in ["/","/A","/a","/a/b","/a/b/tmp","/a/b/Dev/1","/ä/kit","/Ä/kitten","/A\u{308}/kit/files",path+"/x","/unknown"] {
+                precondition(rule.match(target)?.id == list.first(where: { $0.covers(target) })?.id)
+                let key = folded(target)
+                let slow = list.first { lock in
+                    let root = folded(lock.path)
+                    return lock.code != "mixed_parent" && isUnder(key,root) || isUnder(root,key) ||
+                        lock.movedDevice != nil && lock.covers(target)
+                }
+                precondition(merge.match(target,mergePath:key)?.id == slow?.id)
+            }
+        }
+        let siblings = (0..<5000).map { "/x/\($0)/keep" }
+        let scope = RuleIndex(siblings,both:true)
+        for i in 0..<5000 {
+            precondition(scope.contains("/x/\(i)") && !scope.contains("/x/\(i)/other"))
+        }
+        precondition(Monitor.scanDelay(duration:2) == 300 && Monitor.scanDelay(duration:100) == 600)
+        let file = path+"/sample"
+        try Data(count:300000).write(to:URL(fileURLWithPath:file))
+        let entry = TwinIndex.File.read(file)!, book = HashBook(archive)
+        let quick = String(repeating:"ab",count:32)
+        book.note(entry,quick,sample:true)
+        book.save()
+        let next = HashBook(archive)
+        precondition(next.digest(entry,sample:true) == quick && next.digest(entry) == nil)
+        try Data(count:300001).write(to:URL(fileURLWithPath:file))
+        precondition(next.digest(TwinIndex.File.read(file)!,sample:true) == nil)
     }
 
     private static func diskAccess(_ archive: Archive) throws {

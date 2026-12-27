@@ -28,7 +28,7 @@ struct TracePanel: Codable {
         var st = stat()
         let queueStamp = lstat(directory.path,&st) == 0 ? "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)":"none"
         let last = try db.scalar("SELECT max(rowid) FROM hook_events") ?? "0"
-        let version = digest([last,queueStamp,String(now/60)])
+        let version = digest([last,queueStamp,String(now/60),runs.prefix(8).map { String($0.revision) }.joined(separator:",")])
         let health: String
         if let previous, previous.healthRevision == version { health = previous.health }
         else { health = try String(decoding:jsonBytes(db.health(days:7,now:now)),as:UTF8.self) }

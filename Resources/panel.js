@@ -812,11 +812,61 @@ const spTraceLabels = {descendant:translateUI("Ausgabe im Unterordner"),director
 const spTraceLabel = k=>spTraceLabels[k] || translateUI("offen");
 const traceStats = entries=>`<div class="sp-stats">${entries.map(([a,b])=>`<div><span>${esc(a)}</span><strong>${esc(b)}</strong></div>`).join('')}</div>`;
 const traceAgentButton = type=>button(translateUI("Agentensicht"),'trace-agent',type,'small sp-agent');
+const trackingCopy = {
+  recent:translateUI("Werkzeugaktivität in den letzten 5 Minuten"),
+  idle:translateUI("Seit über 5 Minuten keine Werkzeugaktivität"),
+  heartbeat:translateUI("Kontakt bestätigt, kein neuer Schritt"),
+  uncertain:translateUI("Kontakt unklar"),
+  orphan:translateUI("Möglicherweise verwaist"),
+  steps:translateUI("{0} von {1} erfassten Werkzeugschritten beendet"),
+  last:translateUI("Letztes Werkzeugsignal um {0}"),
+  since:translateUI("Erfassung seit dem App-Update {0}"),
+  history:translateUI("Die letzten {0} Tage"),
+  ok:translateUI("Alle Phasen zugestellt"),
+  partial:translateUI("Der Ablauf ist nur teilweise belegt"),
+  baseline:translateUI("Für einzelne Schritte fehlt eine eindeutige Ausgangsmessung"),
+  failing:translateUI("Zustellung fehlgeschlagen"),
+  silent:translateUI("Noch keine Signale"),
+  pending:translateUI("Zustellung steht aus"),
+  legacy:translateUI("Sitzung ohne Schrittprotokoll"),
+  counts:translateUI("{0} von {1} bestätigt, {2} Fehler, {3} ausstehend"),
+  unknown:translateUI("Erfassung unklar"),
+  open:translateUI("Offene Werkzeugaufrufe: {0}"),
+  missing:translateUI("Offene Aufgaben ohne Schrittmeldungen: {0}"),
+  started:translateUI("Nur der Start wurde erfasst"),
+  gap:translateUI("Die Erfassung begann während der Aufgabe. Der Verlauf vor dem ersten erfassten Schritt fehlt.")
+};
+const trackingText = (key,...values)=>(Object.hasOwn(trackingCopy,key)?trackingCopy[key]:trackingCopy.unknown)
+  .replace(/\{(\d+)\}/g,(_,i)=>values[i]);
+function taskTracking(t) {
+  if (!t) return '';
+  const lines=t.activity==='open'?[]:[trackingText(({orphan_candidate:'orphan',heartbeat_only:'heartbeat'})[t.activity] || t.activity)];
+  if (t.steps) lines.push(trackingText('steps',t.completed,t.steps));
+  if (t.open) lines.push(trackingText('open',t.open));
+  if (t.lastToolAt) lines.push(trackingText('last',stamp(t.lastToolAt)));
+  if (t.capture==='partial') lines.push(trackingText('partial'));
+  if (t.capture==='joined_mid_task') lines.push(trackingText('gap'));
+  if (t.capture==='started') lines.push(trackingText('started'));
+  if (t.capture==='heartbeat_only') lines.push(trackingText('legacy'));
+  return '<span class="path">'+lines.map(esc).join(' · ')+'</span>';
+}
+function hookWindow(h) {
+  const w=h.sinceUpdate;
+  if (!w) return '';
+  if (!w.clients) return '<p class="hint">'+esc(trackingText('unknown'))+'</p>';
+  return '<h3>'+esc(trackingText('since',stamp(w.since)))+'</h3>'+w.clients.map(c=>
+    '<div class="sp-line"><div><b>'+(c.client==='codex'?'Codex':'Claude')+'</b> · '+
+    esc(trackingText(c.state==='partial' && c.allPhases && c.baselineMissing>0 &&
+      c.baselineMissing===c.partial?'baseline':c.state))+'<p>'+esc(trackingText('counts',c.acknowledged,c.received,c.errors,c.pending))+'</p>'+
+    (c.withoutSteps?'<p class="hint">'+esc(trackingText('missing',c.withoutSteps))+'</p>':'')+'</div></div>').join('')+
+    '<h3>'+esc(trackingText('history',h.days))+'</h3>';
+}
 function traceHealth() {
   const h = traceParse(board.traces?.health), d = h?.decision;
   if (!d) return '';
   const rate = (n,m)=>m>0 ? whole.format(100*n/m)+' %':translateUI("Keine Quote");
   return `<section class="sp-readout"><div class="strip"><h2>${translateUI("Messqualität")}</h2>${traceAgentButton('health')}</div>
+    ${hookWindow(h)}
     <p class="hint">${translateUI("Zeitraum in Tagen · {0} · {1}", (h.days), (esc(d.summary)))}</p>
     ${traceStats([[translateUI("Zugestellt"),rate(d.acknowledged,d.queued)],[translateUI("Ziel belegt"),rate(d.exact,d.expectedOutputs)],[translateUI("Geteilt"),d.shared],[translateUI("Ohne Ausgabe"),d.noOutput]])}
     <p class="hint">${d.queued==null?translateUI("Kein vollständiges Zustellprotokoll."):esc(d.acknowledged+` ${translateUI("von")} `+d.queued+` ${translateUI("Meldungen bestätigt.")}`)}
@@ -1188,8 +1238,8 @@ function taskPanel() {
   return `<section class="card task-panel">
     ${sessions.length ? `<h2>${translateUI("Offene Aufgaben · {0}", (sessions.length))}</h2>
       ${sessions.map(s => `<div class="task-row"><div><b>${esc(s.project)}</b> · ${esc(s.worktree ?? translateUI("Hauptordner"))}
-        <span class="path">${translateUI("{0} · {1} · Letzter Kontakt {2}", (esc(s.client)), (esc(s.task)), (stamp(s.heartbeat,contact)))}</span></div>
-        <span class="pill">${translateUI("{0} · geschützt", (s.state === 'active' ? translateUI("Aktiv") : translateUI("Kontakt unklar")))}</span></div>`).join('')}` : ''}
+        <span class="path">${translateUI("{0} · {1} · Letzter Kontakt {2}", (esc(s.client)), (esc(s.task)), (stamp(s.heartbeat,contact)))}</span>${taskTracking(s.tracking || {activity:s.state==='active'?'heartbeat_only':'uncertain'})}</div>
+        <span class="pill">${translateUI("geschützt")}</span></div>`).join('')}` : ''}
     ${reviews.length ? `<h2>${translateUI("Offene Abnahmen · {0}", (reviews.length))}</h2>
       <p class="hint">${translateUI("Du schließt nur die Abnahme dieser Version ab. Danach prüft DiskMoth erneut, ob du sie löschen kannst.")}</p>
       ${reviews.map(r => `<div class="task-row"><div><b>${esc(r.purpose)}</b> · ${esc(r.kind)} · ${stamp(r.at,contact)}

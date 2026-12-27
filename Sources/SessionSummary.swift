@@ -201,9 +201,11 @@ extension StorageService {
                  WHERE s.endedAt IS NULL AND (? IS NULL OR s.project=? OR s.projectID=?) ORDER BY s.startedAt DESC,s.id
                 """,[args.project,args.project,args.project])
             let sessions = try rows.map(SessionRecord.init)
+            let counts = try db.toolCounts()
             return try AgentResponse(page(sessions,request:args,binding:digest(["sessions",try encoded(rows)] + sessions.map { $0.status(now) }),token:token) {
                 item in
                 var report = item.report(now)
+                report["tracking"] = try jsonValue(TaskActivity(state:item.status(now),quiet:item.quietAt,now:now,counts:counts[item.id]))
                 if item.status(now) == "uncertain" {
                     let check = try db.rows("SELECT blocker,lastCheckedAt,nextCheckAt FROM contact_checks WHERE sessionID=? AND lastCheckedAt>=?",
                         [item.id,String(item.heartbeat)]).first

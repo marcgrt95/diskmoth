@@ -168,6 +168,16 @@ final class TwinIndexer {
     private var candidates: [[TwinIndex.File]]?
     /// Short looks of this scan. Without them a portion could spend its time on the same looks again.
     private var looks = [String:String]()
+    // Pace only automatic comparisons. No sleep in user-requested checks or merge verification.
+    var automatic = false
+    private var nextRead = 0.0
+    private func pace(_ length: Int) {
+        guard automatic else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let wait = min(0.125,max(0,nextRead-now))
+        if wait > 0 { Thread.sleep(forTimeInterval:wait) }
+        nextRead = now + wait + Double(length)/Double(32*mib)
+    }
     var afterBlock: ((String) -> Void)?
 
     /// `progress` gets the bytes that are compared so far and all that have a file of equal size.
@@ -243,7 +253,8 @@ final class TwinIndexer {
             // A file that was begun is finished. Otherwise a short portion could start a large one again and again.
             guard running() else { return nil }
             let length = Int(min(Int64(block),file.size-offset))
-            guard buffer.withUnsafeMutableBytes({ pread(fd,$0.baseAddress,length,offset) }) == length else { return nil }
+            pace(length)
+            guard running(), buffer.withUnsafeMutableBytes({ pread(fd,$0.baseAddress,length,offset) }) == length else { return nil }
             hash.update(data:length == block ? buffer:buffer.prefix(length))
             readBytes += Int64(length)
             afterBlock?(file.path)
@@ -289,7 +300,13 @@ final class TwinIndexer {
                 if let hash = try cached(file) { hashes[file.path] = hash }
                 else if !reading() { open = true }
                 else if file.size <= 262_144 { samples["",default:[]].append(file) }
-                else if let sample = looks[file.path] ?? read(file,sample:true) { looks[file.path] = sample; samples[sample,default:[]].append(file) }
+                else if let sample = looks[file.path] ?? book.digest(file,sample:true) {
+                    samples[sample,default:[]].append(file)
+                } else if let sample = read(file,sample:true) {
+                    looks[file.path] = sample
+                    book.note(file,sample,sample:true)
+                    samples[sample,default:[]].append(file)
+                }
             }
             // One digest already on file can match any sample, so those are read as well.
             for list in samples.values where list.count > 1 || !hashes.isEmpty {

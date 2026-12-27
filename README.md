@@ -73,6 +73,10 @@ Codex und Claude können optional über die [lokalen Hooks](Tools/Hooks/README.m
 
 ## Auslastung in DiskMoth 5.0
 
+**Ab Build 44** wartet DiskMoth zwischen automatischen Vollscans je nach Dauer des letzten Scans fünf bis 30 Minuten. Die kurzen Messungen und gezielten Nachmessungen laufen weiter. Der Scanner legt zwischen Ordnern Pausen ein. Eine manuelle Messung oder ein vorgemerkter Stapel hebt diese Pausen auf. Beim automatischen Dateivergleich liest DiskMoth die Inhalte mit einem Richtwert von 32 MiB/s. Andere Zugriffe, etwa auf Metadaten, kommen hinzu. Stichproben helfen nur beim Aussortieren. Vor dem Zusammenlegen prüft die App beide Dateien vollständig.
+
+Unter **Messqualität** siehst du die Meldungen seit dem ersten Start des installierten Builds getrennt vom Rückblick. Bei den offenen Aufgaben zeigt DiskMoth, ob ein Werkzeug noch auf sein Endsignal wartet, wann der letzte Schritt ankam und ob nur der Kontakt besteht. Details und Grenzen stehen in der [Hook-Anleitung](Tools/Hooks/README.md).
+
 Wenn dein Mac langsam wird, öffne **Auslastung**. Klicke auf eine Spitze oder springe mit den Pfeiltasten von Messung zu Messung. Die vier Kurven zeigen CPU, Arbeitsspeicher, Swap und freien Platz zur selben Zeit. Darunter siehst du die größten gemessenen Beiträge von Apps, Projekten und Sitzungen. **Zur letzten Messung** bringt dich zurück. Unten kannst du CPU und RAM zusätzlich in der Menüleiste einblenden.
 
 DiskMoth misst normalerweise alle 15 Sekunden, in der geöffneten Ansicht alle fünf Sekunden. Für die letzten 15 Minuten siehst du alle Messpunkte. Bei älteren Werten behält die Ansicht die Tiefst- und Höchstwerte jeder Kurve, die stärkste Diagnose und die Ränder von Messlücken. Der Zeitraum bis zu einer Stunde nutzt Minutenblöcke, der Rest Viertelstunden. Eine Lücke beginnt nach mehr als 45 Sekunden, bei einem Neustart oder wenn zwei Messungen zeitlich nicht vergleichbar sind.
@@ -168,3 +172,5 @@ DiskMoth stores scan history locally. Review any paths before sharing a report. 
 For Apple silicon and Intel, run `./build.sh .build/universal --universal`. Use `bash Tools/dmg.sh --preview` for local testing only. Distribution builds use `bash Tools/dmg.sh --release` with a Developer ID Application identity in `DISKMOTH_SIGNING_IDENTITY` and a notarytool keychain profile in `DISKMOTH_NOTARY_PROFILE`. The script verifies the disk image and writes its SHA-256 checksum in `.build/dist`.
 
 [MIT-Lizenz](LICENSE)
+
+Build 44 paces automatic scans and duplicate reads while keeping space readings and targeted probes running. Use `agent sessions --json` for tool activity and `agent health --json` for `sinceUpdate`. A heartbeat protects an open task but does not prove progress. Older clients may only send heartbeats. Steps appear once the client sends tool events. Missing history stays marked.

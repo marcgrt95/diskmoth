@@ -1,0 +1,90 @@
+import Foundation
+
+/// Local baseline, independent of process lifetime. No task IDs or payloads.
+struct HookWindow: Codable {
+    let build, archive: String
+    let since: Int
+    let counts: [String:Int]
+
+    private static func file(_ db: AgentStore) -> URL {
+        db.directory.appendingPathComponent("hook-window-v1")
+    }
+
+    static func read(_ db: AgentStore) -> Self? {
+        let path = file(db).path
+        let fd = open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd,&st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(),
+              st.st_size <= 65536, let data = try? FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:65537),
+              let window = try? JSONDecoder().decode(Self.self,from:data),
+              window.archive == db.archiveID, window.build == AgentStore.build,
+              window.since >= 0, window.counts.values.allSatisfy({ (0...1_000_000_000).contains($0) })
+        else { return nil }
+        return window
+    }
+
+    // Only the monitor holding the app lock creates an epoch. A CLI call cannot reset it.
+    static func begin(_ db: AgentStore, now: Int) {
+        guard read(db) == nil else { return }
+        let faults = HookDelivery.faults(db,since:now-30*86400)
+        let counts = Dictionary(faults.map { ($0.bucket,$0.count) },uniquingKeysWith:max)
+        let value = Self(build:AgentStore.build,archive:db.archiveID,since:now,counts:counts)
+        try? JSONEncoder().encode(value).write(to:file(db),options:.atomic)
+    }
+
+    func report(_ db: AgentStore, now: Int, queue: [HookDelivery]?) throws -> JSONObject {
+        guard since <= now else { return ["state":"unknown"] }
+        let faults = HookDelivery.faults(db,since:since)
+        let valid = queue != nil && HookDelivery.hasLog(db)
+        let unknown = faults.filter { $0.client == "unknown" }.reduce(0) { $0 + max(0,$1.count - (counts[$1.bucket] ?? 0)) }
+        var clients = [JSONObject]()
+        for client in ["codex","claude"] {
+            let rows = try db.rows("""
+                SELECT state,phase,code,count(*) FROM hook_events
+                WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code
+                """,[client,String(since),String(now)])
+            var errors = 0, ack = 0, total = 0, pending = 0, partial = 0, baselineMissing = 0
+            var phases = Set<String>()
+            for f in faults where f.client == client {
+                errors += max(0,f.count - (counts[f.bucket] ?? 0))
+            }
+            for row in rows {
+                let n = Int(row[3]) ?? 0
+                total += n
+                switch row[0] {
+                case "acknowledged":
+                    ack += n
+                    phases.insert(row[1])
+                    if !row[2].isEmpty { partial += n }
+                    if row[2] == "baseline_missing" { baselineMissing += n }
+                case "failed": errors += n
+                case "ambiguous": partial += n
+                default: pending += n
+                }
+            }
+            for item in queue ?? [] where item.client == client && (since...now).contains(item.occurredAt) {
+                if try db.scalar("SELECT 1 FROM hook_events WHERE eventID=?",[item.eventID]) == nil {
+                    pending += 1; total += 1
+                }
+            }
+            let missing = try db.scalar("""
+                SELECT count(*) FROM sessions s JOIN runs r ON r.sessionID=s.id
+                WHERE s.client=? AND s.endedAt IS NULL AND s.state='active'
+                  AND s.heartbeatAt BETWEEN ? AND ? AND NOT EXISTS
+                  (SELECT 1 FROM run_steps t WHERE t.runID=r.id AND basis='hook')
+                """,[client,String(max(since,now-299)),String(now)])
+            let state = errors > 0 ? "failing" : (!valid || unknown > 0) ? "unknown" : pending > 0 ? "pending" :
+                total == 0 ? "silent" : phases.count == 4 && partial == 0 ? "ok" : "partial"
+            clients.append(["client":client,"state":state,"received":total,"acknowledged":ack,
+                            "errors":errors,"pending":pending,"partial":partial,"baselineMissing":baselineMissing,
+                            "allPhases":phases.isSuperset(of:["begin","step_begin","step_end","end"]),
+                            "withoutSteps":Int(missing ?? "") ?? 0])
+        }
+        return ["build":build,"since":since,"clients":clients,"unknownErrors":unknown]
+    }
+}
+extension HookDelivery.Fault {
+    var bucket: String { "\(at/86400)-\(client)-\(code)" }
+}

@@ -55,12 +55,14 @@ final class MergeDesk {
     private func read(_ value: () -> Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return value() }
 
     /// Compares files of the current scan. Known versions cost no reading, so a stop loses little.
-    func compare(_ scan: Scan) {
+    func compare(_ scan: Scan, automatic: Bool = true) {
         var mine = 0
         flag { stopIndex = false; round += 1; mine = round }
-        queue.async { [self, mine] in
+        queue.async(qos:automatic ? .utility : .userInitiated,flags:.enforceQoS) { [self, mine] in
             state.paused = false
-            guard archive.twins()?.scanAt != scan.at || archive.twins()?.partial != nil, !read({ stopIndex }), read({ round == mine }),
+            guard read({ !stopIndex && round == mine }) else { return }
+            let previous = archive.twins()
+            guard previous?.scanAt != scan.at || previous?.partial != nil,
                   let db = try? AgentStore(archive.folder,write:true) else { return refreshNow() }
             state.comparing = true; state.compared = 0; state.toCompare = 0
             changed(state)
@@ -69,6 +71,7 @@ final class MergeDesk {
                 state.compared = done; state.toCompare = total
                 if Date().timeIntervalSince(told) >= 1 { told = Date(); changed(state) }
             })
+            indexer.automatic = automatic
             portion(indexer,scan.at)
         }
     }
@@ -79,23 +82,29 @@ final class MergeDesk {
         let index = try? indexer.build(scanAt:at,portion:Self.portion)
         if let index, index.partial != "cancelled" || archive.twins() == nil { try? archive.save(index) }
         if index?.partial == "time_limit" {
-            refreshNow()
-            return queue.async { [self] in portion(indexer,at) }
+            return queue.async(qos:indexer.automatic ? .utility : .userInitiated,flags:.enforceQoS) { [self] in portion(indexer,at) }
         }
         state.comparing = false
         refreshNow()
     }
     static let portion: TimeInterval = 60
 
-    func refresh() {
+    private var nextAutomatic = 0.0
+    func refresh(force: Bool = false) {
         guard !read({ let busy = pending; pending = true; return busy }) else { return }
         queue.async { [self] in
-            flag { pending = false }
+            defer { flag { pending = false } }
+            guard !state.comparing, force || ProcessInfo.processInfo.systemUptime >= nextAutomatic else { return }
             refreshNow()
         }
     }
 
     private func refreshNow() {
+        let start = ProcessInfo.processInfo.systemUptime
+        defer {
+            let end = ProcessInfo.processInfo.systemUptime
+            nextAutomatic = end + max(60,10*(end-start))
+        }
         state.evidence = nil
         let view = StorageService(archive:archive).view()
         guard let db = view.database, let package = try? MergePackage.read(view,db:db) else {
@@ -145,7 +154,7 @@ final class MergeDesk {
 
     func run(confirm: @escaping (MergePackage) -> Bool,done: @escaping (MergeRun.Report?,MergePackage?) -> Void) {
         flag { stopIndex = true; stopRun = false }
-        queue.async { [self] in
+        queue.async(qos:.userInitiated,flags:.enforceQoS) { [self] in
             var approved: MergePackage?, report: MergeRun.Report?
             state.message = nil
             do {

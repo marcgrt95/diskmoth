@@ -199,12 +199,27 @@ final class Monitor {
     private var plannedBuild: String?
     private var lastMerge = 0, lastMergeRetry = 0
     private lazy var lifeline = Lifeline(archive)
+    // The merge and stack queues emit many progress updates. They affect the
+    // estimate, not the inventory, incident history, policies or agent revision.
+    private var progressPending = false
+    private func progressChanged() {
+        guard !progressPending else { return }
+        progressPending = true
+        queue.asyncAfter(deadline:.now()+0.35) { [self] in
+            progressPending = false
+            guard !closing else { return }
+            updateRecovery()
+            let copy = board
+            DispatchQueue.main.async { self.update(copy) }
+        }
+    }
+
     private lazy var desk = MergeDesk(archive) { [weak self] state in
         guard let self else { return }
         self.queue.async {
             guard self.board.merge != state else { return }
             self.board.merge = state
-            self.publish()
+            self.progressChanged()
         }
     }
     private lazy var stackDesk: StackDesk = {
@@ -213,7 +228,7 @@ final class Monitor {
             self.queue.async {
                 guard self.board.stacks != state else { return }
                 self.board.stacks = state
-                self.publish()
+                self.progressChanged()
             }
         }
         desk.claim = { [weak self] in self?.queue.sync { self?.beginStack() ?? false } ?? false }
@@ -226,7 +241,7 @@ final class Monitor {
         self.queue.async {
             guard self.board.simulators != state else { return }
             self.board.simulators = state
-            self.publish()
+            self.progressChanged()
         }
     }
     private let adviser = Adviser()
@@ -375,7 +390,7 @@ final class Monitor {
             budgetTimer.resume()
             buildMarks()
             if let scan {
-                if scan.residueID == nil || (scan.residue != nil && (scan.residue?.samplesIncluded != true || scan.residue?.supplements != ResidueIndex.supplementVersion)) || archive.stacks()?.rules != StackIndex.rules { beginScan() }
+                if scan.residueID == nil || (scan.residue != nil && (scan.residue?.samplesIncluded != true || scan.residue?.supplements != ResidueIndex.supplementVersion)) || archive.stacks()?.rules != StackIndex.rules { beginScan(background:true) }
                 else if scan.residue == nil { board.error = dm("Die Übersicht der Projektdateien fehlt. Starte eine neue Messung.") }
                 if claim >= 0, !board.scanning { desk.compare(scan); stackDesk.check(); simDesk.refresh(measure:true) }
                 if rawAdvice == nil { refreshAdvice(scan) }
@@ -384,10 +399,26 @@ final class Monitor {
     }
 
     /// Takes the job store for this app. Either all of it succeeds or the claim is given back.
+    private var signalPending = false
+    private func signalReceived() {
+        guard !signalPending else { return }
+        signalPending = true
+        queue.asyncAfter(deadline:.now()+0.45) { [weak self] in
+            guard let self, !self.closing else { return }
+            self.signalPending = false
+            self.drain()
+            if !self.executing { self.stackDesk.wake(); self.stackDesk.refresh() }
+            self.panelRevision &+= 1
+            self.publish()
+        }
+    }
+
     private func attach() throws {
         do {
             let store = try AgentStore(archive.folder,write:true)
             claim = try store.claimApp()
+            _ = try? store.run("CREATE INDEX IF NOT EXISTS hook_starts ON hook_events(sessionID) WHERE phase='begin' AND state='acknowledged'")
+            HookWindow.begin(store,now:epoch())
             try MergeRun.recover(store,archive:archive)
             try StackRun.recover(store,archive:archive)
             try store.recover(now:epoch(),archive:archive)
@@ -397,12 +428,7 @@ final class Monitor {
             let fd = open(store.directory.appendingPathComponent("signal").path,O_EVTONLY | O_NOFOLLOW)
             if fd >= 0 {
                 let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.extend],queue:queue)
-                source.setEventHandler { [weak self] in
-                    self?.drain()
-                    if self?.executing == false { self?.stackDesk.wake(); self?.stackDesk.refresh() }
-                    self?.panelRevision &+= 1
-                    self?.publish()
-                }
+                source.setEventHandler { [weak self] in self?.signalReceived() }
                 source.setCancelHandler { close(fd) }
                 signalSource = source
                 source.resume()
@@ -521,7 +547,7 @@ final class Monitor {
 
     func stopMerge() { desk.stop() }
     /// Goes on after a person stopped the comparison.
-    func compareTwins() { queue.async { [self] in if claim >= 0, !executing, let scan { desk.compare(scan) } } }
+    func compareTwins() { queue.async { [self] in if claim >= 0, !executing, let scan { desk.compare(scan,automatic:false) } } }
 
     // MARK: Stacks
 
@@ -576,6 +602,7 @@ final class Monitor {
             }
             // The second half of a double click. Its dialog is already on the way.
             guard !answering else { return }
+            scanPacing?.expedite()
             wanted = (epoch(),go)
             board.stackWanted = id
             resumeStack()
@@ -649,7 +676,7 @@ final class Monitor {
         let now = epoch()
         guard claim >= 0, !executing, force || watching && now-lastMerge >= 60 else { return }
         lastMerge = now
-        desk.refresh()
+        desk.refresh(force:force)
         simDesk.refresh()
     }
 
@@ -699,7 +726,7 @@ final class Monitor {
         }
     }
 
-    func scanNow() { queue.async { self.beginScan() } }
+    func scanNow() { queue.async { self.scanPacing?.expedite(); self.beginScan() } }
     func currentScan(_ body: @escaping (Scan?) -> Void) { queue.async { body(self.scan) } }
 
     func setRange(_ seconds: Int) {
@@ -1255,6 +1282,13 @@ final class Monitor {
         }
     }
 
+    private func updateRecovery() {
+        board.recovery = Recovery(folders:board.advising ? nil : board.cleanup?.suggestedBytes,
+            options:board.cleanup?.options ?? [], stacks:board.stacks?.progress == nil ? board.stacks?.evidence : nil,
+            merge:board.merge?.progress == nil ? board.merge?.evidence : nil,
+            scanAt:board.scanAt,protection:board.protection,free:board.free)
+    }
+
     private func publish() {
         let now = epoch()
         board.now = now
@@ -1290,12 +1324,9 @@ final class Monitor {
             board.advice = nil
             board.cleanup = nil
         }
-        board.recovery = Recovery(folders:board.advising ? nil : board.cleanup?.suggestedBytes,
-            options:board.cleanup?.options ?? [], stacks:board.stacks?.progress == nil ? board.stacks?.evidence : nil,
-            merge:board.merge?.progress == nil ? board.merge?.evidence : nil,
-            scanAt:board.scanAt,protection:board.protection,free:board.free)
+        updateRecovery()
         let revision = digest([scan?.residueID ?? "",String(board.advice?.at ?? 0),
-            (try? encoded(board.protection)) ?? "?",(try? encoded(board.actions)) ?? "?"] +
+            board.protection.coverageKey,(try? encoded(board.actions)) ?? "?"] +
             (board.cleanup?.options.map(\.path) ?? []))
         let reportRevision = revision + ":" + String(scan?.residue?.gitRevision ?? 0)
         if board.residueKey != reportRevision {
@@ -1555,9 +1586,12 @@ final class Monitor {
         // The full scan is the reconciliation: hourly, sooner when free space moved.
         let age = at - (scan?.at ?? 0)
         let moved = abs((scan?.free ?? reading.free) - reading.free)
+        // Preserve the cheap capacity clock and targeted probes even under constant churn.
+        let cooldown = scan.map { Self.scanDelay(duration:$0.at-$0.from) } ?? 120
         if !board.scanning && wanted == nil && at - lastAttempt >= 120
-            && ((gapPending && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump) {
-            beginScan()
+            && (scan == nil || age >= cooldown || age < 0)
+            && ((gapPending && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump || age < 0) {
+            beginScan(background:true)
         } else {
             publish()
         }
@@ -1657,7 +1691,12 @@ final class Monitor {
         }
     }
 
-    private func beginScan() {
+    private var scanPacing: ScanPacing?
+    static func scanDelay(duration: Int) -> Int {
+        min(1800,max(300, min(300,max(0,duration))*6))
+    }
+
+    private func beginScan(background: Bool = false) {
         guard measurementLock >= 0, !board.scanning else { return }
         archive.publishDiskAccess(DiskAccessProbe.measure())
         ProjectFolders.shared.reload()
@@ -1667,7 +1706,10 @@ final class Monitor {
         if claim >= 0 { board.error = nil }
         lastAttempt = epoch()
         publish()
-        let options = scanOptions(archive: archive)
+        var configured = scanOptions(archive: archive)
+        scanPacing = background && scanRoot == dataRoot ? ScanPacing() : nil
+        configured.pacing = scanPacing
+        let options = configured
         scanner.async { [self] in
             let outcome = Result { () throws -> Scan in
                 var result = try inventory(options)
@@ -1676,6 +1718,7 @@ final class Monitor {
                 return result
             }
             queue.async { [self] in
+                scanPacing = nil
                 board.scanning = false
                 switch outcome {
                 case .success(let result):
@@ -1822,14 +1865,34 @@ final class Monitor {
     }
 
     private func buildMarks() {
-        let dates = archive.scans()
+        let all = archive.scans()
+        // The longest window is seven days. Include the immediate predecessor for access changes.
+        let start = (all.last ?? epoch()) - 7 * 86_400
+        let dates = Array(all.suffix(all.reversed().prefix(while:{ $0 >= start }).count + 1))
         scanner.async { [self] in
             var previous: Scan?
             var built: [Int: TimelineMark] = [:]
             var samples: [ProjectSample] = []
+            let scope = digest([AgentStore.build,Locale.current.identifier,Locale.preferredLanguages.first ?? "",ProjectRoot.home] +
+                               ProjectFolders.shared.active.map { $0.prefix + String($0.single) })
+            let cached = archive.chartCache()
+            var retained = [Int:ChartEntry]()
+            var prior: Int?, priorVersion = ""
             for at in dates {
+                let version = archive.chartVersion(at)
+                let key = digest([scope,priorVersion,version])
+                if !version.isEmpty, let old = cached[at], old.key == key, old.sample.at == at, old.mark.at == at {
+                    retained[at] = old
+                    built[at] = old.mark
+                    if at >= start { samples.append(old.sample) }
+                    prior = at; priorVersion = version; previous = nil
+                    continue
+                }
                 guard let scan = archive.scan(at) else { continue }
-                if at >= (dates.last ?? at) - 7 * 86_400 { samples.append(ProjectSample(scan)) }
+                if previous == nil, let prior { previous = archive.scan(prior) }
+                prior = at; priorVersion = version
+                let sample = ProjectSample(scan)
+                if at >= start { samples.append(sample) }
                 var kind = "scan"
                 var text = dm("Vollscan, \(scan.at - scan.from) s")
                 if scan.incomplete { kind = "partial"; text = dm("Unvollständiger Scan") }
@@ -1850,7 +1913,13 @@ final class Monitor {
                     }
                 }
                 built[at] = TimelineMark(at: at, kind: kind, note: text)
+                if let mark = built[at], !version.isEmpty, version == archive.chartVersion(at) {
+                    retained[at] = ChartEntry(key:key,mark:mark,sample:sample)
+                }
                 previous = scan
+            }
+            if retained.count != cached.count || retained.contains(where:{ cached[$0.key]?.key != $0.value.key }) {
+                archive.saveChart(retained)
             }
             queue.async { [self] in
                 projects = samples
