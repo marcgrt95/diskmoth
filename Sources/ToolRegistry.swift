@@ -50,13 +50,13 @@ enum ToolRegistry {
         case .resolution: return Spec(dm("Rest zum Ziel und geprüfte Auswahl lesen."),["id"],["focus"]+pages)
         case .resumeResolution: return Spec(dm("Nächste Prüfrunde für den angegebenen Stand."),["id","revision","requestID"])
         case .receipt: return Spec(dm("Ergebnis und Nachmessungen einer Aktion lesen."),["id"],pages)
-        case .health: return Spec(dm("Zustellung und Zuordnung der letzten 1 bis 30 Tage."),[],["days"])
+        case .health: return Spec(dm("Zeigt die Systemlast und die Zustellung von Hooks. Mit at kannst du die Auslastung zu einem früheren Zeitpunkt in Unix-Sekunden abfragen. days legt den Zeitraum von 1 bis 30 Tagen nur für Hooks fest."),[],["days","at"])
         case .incidents: return Spec(dm("Einbrüche im Zeitraum oder ein Fall mit optionalem Detail."),[],["from","to","id","focus"]+pages)
         case .cleanup: return Spec(dm("Schlägt vor, wie du Platz freigeben kannst. Ein Ziel für den freien Speicher ist optional. Mit fresh prüft DiskMoth eine Stichprobe. Zum Löschen musst du die Auswahl in der App bestätigen."),[],["targetGB","fresh","limit"])
         case .quality: return Spec(dm("Lücken zwischen Scan, Projektbestand, Empfehlungen und Dialog prüfen. fresh prüft bis zu zehn Pfade."),[],["fresh","limit"])
         case .learning: return Spec(dm("Einzelabbrüche, Löschungen und gemessene Folgen je Projekt und Typ."),[],["project","kind"]+pages)
         case .leftovers: return Spec(dm("Alte Projektdateien und Tool-Caches. Standard ab 7 Tagen ohne bekannte Sperre. Nur prüfen, nie zur Löschung verwenden. state=all für die Gesamtbilanz, mixed für gemischte Ordner. focus für Herkunft und Verweise. Nur mit path die Inhalte über compare oder inspectConfig prüfen."),[],filters + pages + ["days","state","path","focus","compare","inspectConfig"])
-        case .preflight: return Spec(dm("Gemeinsames Budget und mögliche Wiederverwendung prüfen. Vor dem Start project, task und variant gemeinsam angeben. Für eine laufende Aufgabe nur session."),[],["project","task","variant","session"])
+        case .preflight: return Spec(dm("Prüft das gemeinsame Speicherbudget, die Systemlast und ob sich vorhandene Ergebnisse wiederverwenden lassen. Gib vor dem Start project, task und variant zusammen an. Gib für eine laufende Aufgabe nur session an."),[],["project","task","variant","session"])
         case .inbox: return Spec(dm("Abgeschlossene Aufgaben und prüfbare Ausgaben. Details mit session, danach check."),[],["session","project"]+pages)
         case .mission: return Spec(dm("Zeitspuren der Aufgaben und beobachtete Schreibvorgänge. Optional Unix-Zeitraum oder eine Spur per id."),[],["from","to","project","id"]+pages)
         case .investigate: return Spec(dm("Verlust im Unix-Zeitraum aufteilen. fresh beauftragt nur eine heutige Projektmessung."),["from","to"],["fresh","project"])
@@ -99,7 +99,7 @@ enum ToolRegistry {
             return ["type":"array","minItems":1,"maxItems":100,"items":item]
         case "focus": return ["type":"string","enum":ProjectTrace.focuses]
         case "fresh","refresh","inspectConfig","compare": return ["type":"boolean"]
-        case "from","to": return ["type":"integer","minimum":0,"maximum":253402300799]
+        case "from","to","at": return ["type":"integer","minimum":0,"maximum":253402300799]
         case "budgetMiB": return ["type":"integer","minimum":1,"maximum":8192,"default":2048]
         case "revision": return ["type":"integer","minimum":1,"maximum":2147483647]
         case "excludeProjects","excludeKinds": return ["type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":string]
@@ -122,6 +122,7 @@ enum ToolRegistry {
             if op == .cleanup || op == .quality { properties["limit"] = ["type":"integer","minimum":1,"maximum":10,"default":3] }
             if op == .prevent { properties["limit"] = ["type":"integer","minimum":1,"maximum":3,"default":3] }
             var input: JSONObject = ["type":"object","properties":properties,"required":definition.required,"additionalProperties":false]
+            if op == .health { input["not"] = ["required":["at","days"]] }
             if op == .resolve { input["oneOf"] = [["required":["gainGB"]],["required":["targetGB"]]] }
             if op == .prepare { input["dependentRequired"] = ["revision":["resolution","candidates"],"resolution":["revision","candidates"]] }
             if op == .register {
@@ -157,7 +158,7 @@ enum ToolRegistry {
                 guard let focus = value as? String, focuses(op).contains(focus) else { throw AgentError.invalid }
             case "fresh","refresh","inspectConfig","compare":
                 guard let b = value as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() else { throw AgentError.invalid }
-            case "from","to","budgetMiB":
+            case "from","to","at","budgetMiB":
                 guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), let n = value as? Int,
                       field == "budgetMiB" ? (1...8192).contains(n) : (0...253402300799).contains(n) else { throw AgentError.invalid }
             case "excludeProjects","excludeKinds":
@@ -197,7 +198,9 @@ enum ToolRegistry {
             request.resolution != nil && request.candidates == nil) { throw AgentError.invalid }
         if (op == .areas || op == .reviews) && request.id != nil && (request.focus != nil || request.state != nil) { throw AgentError.invalid }
         if op == .resolution && request.focus == nil && (request.limit != nil || request.page != nil) { throw AgentError.invalid }
-        if op == .health && !(1...30).contains(request.days ?? 7) { throw AgentError.invalid }
+        if op == .health && (!(1...30).contains(request.days ?? 7) || (request.at != nil && request.days != nil)) {
+            throw AgentError.invalid
+        }
         if op == .incidents {
             if let id = request.id {
                 guard sessionKey(id), request.from == nil, request.to == nil,
@@ -266,7 +269,7 @@ enum ToolRegistry {
                 object[plural] = (object[plural] as? [String] ?? []) + [value]
             } else {
                 guard object[key] == nil else { throw AgentError.invalid }
-                if ["limit","budgetMiB","from","to","days","targetGB","gainGB","revision"].contains(key) {
+                if ["limit","budgetMiB","from","to","at","days","targetGB","gainGB","revision"].contains(key) {
                     guard let n = Int(value) else { throw AgentError.invalid }
                     object[key] = n
                 } else { object[key] = value }

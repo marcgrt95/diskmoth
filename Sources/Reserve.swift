@@ -161,6 +161,7 @@ extension StorageService {
         let report = try Reserve.read(db,now:v.now,free:v.free,target:v.settings.target,planned:plan,
                                       excluding:args.session,view:v,details:true,head:head)
         var data = try jsonValue(report) as? JSONObject ?? [:]
+        data["load"] = HealthReport(folder:archive.folder,now:v.now).plan
         data["snapshot"] = v.snapshot
         data["message"] = report.message
         let session = try args.session.map { try db.session($0) }

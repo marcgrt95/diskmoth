@@ -289,6 +289,7 @@ DiskMoth – Diagnose im Terminal
       gewachsene Pfade, Prozesse mit Belastbarkeit der Zuordnung, die drei größten Hebel,
       Alter und Vollständigkeit der Messungen. Liest nur. ZEIT: HH:MM, 2026-11-22T09:30 oder Unixzeit.
   agent capabilities|status|policy|refresh --json
+  agent health [--at UNIX | --days 1…30] --json
   agent mission [--from UNIX --to UNIX] [--project NAME] [--id SPUR] --json
   agent inbox [--project NAME] [--session ID] --json
   agent cleanup [--target-gb GB] [--fresh] [--limit 1…10] --json
@@ -328,7 +329,7 @@ DiskMoth – Diagnose im Terminal
   agent forecast --project NAME --task TYP --variant NAME --json
   agent prevent --project NAME [--inspect-config] --json
   agent sessions [--project NAME] | runs [--project NAME] [--since 24h] | run --id R | summary --session S
-  messen --client codex|claude --task TYP [--variant NAME] [--pfad PFAD …] [--json] -- BEFEHL …
+  messen [--wait 1…300] --client codex|claude --task TYP [--variant NAME] [--pfad PFAD …] [--json] -- BEFEHL …
   mcp                 Lokaler MCP-Server über stdin und stdout
   assistent [--json] [--frisch]
       --frisch prüft die Belege zum letzten Vollscan erneut.
@@ -344,7 +345,7 @@ DiskMoth – Diagnose im Terminal
       Merkt freien Platz und die Größe der Pfade, zum Beispiel vor einem Build.
   vergleich NAME [--json]
       Zeigt die Differenz seit der Marke: freier Platz, Pfade, Prozess-I/O.
-  messen [--pfad PFAD] -- BEFEHL …
+  messen [--wait 1…300] [--pfad PFAD] -- BEFEHL …
       Führt den Befehl aus und zeigt danach die Differenz. Ohne --pfad gilt der aktuelle Ordner.
   erfassen
       Führt einen Vollscan aus und legt ihn im Verlauf ab. Nur wenn die App nicht läuft.
@@ -353,6 +354,7 @@ DiskMoth — terminal diagnostics
 
   diagnose [--json] [--stunden N] [--von TIME --bis TIME] [--frisch]
   agent capabilities|status|policy|refresh --json
+  agent health [--at UNIX | --days 1…30] --json
   agent mission [--from UNIX --to UNIX] [--project NAME] [--id TRACE] --json
   agent inbox [--project NAME] [--session ID] --json
   agent cleanup [--target-gb GB] [--fresh] [--limit 1…10] --json
@@ -383,7 +385,7 @@ DiskMoth — terminal diagnostics
   agent forecast --project NAME --task TYPE --variant NAME --json
   agent prevent --project NAME [--inspect-config] --json
   agent sessions [--project NAME] | runs [--project NAME] [--since 24h] | run --id R | summary --session S
-  messen --client codex|claude --task TYPE [--variant NAME] [--pfad PATH …] [--json] -- COMMAND …
+  messen [--wait 1…300] --client codex|claude --task TYPE [--variant NAME] [--pfad PATH …] [--json] -- COMMAND …
   mcp                 Local MCP server over stdin and stdout
   assistent [--json] [--frisch]
   projekte [--stunden 6|24|168] [--projekt NAME] [--json] [--frisch]
@@ -391,7 +393,7 @@ DiskMoth — terminal diagnostics
   empfehlungen [--json]
   marke NAME [PATH …]
   vergleich NAME [--json]
-  messen [--pfad PATH] -- COMMAND …
+  messen [--wait 1…300] [--pfad PATH] -- COMMAND …
   erfassen
 
 Commands and options are stable in both languages.
@@ -435,7 +437,7 @@ func runCommandLine(_ args: [String]) -> Bool {
     var options: Set<String> = []
     switch command {
     case "diagnose", "--status": options = ["--json", "--frisch", "--stunden", "--von", "--bis"]
-    case "messen": options = ["--json", "--pfad", "--client", "--task", "--variant"]
+    case "messen": options = ["--json", "--wait", "--pfad", "--client", "--task", "--variant"]
     case "assistent": options = ["--json", "--frisch"]
     case "projekte": options = ["--json", "--frisch", "--stunden", "--projekt"]
     case "loeschpruefung", "empfehlungen", "marke", "vergleich": options = ["--json"]
@@ -600,6 +602,14 @@ func runCommandLine(_ args: [String]) -> Bool {
         var paths = (values["--pfad"] ?? []).map { URL(fileURLWithPath: $0).standardizedFileURL.path }
         guard !child.isEmpty else { fail(dm("Befehl fehlt: messen [--pfad PFAD] -- BEFEHL …")) }
         if paths.isEmpty { paths = [FileManager.default.currentDirectoryPath] }
+        if let raw = values["--wait"]?.first {
+            guard let seconds = Int(raw), (1...300).contains(seconds) else { fail(dm("Bitte gib für --wait eine ganze Zahl zwischen 1 und 300 Sekunden an.")) }
+            let result = HealthReport.delay(seconds:seconds,folder:Archive.location())
+            if result != .ready {
+                let info = result == .timeout ? dm("Die Wartezeit ist abgelaufen. Der Auftrag startet jetzt.") : dm("DiskMoth hat keine aktuelle Messung. Der Auftrag startet ohne Lastprüfung.")
+                try? FileHandle.standardError.write(contentsOf:Data((info + "\n").utf8))
+            }
+        }
         if values["--client"] != nil || values["--task"] != nil || values["--variant"] != nil {
             // standardizedFileURL shortens existing /private/tmp paths to /tmp,
             // which would no longer match the physical test boundary.

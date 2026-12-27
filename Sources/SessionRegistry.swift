@@ -243,6 +243,7 @@ extension StorageService {
             let proof = try channel.proof(args.requestID!,start:true)
             let session = try startSession(args,db:db,proof:proof,paths:[args.root!])
             var data = session.report(clock())
+            data["load"] = HealthReport(folder:archive.folder,now:clock()).plan
             data["preflight"] = (try? jsonValue(beforeBuild(session,db:db))) ?? NSNull()
             return AgentResponse(data)
         case .sessions, .runs, .run, .summary:
@@ -258,6 +259,7 @@ extension StorageService {
             case .sessionHeartbeat:
                 try heartbeat(s,db:db)
                 var report = try db.session(id).report(clock())
+                report["load"] = HealthReport(folder:archive.folder,now:clock()).plan
                 if let warnings = try? BuildBudget.warnings(db,free:capacityReading(),run:s.runID), !warnings.isEmpty {
                     report["budgetWarnings"] = try jsonValue(warnings)
                 }

@@ -212,3 +212,30 @@ static inline int sp_extent(int fd, off_t offset, off_t left, off_t *place, off_
 static inline int sp_flush(int fd) {
     return fsync_volume_np(fd, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT);
 }
+
+// Read TCP state only for selected server processes. Bound the number of
+// descriptors and socket lookups. A partial lookup cannot rule out a listener.
+static inline int sp_tcp_listener(pid_t pid, uint64_t started) {
+    struct proc_fdinfo fds[256];
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, sizeof(fds));
+    if (bytes <= 0 || bytes > (int)sizeof(fds)) return -1;
+    int count = bytes / (int)sizeof(fds[0]);
+    int result = bytes == sizeof(fds) ? -1 : 0;
+    int checked = 0;
+    for (int i = 0; i < count; ++i) {
+        if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        if (++checked > 24) return -1;
+        struct socket_fdinfo info;
+        if (proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info)) != sizeof(info)) {
+            result = -1;
+            continue;
+        }
+        if (info.psi.soi_kind == SOCKINFO_TCP && info.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN) {
+            result = 1;
+            break;
+        }
+    }
+    struct rusage_info_v2 usage;
+    if (read_process_usage(pid, &usage) || usage.ri_proc_start_abstime != started) return -1;
+    return result;
+}

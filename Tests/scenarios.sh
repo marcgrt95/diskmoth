@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 3 && "$2" == --release && "$3" =~ ^(3\.[0-3]|4\.[012])$ && -x "$1" ]] || exit 2
+[[ $# == 3 && "$2" == --release && "$3" =~ ^(3\.[0-3]|4\.[012]|5\.0)$ && -x "$1" ]] || exit 2
 umask 077
 trial=$(mktemp -d /private/tmp/diskmoth-fixtures.XXXXXXXX)
 trap 'rm -rf "$trial"' EXIT

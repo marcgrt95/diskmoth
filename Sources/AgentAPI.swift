@@ -39,6 +39,7 @@ struct AgentRequest: Codable {
     var focus: String?
     var compare: Bool?
     var days: Int?
+    var at: Int?
     var state: String?
     var client: String?
     var root: String?

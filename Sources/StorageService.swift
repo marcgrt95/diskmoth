@@ -220,7 +220,7 @@ final class StorageService {
         case .areas, .reviews, .resolve, .resolutions, .resolution, .resumeResolution, .receipt:
             return try decisionRequest(operation,args)
         case .health:
-            return try AgentResponse(AgentStore(archive.folder,write:false).health(days:args.days ?? 7,now:clock()))
+            return try healthReport(args)
         case .incidents:
             return try AgentResponse(AgentStore(archive.folder,write:false).incidents(args))
         case .cleanup, .quality: return try cleanupReport(args,quality:operation == .quality)

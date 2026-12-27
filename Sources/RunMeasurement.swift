@@ -138,6 +138,11 @@ extension StorageService {
         defer { for (number,handler) in previous { Darwin.signal(number,handler) } }
         var session = try startSession(args,db:db,proof:proof,paths:paths)
         try? RecordedTool.save(child,run:session.runID,db:db)
+        let load = HealthReport(folder:archive.folder,now:clock())
+        if load.frame?.advice == "wait" || load.frame?.advice == "limit", load.state == "current" {
+            let message = dm("Prüfe vor dem nächsten großen Build die Systemlast erneut mit `\(HealthReport.executable) agent health --json`. Lass laufende Arbeiten weiterlaufen.")
+            try? FileHandle.standardError.write(contentsOf:Data((message + "\n").utf8))
+        }
         let plan = try? beforeBuild(session,db:db)
         let note = plan?.message ?? dm("Bedarf unbekannt.")
         let gap = plan?.shortfall.map { shortfall in

@@ -109,6 +109,9 @@ final class MCPServer {
                         if let value = data[field] { brief[field] = value }
                     }
                 }
+                if let load = data["load"] as? JSONObject {
+                    brief["load"] = load.filter { ["state","at","advice","reason","recheckSeconds","cpuPercent","memoryPressure"].contains($0.key) }
+                }
                 if op == .preflight || op == .sessionStart {
                     let reserve = data["preflight"] as? JSONObject ?? data
                     for field in ["mode","target","projectedFree","shortfall","unknown","suggestedBytes","next"] {
