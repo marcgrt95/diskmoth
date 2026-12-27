@@ -442,7 +442,7 @@ final class StackDesk {
             unfinished = false
             if let scan, scan.arrivals != nil, archive.stacks()?.scanAt != scan.at,
                let fresh = StackIndex.build(scan,archive:archive,previous:archive.stacks(),running:{ self.read { !self.stopCheck } }), read({ !stopCheck }) {
-                do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = "Die Stapel konnten nicht gespeichert werden." }
+                do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = dm("Die Stapel konnten nicht gespeichert werden.") }
             }
             let before = index?.scanAt
             index = archive.stacks()
@@ -616,7 +616,7 @@ final class StackDesk {
         queue.async { [self] in
             for item in watch.states { watch.revoke(item.packageID,because:"keep_changed") }
             do { state.messageCalm = false; state.messageID = nil; try StackRules.restart(archive); state.message = nil }
-            catch { state.message = "DiskMoth konnte die Regeln nicht zurücksetzen. Löschen bleibt gesperrt." }
+            catch { state.message = dm("DiskMoth konnte die Regeln nicht zurücksetzen. Löschen bleibt gesperrt.") }
             render()
         }
         check()
@@ -635,7 +635,7 @@ final class StackDesk {
             edit(&rules)
             state.messageCalm = false; state.messageID = nil
             do { try rules.save(archive); state.message = nil }
-            catch { state.message = "Die Regel ließ sich nicht speichern. Die bisherige Regel gilt weiter." }
+            catch { state.message = dm("Die Regel ließ sich nicht speichern. Die bisherige Regel gilt weiter.") }
             render()
         }
     }
@@ -668,7 +668,7 @@ final class StackDesk {
             defer { release?(nil); render() }
             state.messageCalm = false; state.messageID = nil
             do { try StackRun.recover(AgentStore(archive.folder,write:true),archive:archive); state.message = nil }
-            catch { state.message = "DiskMoth konnte die Ablage nicht prüfen. Alles darin bleibt unverändert." }
+            catch { state.message = dm("DiskMoth konnte die Ablage nicht prüfen. Alles darin bleibt unverändert.") }
         }
     }
 
@@ -692,12 +692,12 @@ final class StackDesk {
             state.progress = .init(phase:.checking,done:0,total:0,bytes:0)
             do {
                 guard let stack = archive.stacks()?.stacks.first(where:{ $0.id == id }) else {
-                    throw AgentError("stale","Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert.",4)
+                    throw AgentError("stale",dm("Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert."),4)
                 }
                 state.asking = paths?.count ?? stack.count
                 changed(state)
                 let rules = StackRules.read(archive)
-                guard !rules.unreadable else { throw AgentError("rules_unreadable","Die Regeln für Stapel sind nicht lesbar. Löschen bleibt gesperrt.",3) }
+                guard !rules.unreadable else { throw AgentError("rules_unreadable",dm("Die Regeln für Stapel sind nicht lesbar. Löschen bleibt gesperrt."),3) }
                 let db = try AgentStore(archive.folder,write:true), service = StorageService(archive:archive)
                 let stopped = { [self] in read { stopRun } }
                 var package = try StackSkip.guarded(stack,archive) {
@@ -711,15 +711,15 @@ final class StackDesk {
                 if paths == nil, mode == .now { checks[id,default:[:]][package.keep] = StackCheck(package,later:nil) }
                 // Proven and picked units never share a list. The dialog could not name the difference.
                 guard package.sound, package.units.allSatisfy({ ($0.proof == .chosen) == (paths != nil) }) else { throw AgentError.conflict }
-                guard !package.isEmpty else { state.message = "Du kannst gerade nichts löschen. Beim Stapel siehst du, warum."; return }
+                guard !package.isEmpty else { state.message = dm("Du kannst gerade nichts löschen. Beim Stapel siehst du, warum."); return }
                 if mode == .later {
-                    guard shown({ confirm(package,mode) }) else { return declined("Du hast das Vormerken abgebrochen. Nichts für später vorgemerkt.") }
-                    if !watch.approve(package) { state.message = "Für diesen Stapel läuft schon ein Vorgang." }
+                    guard shown({ confirm(package,mode) }) else { return declined(dm("Du hast das Vormerken abgebrochen. Nichts für später vorgemerkt.")) }
+                    if !watch.approve(package) { state.message = dm("Für diesen Stapel läuft schon ein Vorgang.") }
                     return
                 }
                 report = try perform(package,db:db,service:service) { p in self.shown { confirm(p,mode) } && !self.vetoed(id,package.keep) }
                 if report == nil { declined() }
-            } catch { state.message = (error as? AgentError)?.message ?? "Der Vorgang wurde unterbrochen. Die Ansicht zeigt den aktuellen Stand." }
+            } catch { state.message = (error as? AgentError)?.message ?? dm("Der Vorgang wurde unterbrochen. Die Ansicht zeigt den aktuellen Stand.") }
         }
     }
 
@@ -734,19 +734,19 @@ final class StackDesk {
     /// The dialog never opened, for example because another window came to the front. That is no answer of the person.
     func unseen() { flag { missed = true } }
     private var missed = false
-    private func declined(_ words: String = "Du hast das Löschen abgebrochen. Nichts gelöscht.") {
+    private func declined(_ words: String = dm("Du hast das Löschen abgebrochen. Nichts gelöscht.")) {
         // A rule that changed in between has already said why.
         guard state.message == nil else { return }
         let missed = read { self.missed }
-        state.message = missed ? "Nichts gelöscht. DiskMoth konnte den Löschdialog nicht öffnen, weil das Fenster nicht im Vordergrund war. Hol DiskMoth nach vorn und klicke noch einmal auf Löschen.":words
+        state.message = missed ? dm("Nichts gelöscht. DiskMoth konnte den Löschdialog nicht öffnen, weil das Fenster nicht im Vordergrund war. Hol DiskMoth nach vorn und klicke noch einmal auf Löschen."):words
         state.messageCalm = !missed
     }
 
     /// The dialog can stand open for hours. The rules are read again after its answer.
     private func vetoed(_ id: String,_ keep: Int) -> Bool {
         guard let code = StackRules.read(archive).veto(id,keep:keep) else { return false }
-        state.message = code == "policy_unreadable" ? "Die Regeln für Stapel sind nicht lesbar. Gelöscht wurde nichts."
-            :code == "kept_by_user" ? "Du behältst jetzt den ganzen Stapel. Gelöscht wurde nichts.":"Inzwischen sollen mehr Fassungen bleiben. Gelöscht wurde nichts."
+        state.message = code == "policy_unreadable" ? dm("Die Regeln für Stapel sind nicht lesbar. Gelöscht wurde nichts.")
+            :code == "kept_by_user" ? dm("Du behältst jetzt den ganzen Stapel. Gelöscht wurde nichts."):dm("Inzwischen sollen mehr Fassungen bleiben. Gelöscht wurde nichts.")
         return true
     }
 
@@ -784,7 +784,7 @@ final class StackDesk {
             changed(state)
             do {
                 guard let stack = archive.stacks()?.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
-                    throw AgentError("stale","Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert.",4)
+                    throw AgentError("stale",dm("Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert."),4)
                 }
                 let keep = StackRules.read(archive).amount(id)
                 guard !vetoed(id,keep) else { return }
@@ -793,7 +793,7 @@ final class StackDesk {
                 let check = try StackSkip.guarded(stack,archive) { try StackCheckpoint.check(stack,db:db,service:service,cancelled:stopped) }
                 guard !stopped() else { return }
                 guard let finding = check.finding else {
-                    state.message = "Du kannst die Zwischenstände gerade nicht löschen. Den Grund siehst du auf der Karte."
+                    state.message = dm("Du kannst die Zwischenstände gerade nicht löschen. Den Grund siehst du auf der Karte.")
                     for keep in (checks[id] ?? [:]).keys { checks[id]![keep]!.steps = StackSteps(reason:check.hold?.code ?? "changed",projects:check.hold?.projects ?? []) }
                     return
                 }
@@ -810,7 +810,7 @@ final class StackDesk {
                                      unresolved:report.unresolved.count,bytes:report.bytes,freed:report.freed,cancelled:report.cancelled,
                                      at:epoch(),reasons:report.skippedCount,steps:true,stackID:id,programs:report.programs ?? [],returned:report.returned == true)
                 unfinished = true
-            } catch { state.message = (error as? AgentError)?.message ?? "Der Vorgang wurde unterbrochen. Die Ansicht zeigt den aktuellen Stand." }
+            } catch { state.message = (error as? AgentError)?.message ?? dm("Der Vorgang wurde unterbrochen. Die Ansicht zeigt den aktuellen Stand.") }
         }
     }
 
@@ -827,7 +827,7 @@ final class StackDesk {
             state.message = nil; state.messageCalm = false; state.messageID = package.stack.id
             changed(state)
             do { report = try perform(package,db:AgentStore(archive.folder,write:true),service:StorageService(archive:archive),deadline:watch.deadline(id),confirm:allowed) }
-            catch { state.message = (error as? AgentError)?.message ?? "Ein unbekannter Fehler hat das Löschen der vorgemerkten Pakete abgebrochen." }
+            catch { state.message = (error as? AgentError)?.message ?? dm("Ein unbekannter Fehler hat das Löschen der vorgemerkten Pakete abgebrochen.") }
             watch.finished(id,report)
         }
     }

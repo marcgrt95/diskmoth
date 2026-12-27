@@ -78,6 +78,7 @@ struct History: Codable {
     var to: Int
     var points: [SeriesPoint]
     var gaps: [[Int]]
+    var gapDetails: [MeasurementGap]? = nil
     var marks: [TimelineMark]
     var incidents: [Incident]
 }
@@ -125,6 +126,7 @@ struct Diagnosis: Codable {
     /// "belastbar", "eingeschränkt" or "offen"
     var quality = "offen"
     var gapSeconds = 0
+    var measurementGaps: [MeasurementGap]?
     var probes = 0
 }
 
@@ -192,14 +194,14 @@ func format(_ bytes: Int64?, signed: Bool = false) -> String {
     guard let bytes else { return "–" }
     let size = Double(abs(bytes))
     let (value, unit) = size >= 1e9 ? (size / 1e9, "GB") : size >= 1e6 ? (size / 1e6, "MB") : (size / 1e3, "kB")
-    let number = String(format: value >= 100 ? "%.0f" : "%.1f", locale: Locale(identifier: "de_DE"), value)
+    let number = String(format: value >= 100 ? "%.0f" : "%.1f", locale: DiskLanguage.locale, value)
     return (bytes < 0 ? "−" : signed && bytes > 0 ? "+" : "") + number + " " + unit
 }
 
 func clock(_ at: Int, day: Bool = false) -> String {
     let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "de_DE")
-    formatter.dateFormat = day ? "dd.MM. HH:mm" : "HH:mm"
+    formatter.locale = DiskLanguage.locale
+    formatter.dateFormat = day ? (DiskLanguage.german ? "dd.MM. HH:mm" : "MM/dd HH:mm") : "HH:mm"
     return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(at)))
 }
 
@@ -389,22 +391,27 @@ func findIncidents(_ pulses: [Pulse], minimum: Int64 = gb, now: Int = epoch()) -
     return merged
 }
 
-func series(_ pulses: [Pulse], from: Int, to: Int, buckets: Int = 480) -> (points: [SeriesPoint], gaps: [[Int]]) {
+func series(_ pulses: [Pulse], from: Int, to: Int, buckets: Int = 480) -> (points: [SeriesPoint], gaps: [[Int]], details: [MeasurementGap]) {
     let span = max(1, to - from)
     let width = max(1, span / buckets)
     var points: [SeriesPoint] = []
-    var gaps: [[Int]] = []
+    var details: [MeasurementGap] = []
     var previous: Pulse?
+    var keepLast = false
     for pulse in pulses where pulse.at >= from && pulse.at <= to {
-        if let previous, pulse.at - previous.at > 180 { gaps.append([previous.at, pulse.at]) }
+        let gap = previous.flatMap { MeasurementGap($0, pulse) }
+        if let gap { details.append(gap) }
         previous = pulse
-        if let last = points.last, (last.at - from) / width == (pulse.at - from) / width {
+        // Both actual endpoints must survive even in a seven-day bucket.
+        let merge = gap == nil && !keepLast
+        keepLast = gap != nil
+        if merge, let last = points.last, (last.at - from) / width == (pulse.at - from) / width {
             points[points.count - 1] = SeriesPoint(at: pulse.at, free: pulse.free, low: min(last.low, pulse.free))
         } else {
             points.append(SeriesPoint(at: pulse.at, free: pulse.free, low: pulse.free))
         }
     }
-    return (points, gaps)
+    return (points, details.map { [$0.from, $0.to] }, details)
 }
 
 func free(at time: Int, in pulses: [Pulse]) -> Int64? {
@@ -425,12 +432,17 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
     result.freeAfter = free(at: to, in: pulses)
     if let before = result.freeBefore, let after = result.freeAfter { result.lost = before - after }
     var previous: Pulse?
-    for pulse in pulses where pulse.at >= from - 180 && pulse.at <= to + 180 {
-        if let previous, pulse.at - previous.at > 180 {
+    var gaps: [MeasurementGap] = []
+    for pulse in pulses {
+        if let previous, previous.at < to, pulse.at > from, let gap = MeasurementGap(previous, pulse) {
             result.gapSeconds += max(0, min(pulse.at, to) - max(previous.at, from))
+            gaps.append(gap)
         }
+        if pulse.at >= to { break }
         previous = pulse
     }
+    // Count the whole overlap, but keep CLI and agent reports compact.
+    if !gaps.isEmpty { result.measurementGaps = Array(gaps.suffix(12)) }
 
     // Full scans that bracket the period.
     let dates = archive.scans().filter { !storedOnly || $0 <= to }
@@ -446,10 +458,10 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
     if later == nil, let last = dates.last, let earlier, last > earlier {
         later = last
         bracketed = false
-        result.notes.append("Der letzte Vollscan endete um \(clock(last)) und damit vor dem Ende des Zeitraums. Mit einem neuen Scan schließt du die Lücke.")
+        result.notes.append(dm("Der letzte Vollscan endete um \(clock(last)) und damit vor dem Ende des Zeitraums. Mit einem neuen Scan schließt du die Lücke."))
     }
     if let first = dates.first, first > from {
-        result.notes.append("Der erste Vollscan liegt für \(clock(first, day: true)) vor. Hier beginnt der Vergleich der Pfade.")
+        result.notes.append(dm("Der erste Vollscan liegt für \(clock(first, day: true)) vor. Hier beginnt der Vergleich der Pfade."))
     }
 
     var comparison = Comparison()
@@ -467,23 +479,23 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
         if let was = old.free, let now = new.free { result.scanLost = was - now }
         LossAnalysis.reconcile(&result,old:old,new:new,comparison:comparison)
         if new.incomplete || old.incomplete {
-            result.notes.append("Mindestens ein Vollscan ist unvollständig: \((new.blocked + old.blocked).map(\.path).prefix(3).joined(separator: ", ")).")
+            result.notes.append(dm("Mindestens ein Vollscan ist unvollständig: \((new.blocked + old.blocked).map(\.path).prefix(3).joined(separator: ", "))."))
         }
         if !comparison.coverage.isEmpty {
             let opened = comparison.coverage.filter { $0.change == "lesbar" }
             let closed = comparison.coverage.filter { $0.change != "lesbar" }
             if !opened.isEmpty {
-                result.notes.append("Erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +)))). DiskMoth zählt diesen Platz nicht als Zuwachs.")
+                result.notes.append(dm("Erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +)))). DiskMoth zählt diesen Platz nicht als Zuwachs."))
             }
             if !closed.isEmpty {
-                result.notes.append("Nicht mehr lesbare Pfade · \(closed.count) (zuletzt \(format(closed.compactMap(\.bytes).reduce(0, +)))). DiskMoth zählt diesen Platz nicht als frei.")
+                result.notes.append(dm("Nicht mehr lesbare Pfade · \(closed.count) (zuletzt \(format(closed.compactMap(\.bytes).reduce(0, +)))). DiskMoth zählt diesen Platz nicht als frei."))
             }
         }
         if new.at - old.at > (to - from) + 1_800 {
-            result.notes.append("Zwischen den Vollscans liegen \((new.at - old.at) / 60) Min. Der Vergleich der Pfade reicht über den markierten Zeitraum hinaus.")
+            result.notes.append(dm("Zwischen den Vollscans liegen \((new.at - old.at) / 60) Min. Der Vergleich der Pfade reicht über den markierten Zeitraum hinaus."))
         }
     } else {
-        result.notes.append("Für diesen Zeitraum gibt es weniger als zwei Vollscans. Die Angaben zu den Pfaden stammen nur aus Nachmessungen.")
+        result.notes.append(dm("Für diesen Zeitraum gibt es weniger als zwei Vollscans. Die Angaben zu den Pfaden stammen nur aus Nachmessungen."))
     }
 
     // Targeted re-measurements inside the period add timing and short-lived folders.
@@ -555,18 +567,18 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
             let wrote = Int64(clamping: share.written)
             let strong = wrote >= hit.amount / 10 * 3 && hit.amount >= wrote / 10
             share.confidence = strong ? "hoch" : "mittel"
-            share.basis = "Bei der Stichprobe mit lsof hatte der Prozess \(file) zum Schreiben geöffnet"
-                + (strong ? ". Schreibmenge und Zuwachs passen zusammen."
-                          : ". Schreibmenge (\(format(wrote))) und Zuwachs (\(format(hit.amount))) passen aber nicht zusammen.")
+            share.basis = dm("Bei der Stichprobe mit lsof hatte der Prozess \(file) zum Schreiben geöffnet")
+                + (strong ? dm(". Schreibmenge und Zuwachs passen zusammen.")
+                          : dm(". Schreibmenge (\(format(wrote))) und Zuwachs (\(format(hit.amount))) passen aber nicht zusammen."))
             share.target = hit.path
         } else if let hit = grown.first(where: { change in
             share.cwd.contains { $0 != home && $0.count > 1 && (isUnder($0, change.path) || isUnder(change.path, $0)) }
         }) {
             share.confidence = "mittel"
-            share.basis = "Arbeitsverzeichnis \(share.cwd.first { isUnder($0, hit.path) || isUnder(hit.path, $0) } ?? "") gehört zum gewachsenen Pfad. DiskMoth hat dort keine offenen Dateien gefunden."
+            share.basis = dm("Arbeitsverzeichnis \(share.cwd.first { isUnder($0, hit.path) || isUnder(hit.path, $0) } ?? "") gehört zum gewachsenen Pfad. DiskMoth hat dort keine offenen Dateien gefunden.")
             share.target = hit.path
         } else {
-            share.basis = "Der Prozess hat im selben Zeitraum geschrieben. DiskMoth kann ihm keinen der gewachsenen Pfade zuordnen."
+            share.basis = dm("Der Prozess hat im selben Zeitraum geschrieben. DiskMoth kann ihm keinen der gewachsenen Pfade zuordnen.")
         }
         if let target = share.target {
             links[target, default: []].append(Link(process: label, confidence: share.confidence,
@@ -581,16 +593,16 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
     // Limits of the measurement, stated where they apply.
     if let open = result.open, let lost = result.scanLost {
         if open < -500 * mib {
-            result.notes.append("Die Pfade wuchsen um \(format(-open)) mehr, als freier Platz verloren ging. Das spricht für APFS-Klone oder Hardlinks. Beim Vergleich der Scans zählen dieselben Blöcke in jedem Pfad, belegen aber nur einmal Platz.")
+            result.notes.append(dm("Die Pfade wuchsen um \(format(-open)) mehr, als freier Platz verloren ging. Das spricht für APFS-Klone oder Hardlinks. Beim Vergleich der Scans zählen dieselben Blöcke in jedem Pfad, belegen aber nur einmal Platz."))
         } else if open > max(500 * mib, abs(lost) / 7) {
-            result.notes.append("DiskMoth kann \(format(open)) keinem lesbaren Pfad zuordnen. Das kann an gesperrten Pfaden, Snapshots oder gelöschten Dateien liegen, die noch geöffnet sind. Auch viele Dateien unter der Erfassungsgrenze von 16 MiB kommen infrage.")
+            result.notes.append(dm("DiskMoth kann \(format(open)) keinem lesbaren Pfad zuordnen. Das kann an gesperrten Pfaden, Snapshots oder gelöschten Dateien liegen, die noch geöffnet sind. Auch viele Dateien unter der Erfassungsgrenze von 16 MiB kommen infrage."))
         }
     }
     if result.written > 0, let growth = result.growth, growth > 0, Int64(clamping: result.written) / 3 > growth {
-        result.notes.append("Die Programme haben \(format(Int64(clamping: result.written))) geschrieben. Die Pfade sind um \(format(growth)) gewachsen. Zur Schreibmenge zählt auch, was Programme etwa in Datenbanken oder in Abbildern virtueller Maschinen überschreiben.")
+        result.notes.append(dm("Die Programme haben \(format(Int64(clamping: result.written))) geschrieben. Die Pfade sind um \(format(growth)) gewachsen. Zur Schreibmenge zählt auch, was Programme etwa in Datenbanken oder in Abbildern virtueller Maschinen überschreiben."))
     }
     if result.gapSeconds > 0 {
-        result.notes.append("Für \(result.gapSeconds / 60) Min. fehlen Messwerte und Angaben zu laufenden Prozessen. Der Mac war im Ruhezustand oder DiskMoth war beendet.")
+        result.notes.append(dm("Im markierten Zeitraum fehlen insgesamt \(result.gapSeconds) Sekunden lang Messwerte und Prozessdaten."))
     }
     // A historical row may refer to a path that has since been reused.
     // Present only recent evidence from the current full scan as a cleanup lead.
@@ -617,8 +629,10 @@ func freshness(archive: Archive, pulses: [Pulse], now: Int = epoch(), events: Bo
     let previous = dates.dropLast().last.flatMap(archive.scan)
     var gap = 0
     var last: Pulse?
-    for pulse in pulses where pulse.at >= now - 7_200 {
-        if let last, pulse.at - last.at > 180 { gap += pulse.at - last.at }
+    for pulse in pulses {
+        if let last, pulse.at > now - 7_200, pulse.at - last.at > MeasurementGap.threshold {
+            gap += max(0, min(pulse.at, now) - max(last.at, now - 7_200))
+        }
         last = pulse
     }
     if let first = pulses.first(where: { $0.at >= now - 7_200 }), first.at - (now - 7_200) > 180,

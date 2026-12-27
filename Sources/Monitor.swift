@@ -88,8 +88,8 @@ func scanOptions(archive: Archive) -> ScanOptions {
     options.retry = retryPaths(blocked, now: now, provider: seed)
     for item in blocked where !options.retry.contains(item.path) {
         let due = item.path == seed ? item.since + 7 * 86_400 : item.retryAt
-        let when = due > now ? "Erneute Prüfung frühestens am \(clock(due, day: true))." : "Erneute Prüfung steht an."
-        options.skip[item.path] = "Übersprungen. \(item.reason) \(when)"
+        let when = due > now ? dm("Erneute Prüfung frühestens am \(clock(due, day: true)).") : dm("Erneute Prüfung steht an.")
+        options.skip[item.path] = dm("Übersprungen. \(item.reason) \(when)")
     }
     if let stall = Double(ProcessInfo.processInfo.environment["DISKMOTH_GEDULD"] ?? "") { options.stall = stall }
     return options
@@ -127,7 +127,7 @@ func rememberBlocked(_ scan: Scan, archive: Archive, retry: Set<String>) {
     for item in stalled {
         let old = known.first { $0.path == item.path }
         known.removeAll { $0.path == item.path }
-        known.append(BlockedFolder(path: item.path, since: now, reason: "Der Ordner hat die Dateiabfrage blockiert.",
+        known.append(BlockedFolder(path: item.path, since: now, reason: dm("Der Ordner hat die Dateiabfrage blockiert."),
                                    failures: min(4, (old.map { $0.failures ?? 1 } ?? 0) + 1)))
     }
     try? archive.save(known)
@@ -171,7 +171,7 @@ final class Monitor {
     private var interruptedID: String?
     private var maintenance = 0
     private let revisions = DispatchQueue(label:"io.github.marcgrt95.diskmoth.revisions", qos:.utility)
-    private let sampler = ProcessSampler()
+    private var recorder: CapacityRecorder?
     private var live: Mission.Live?
     private let panelQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.panel",qos:.utility)
     private var panelPending = false
@@ -229,18 +229,20 @@ final class Monitor {
     private var daily: ProjectReport?
     private var marks: [Int: TimelineMark] = [:]
     private var probeScans: [String: Scan] = [:]
-    private var timer: DispatchSourceTimer?
     private var budgetTimer: DispatchSourceTimer?
     private var samplingBudget = false
-    private var lastSave = 0
+    private var lastBeat = 0
     private var lastAttempt = 0
     private var lastProbe = 0
-    private var burst = false
+    private var burst = false {
+        didSet { recorder?.setFast(actionObserved || burst) }
+    }
     private var lastGapScan = 0
     private var scanGap = 0
-    private var actionObserved = false
+    private var actionObserved = false {
+        didSet { recorder?.setFast(actionObserved || burst) }
+    }
     private var lastCapacityProbe: LossEpisode.Point?
-    private var lastPulse = 0
     private var lastWork = 0
     private var gapPending: Bool { watcher.needsScan }
     private var lastProbedEvents = 0
@@ -286,7 +288,7 @@ final class Monitor {
             // Between its lock and its number the other app needs an instant.
             for _ in 0..<20 where archive.owner() == nil && archive.measuring { usleep(100_000) }
             if let pid = archive.owner() { onBusy?(pid) }
-            board.error = "Ein anderer Prozess misst bereits oder der Verlauf ist gesperrt."
+            board.error = dm("Ein anderer Prozess misst bereits oder der Verlauf ist gesperrt.")
             publish()
             return
         }
@@ -303,7 +305,7 @@ final class Monitor {
                 archive.release()
                 close(measurementLock)
                 measurementLock = -1
-                board.error = "DiskMoth zeichnet hier bereits Messwerte auf."
+                board.error = dm("DiskMoth zeichnet hier bereits Messwerte auf.")
                 publish()
                 return
             }
@@ -325,6 +327,16 @@ final class Monitor {
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
             pulses = Archive.compact(archive.pulses(), now: now)
+            let sampler = ProcessSampler()
+            recorder = CapacityRecorder(initial: pulses, consumer: queue,
+                read: { capacity(at: scanRoot) },
+                inspect: { at, free in
+                    let sample = sampler.sample(at: at, free: free)
+                    return Pulse(at: at, free: free, elapsed: sample.elapsed, writers: resolveOpenPaths(sample.writers))
+                },
+                persist: { [archive] values in try archive.save(values) },
+                updated: { [weak self] values in self?.tick(values) })
+            recorder?.start()
             probes = archive.probes()
             let settings = archive.settings()
             board.target = settings.target
@@ -334,20 +346,15 @@ final class Monitor {
             rawAdvice = archive.rawAdvice().flatMap { $0.current(for: scan?.at, at: now) && ($0.policyRevision ?? 0) == version ? $0 : nil }
             board.scanAt = scan?.at
             probeFree = scan?.free
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .milliseconds(500))
-            timer.setEventHandler { [weak self] in self?.tick() }
-            self.timer = timer
-            timer.resume()
             let budgetTimer = DispatchSource.makeTimerSource(queue:queue)
             budgetTimer.schedule(deadline:.now()+5,repeating:.seconds(5),leeway:.milliseconds(500))
-            budgetTimer.setEventHandler { [weak self] in self?.sampleBudget() }
+            budgetTimer.setEventHandler { [weak self] in self?.resumeStack(); self?.sampleBudget() }
             self.budgetTimer = budgetTimer
             budgetTimer.resume()
             buildMarks()
             if let scan {
                 if scan.residueID == nil || (scan.residue != nil && (scan.residue?.samplesIncluded != true || scan.residue?.supplements != ResidueIndex.supplementVersion)) || archive.stacks()?.rules != StackIndex.rules { beginScan() }
-                else if scan.residue == nil { board.error = "Die Übersicht der Projektdateien fehlt. Starte eine neue Messung." }
+                else if scan.residue == nil { board.error = dm("Die Übersicht der Projektdateien fehlt. Starte eine neue Messung.") }
                 if claim >= 0, !board.scanning { desk.compare(scan); stackDesk.check(); simDesk.refresh(measure:true) }
                 if rawAdvice == nil { refreshAdvice(scan) }
             }
@@ -384,13 +391,13 @@ final class Monitor {
         }
     }
 
-    private static let storeTaken = "Ein anderes Programm belegt gerade den Speicher für Aufträge. DiskMoth misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen."
-    private static let storeLocked = "Der Speicher für Aufträge ist gesperrt. DiskMoth misst weiter und versucht es automatisch erneut. Solange die Sperre besteht, kannst du nichts löschen."
-    private static let storeAway = "DiskMoth kann gerade nicht auf deine Aufträge zugreifen. Es misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen."
-    private static let revisionLost = "DiskMoth konnte die Messwerte für den nächsten Vergleich nicht speichern."
-    private static let returnLost = "DiskMoth konnte nicht prüfen, ob gelöschte Inhalte wieder da sind."
-    private static let tasksLost = "DiskMoth konnte die offenen Aufgaben nicht prüfen. Ihre Dateien bleiben bis zur nächsten Prüfung geschützt."
-    private static let lossLost = "DiskMoth konnte den Einbruch im Verlauf nicht speichern."
+    private static let storeTaken = dm("Ein anderes Programm belegt gerade den Speicher für Aufträge. DiskMoth misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen.")
+    private static let storeLocked = dm("Der Speicher für Aufträge ist gesperrt. DiskMoth misst weiter und versucht es automatisch erneut. Solange die Sperre besteht, kannst du nichts löschen.")
+    private static let storeAway = dm("DiskMoth kann gerade nicht auf deine Aufträge zugreifen. Es misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen.")
+    private static let revisionLost = dm("DiskMoth konnte die Messwerte für den nächsten Vergleich nicht speichern.")
+    private static let returnLost = dm("DiskMoth konnte nicht prüfen, ob gelöschte Inhalte wieder da sind.")
+    private static let tasksLost = dm("DiskMoth konnte die offenen Aufgaben nicht prüfen. Ihre Dateien bleiben bis zur nächsten Prüfung geschützt.")
+    private static let lossLost = dm("DiskMoth konnte den Einbruch im Verlauf nicht speichern.")
 
     /// Takes back a message once the same step has worked again. Other messages stay.
     private func settled(_ notes: String...) {
@@ -434,9 +441,8 @@ final class Monitor {
         simDesk.stop()
         queue.sync {
             closing = true
-            timer?.cancel()
             budgetTimer?.cancel()
-            if measurementLock >= 0 { try? archive.save(pulses) }
+            if measurementLock >= 0 { try? recorder?.stop() }
             signalSource?.cancel()
             // Exit releases the flock. Keep it until then, even if an analyst is still unwinding.
             if measurementLock >= 0 { archive.release() }
@@ -452,7 +458,7 @@ final class Monitor {
                   board.pendingDialogs.contains(where:{ $0.id == id && $0.expiresAt > epoch() }),
                   let db = try? AgentStore(archive.folder,write:true), var p = try? db.plan(id), p.state == "queued" else { return }
             if decline {
-                do { try db.persist(&p,"cancelled") } catch { board.message = "Die Auswahl hat sich geändert." }
+                do { try db.persist(&p,"cancelled") } catch { board.message = dm("Die Auswahl hat sich geändert.") }
                 publish()
             } else { executePlan(id) }
         }
@@ -462,7 +468,7 @@ final class Monitor {
     func mergeTwins() {
         queue.async { [self] in
             guard claim >= 0, !executing, !board.advising, interruptedID == nil else {
-                board.message = "Eine andere Prüfung läuft noch."
+                board.message = dm("Eine andere Prüfung läuft noch.")
                 return publish()
             }
             executing = true
@@ -473,11 +479,11 @@ final class Monitor {
                     executing = false
                     board.advising = refreshing
                     if let report, package != nil, report.completed > 0, let before = report.before {
-                        board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:"Gleiche Dateien zusammengelegt",
+                        board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:dm("Gleiche Dateien zusammengelegt"),
                             paths:[],kind:"merge",low:report.bytes,high:report.bytes,open:false,freeBefore:before,
                             freeAfter:report.after,settledAt:epoch(),pathBefore:nil,pathAfter:nil,failed:nil))
                         actionObserved = true
-                        do { try archive.save(board.actions) } catch { board.error = "Aktionsverlauf konnte nicht gespeichert werden." }
+                        do { try archive.save(board.actions) } catch { board.error = dm("Aktionsverlauf konnte nicht gespeichert werden.") }
                         board.free = report.after ?? board.free
                         queue.asyncAfter(deadline:.now()+305) { self.observeOutcomes() }
                     }
@@ -512,11 +518,11 @@ final class Monitor {
             answering = false
             board.advising = refreshing
             if let report, report.removedCount > 0, let before = report.before {
-                board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:"Stapel aufgeräumt",
+                board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:dm("Stapel aufgeräumt"),
                     paths:[],kind:"stack",low:report.bytes,high:report.bytes,open:false,freeBefore:before,
                     freeAfter:report.after,settledAt:epoch(),pathBefore:nil,pathAfter:nil,failed:nil))
                 actionObserved = true
-                do { try archive.save(board.actions) } catch { board.error = "Aktionsverlauf konnte nicht gespeichert werden." }
+                do { try archive.save(board.actions) } catch { board.error = dm("Aktionsverlauf konnte nicht gespeichert werden.") }
                 board.free = report.after ?? board.free
                 queue.asyncAfter(deadline:.now()+305) { self.observeOutcomes() }
             }
@@ -543,7 +549,7 @@ final class Monitor {
     private func whenFree(_ id: String,_ go: @escaping () -> Void) {
         queue.async { [self] in
             guard claim >= 0, interruptedID == nil else {
-                board.message = "DiskMoth kann gerade nicht auf die Aufträge zugreifen. Versuch es gleich noch einmal."
+                board.message = dm("DiskMoth kann gerade nicht auf die Aufträge zugreifen. Versuch es gleich noch einmal.")
                 return publish()
             }
             // The second half of a double click. Its dialog is already on the way.
@@ -559,7 +565,7 @@ final class Monitor {
         guard let next = wanted else { return }
         guard epoch()-next.at < 1200 else {
             wanted = nil; board.stackWanted = nil
-            board.message = "Die Messung hat zu lange gedauert. Öffne den Dialog noch einmal."
+            board.message = dm("Die Messung hat zu lange gedauert. Öffne den Dialog noch einmal.")
             return publish()
         }
         guard !executing, !board.advising, !board.scanning else { return }
@@ -576,7 +582,7 @@ final class Monitor {
     func resetSimulator(_ udid: String) {
         queue.async { [self] in
             guard beginStack() else {
-                board.message = board.scanning ? "Der Vollscan läuft noch. Danach geht es weiter.":"Eine andere Prüfung läuft noch."
+                board.message = board.scanning ? dm("Der Vollscan läuft noch. Danach geht es weiter."):dm("Eine andere Prüfung läuft noch.")
                 return publish()
             }
             simDesk.run(udid,confirm:{ device in DispatchQueue.main.sync { self.confirmSimulator?(device) ?? false } }) { report in
@@ -584,11 +590,11 @@ final class Monitor {
                     executing = false
                     board.advising = refreshing
                     if report.outcome == .done, let before = report.before {
-                        board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:"Simulator „\(report.name)“ zurückgesetzt",
+                        board.actions.append(ActionRecord(id:report.action,planID:nil,at:epoch(),title:dm("Simulator „\(report.name)“ zurückgesetzt"),
                             paths:[],kind:"simulator",low:report.bytes,high:report.bytes,open:false,freeBefore:before,
                             freeAfter:report.after,settledAt:epoch(),pathBefore:nil,pathAfter:nil,failed:nil))
                         actionObserved = true
-                        do { try archive.save(board.actions) } catch { board.error = "Aktionsverlauf konnte nicht gespeichert werden." }
+                        do { try archive.save(board.actions) } catch { board.error = dm("Aktionsverlauf konnte nicht gespeichert werden.") }
                         board.free = report.after ?? board.free
                         stackDesk.forgetSizes()
                     }
@@ -605,7 +611,7 @@ final class Monitor {
     func restartStackRules() { stackDesk.restartRules() }
     func retryStack() {
         queue.async { [self] in
-            guard beginStack() else { board.message = "Eine andere Prüfung läuft noch."; return publish() }
+            guard beginStack() else { board.message = dm("Eine andere Prüfung läuft noch."); return publish() }
             stackDesk.retry()
         }
     }
@@ -645,9 +651,9 @@ final class Monitor {
                 } catch {
                     let failure = error as? AgentError
                     let text = failure?.nextCheckAt.map {
-                        "Nächste Prüfung ab "+DateFormatter.localizedString(from:Date(timeIntervalSince1970:Double($0)),
+                        dm("Nächste Prüfung ab ")+DateFormatter.localizedString(from:Date(timeIntervalSince1970:Double($0)),
                             dateStyle:.short,timeStyle:.medium)+"."
-                    } ?? failure?.message ?? "Der aktuelle Stand fehlt. Starte die Prüfung erneut."
+                    } ?? failure?.message ?? dm("Der aktuelle Stand fehlt. Starte die Prüfung erneut.")
                     queue.async { [self] in
                         board.decisionError = text
                         board.decisions = previous
@@ -665,7 +671,7 @@ final class Monitor {
                 try board.traces?.select(id,revision:revision,service:StorageService(archive:archive))
             } catch {
                 board.traces?.detail = nil
-                board.traces?.error = "Der Eintrag hat sich geändert. Öffne ihn noch einmal."
+                board.traces?.error = dm("Der Eintrag hat sich geändert. Öffne ihn noch einmal.")
             }
             publish()
         }
@@ -695,14 +701,14 @@ final class Monitor {
                 let db = try AgentStore(archive.folder,write:true)
                 try ProjectFolders.shared.update(path,remove:remove,db:db,revision:board.protection.policyRevision)
                 rawAdvice = nil
-                board.message = "Die Liste ist aktualisiert. DiskMoth misst erneut."
+                board.message = dm("Die Liste ist aktualisiert. DiskMoth misst erneut.")
                 // Re-attribute the previous week as well, so adding a parent is not a storage spike.
                 buildMarks()
                 beginScan()
             } catch let problem as ProjectFolders.Issue {
-                board.message = problem.rawValue
+                board.message = DiskLanguage.lookup(problem.rawValue)
             } catch {
-                board.message = ProjectFolders.Issue.failed.rawValue
+                board.message = DiskLanguage.lookup(ProjectFolders.Issue.failed.rawValue)
             }
             publish()
         }
@@ -725,8 +731,8 @@ final class Monitor {
                 board.inbox = nil
                 lastInbox = ""
                 if let scan { refreshAdvice(scan) }
-                board.message = "DiskMoth hat deine Auswahl gespeichert und prüft die Belege erneut."
-            } catch { board.message = "Die Aufbewahrung bleibt unverändert. Warte, bis die Prüfung abgeschlossen ist." }
+                board.message = dm("DiskMoth hat deine Auswahl gespeichert und prüft die Belege erneut.")
+            } catch { board.message = dm("Die Aufbewahrung bleibt unverändert. Warte, bis die Prüfung abgeschlossen ist.") }
             publish()
         }
     }
@@ -740,7 +746,7 @@ final class Monitor {
                 board.projectLimit = bytes
                 board.projectWatch = daily.map { ProjectWatch($0, limit: bytes) }
             } catch {
-                board.message = "Die Warnschwelle konnte nicht gespeichert werden."
+                board.message = dm("Die Warnschwelle konnte nicht gespeichert werden.")
             }
             publish()
         }
@@ -762,7 +768,7 @@ final class Monitor {
                 board.target = target
                 board.reserve = nil
             }
-            catch { board.message = "Das Ziel konnte nicht gespeichert werden." }
+            catch { board.message = dm("Das Ziel konnte nicht gespeichert werden.") }
             // A changed target only changes the proposal. Reuse current evidence.
             if let scan, board.advice?.current(for:scan.at,at:epoch()) != true { refreshAdvice(scan) }
             publish()
@@ -793,7 +799,7 @@ final class Monitor {
         queue.async { [self] in
             var list = Protection.read(from: archive.folder)
             guard !board.advising, !list.unreadable else {
-                board.message = "Die Liste „Behalten“ lässt sich gerade nicht ändern."
+                board.message = dm("Die Liste „Behalten“ lässt sich gerade nicht ändern.")
                 publish()
                 return
             }
@@ -809,10 +815,10 @@ final class Monitor {
                 try AgentStore(archive.folder,write:true).changePolicy(expected:list.policyRevision)
                 try list.save(to: archive.folder)
                 if let scan { refreshAdvice(scan) }
-                board.message = enabled ? "Dieser Ordner bleibt geschützt." : "Schutz aufgehoben. Es wurde nichts gelöscht."
+                board.message = enabled ? dm("Dieser Ordner bleibt geschützt.") : dm("Schutz aufgehoben. Es wurde nichts gelöscht.")
                 if board.selection != nil { runDiagnosis() }
             } catch {
-                board.message = "DiskMoth konnte den Schutz nicht speichern. " + error.localizedDescription
+                board.message = dm("DiskMoth konnte den Schutz nicht speichern. ") + error.localizedDescription
             }
             publish()
         }
@@ -841,8 +847,8 @@ final class Monitor {
         do {
             try AgentStore(archive.folder,write:true).changePolicy(expected:board.protection.policyRevision,rule:rule,removing:removing)
             if let scan { refreshAdvice(scan) }
-            board.message = "Regel gespeichert. DiskMoth prüft die Belege neu."
-        } catch { board.message = "DiskMoth konnte die Regel nicht speichern." }
+            board.message = dm("Regel gespeichert. DiskMoth prüft die Belege neu.")
+        } catch { board.message = dm("DiskMoth konnte die Regel nicht speichern.") }
         publish()
     }
 
@@ -862,7 +868,7 @@ final class Monitor {
             guard let advice = board.advice, let cleanup = board.cleanup, !board.advising, !executing,
                   !paths.isEmpty, paths.count <= 100, Set(paths).count == paths.count,
                   Set(paths).isSubset(of:Set(cleanup.options.map(\.path))) else {
-                board.message = "Wähle mindestens einen und höchstens 100 aktuelle Ordner aus."
+                board.message = dm("Wähle mindestens einen und höchstens 100 aktuelle Ordner aus.")
                 publish()
                 return
             }
@@ -910,7 +916,7 @@ final class Monitor {
         interruptedID = id
         executing = false
         board.advising = refreshing
-        board.message = "Vorgang unterbrochen. Bitte prüfe das Ergebnis erneut."
+        board.message = dm("Vorgang unterbrochen. Bitte prüfe das Ergebnis erneut.")
         if let db = try? AgentStore(archive.folder,write:true), (try? db.interrupt(id)) != nil { interruptedID = nil }
         publish()
         // The next monitor tick retries persistence. Do not retry the operation.
@@ -930,8 +936,8 @@ final class Monitor {
             queue.asyncAfter(deadline:.now()+300) { self.observeOutcomes() }
             return
         }
-        endPlan(result.state == "cancelled" ? "Abgebrochen. Es wurde nichts gelöscht." :
-                    "Die Auswahl ist nicht mehr aktuell. Prüfe die Belege erneut.")
+        endPlan(result.state == "cancelled" ? dm("Abgebrochen. Es wurde nichts gelöscht.") :
+                    dm("Die Auswahl ist nicht mehr aktuell. Prüfe die Belege erneut."))
     }
 
     private func scheduleMeasurement(_ id: String, final: Bool, retry: Int = 0) {
@@ -941,11 +947,11 @@ final class Monitor {
                 let gone = plan.items.filter { plan.removed.contains($0.path) }
                 let total = gone.reduce(Int64(0)) { $0 + $1.allocated }
                 let exact = gone.allSatisfy { $0.estimatedPrivateBytes != nil }
-                let messages = ["snapshot_changed":"Messstand geändert", "directory_changed":"Ordner geändert",
-                    "manifest_changed":"Inhalt geändert", "insufficient_evidence":"Belege reichen nicht mehr aus",
-                    "keep":"Auf der Behalten-Liste", "pending_review":"Abnahme offen", "protected":"Geschützt",
-                    "remove_failed":"Entfernen fehlgeschlagen", "session_active":"Aufgabe läuft"]
-                let failed = plan.refused.map { $0.path + " · " + (messages[$0.code] ?? $0.code) } + plan.unknown.map { $0 + " · Ausgang offen" }
+                let messages = ["snapshot_changed":dm("Messstand geändert"), "directory_changed":dm("Ordner geändert"),
+                    "manifest_changed":dm("Inhalt geändert"), "insufficient_evidence":dm("Belege reichen nicht mehr aus"),
+                    "keep":dm("Auf der Behalten-Liste"), "pending_review":dm("Abnahme offen"), "protected":dm("Geschützt"),
+                    "remove_failed":dm("Entfernen fehlgeschlagen"), "session_active":dm("Aufgabe läuft")]
+                let failed = plan.refused.map { $0.path + " · " + (messages[$0.code] ?? $0.code) } + plan.unknown.map { $0 + dm(" · Ausgang offen") }
                 if let before = plan.freeBefore {
                     let record = ActionRecord(id:plan.actionID,planID:id,at:board.actions.first(where: { $0.id == plan.actionID })?.at ?? epoch(),
                         title:plan.title,paths:plan.removed,kind:"delete",
@@ -955,7 +961,7 @@ final class Monitor {
                     board.actions.removeAll { $0.id == record.id }
                     board.actions.append(record)
                     actionObserved = true
-                    do { try archive.save(board.actions) } catch { board.error = "Aktionsverlauf konnte nicht gespeichert werden." }
+                    do { try archive.save(board.actions) } catch { board.error = dm("Aktionsverlauf konnte nicht gespeichert werden.") }
                 }
                 board.free = plan.freeAfter
                 if !final {
@@ -963,7 +969,7 @@ final class Monitor {
                     scheduleMeasurement(id,final:true)
                     publish()
                 } else {
-                    endPlan(failed.isEmpty ? nil : "Löschen fehlgeschlagen oder Ergebnis unklar\n" + failed.joined(separator:"\n"))
+                    endPlan(failed.isEmpty ? nil : dm("Löschen fehlgeschlagen oder Ergebnis unklar\n") + failed.joined(separator:"\n"))
                 }
             } catch {
                 if retry < 2 { scheduleMeasurement(id,final:final,retry:retry+1) }
@@ -1135,7 +1141,7 @@ final class Monitor {
                 if let record = board.actions.last {
                     try AgentStore(archive.folder,write:true).external(record)
                 }
-            } catch { board.error = "DiskMoth konnte die erste Messung nicht vollständig speichern." }
+            } catch { board.error = dm("DiskMoth konnte die erste Messung nicht vollständig speichern.") }
             publish()
         }
     }
@@ -1162,7 +1168,7 @@ final class Monitor {
                             try archive.save(board.actions)
                             try AgentStore(archive.folder,write:true).external(board.actions[index])
                             queue.asyncAfter(deadline:.now()+300) { self.observeOutcomes() }
-                        } catch { board.error = "DiskMoth konnte die Nachmessung nicht vollständig speichern." }
+                        } catch { board.error = dm("DiskMoth konnte die Nachmessung nicht vollständig speichern.") }
                     }
                     lastAttempt = 0
                     publish()
@@ -1281,7 +1287,7 @@ final class Monitor {
             board.audit = audit
             if claim >= 0, let record = audit.record {
                 do { try archive.saveAudit(record) }
-                catch { board.error = "Verlauf der Selbstkontrolle konnte nicht gespeichert werden." }
+                catch { board.error = dm("Verlauf der Selbstkontrolle konnte nicht gespeichert werden.") }
             }
         }
         if claim >= 0, let scan, auditScan != scan.at, !auditPending, !executing, !board.advising,
@@ -1295,19 +1301,19 @@ final class Monitor {
         let found = findIncidents(pulses, minimum: jump, now: now)
         var shown = marks.values.filter { $0.at >= from }
         shown += probes.filter { $0.at >= from }.map {
-            TimelineMark(at: $0.at, kind: "probe", note: "Nachmessung: " + ($0.changes.first.map { "\(format($0.amount, signed: true)) in \($0.path)" } ?? "keine Änderung über 16 MiB"))
+            TimelineMark(at: $0.at, kind: "probe", note: dm("Nachmessung: ") + ($0.changes.first.map { "\(format($0.amount, signed: true)) in \($0.path)" } ?? dm("keine Änderung über 16 MiB")))
         }
         shown += board.actions.filter { $0.at >= from && $0.freeAfter != nil }.map {
-            TimelineMark(at: $0.at, kind: "action", note: "\($0.title): \(format(($0.freeAfter ?? $0.freeBefore) - $0.freeBefore, signed: true)) freier Platz")
+            TimelineMark(at: $0.at, kind: "action", note: dm("\($0.title): \(format(($0.freeAfter ?? $0.freeBefore) - $0.freeBefore, signed: true)) freier Platz"))
         }
-        board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps,
+        board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps, gapDetails: lines.details,
                                 marks: shown.sorted { $0.at < $1.at }, incidents: found.filter { $0.to >= from })
         if let picked = board.selection {
             let margin = max(900, (picked[1] - picked[0]) * 3 / 2)
             let start = picked[0] - margin
             let end = min(now, picked[1] + margin)
             let fine = series(pulses, from: start, to: end)
-            board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, marks: [], incidents: [])
+            board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, gapDetails: fine.details, marks: [], incidents: [])
         } else {
             board.zoom = nil
         }
@@ -1379,12 +1385,12 @@ final class Monitor {
                 do {
                     try AgentStore(archive.folder,write:true).completeReview(id:id,generation:generation,now:epoch())
                     queue.async { [self] in
-                        board.message = "Abnahme abgeschlossen. DiskMoth prüft die Belege erneut."
+                        board.message = dm("Abnahme abgeschlossen. DiskMoth prüft die Belege erneut.")
                         if let scan { refreshAdvice(scan) }
                         publish()
                     }
                 } catch {
-                    queue.async { self.board.message = "Die Ausgabe hat sich geändert. Bitte erneut prüfen."; self.publish() }
+                    queue.async { self.board.message = dm("Die Ausgabe hat sich geändert. Bitte erneut prüfen."); self.publish() }
                 }
             }
         }
@@ -1456,18 +1462,27 @@ final class Monitor {
                       scan?.residue?.gitRevision == current.gitRevision else { return }
                 do {
                     if try archive.saveContinuation(next) { scan?.residue = next }
-                    else { board.error = "DiskMoth konnte die Git-Prüfung keinem Scan mehr zuordnen." }
-                } catch { board.error = "DiskMoth konnte den Fortschritt der Git-Prüfung nicht speichern." }
+                    else { board.error = dm("DiskMoth konnte die Git-Prüfung keinem Scan mehr zuordnen.") }
+                } catch { board.error = dm("DiskMoth konnte den Fortschritt der Git-Prüfung nicht speichern.") }
                 publish()
             }
         }
     }
 
-    private func tick() {
-        let at = epoch()
-        resumeStack()
-        guard burst || actionObserved || at < lastPulse || at-lastPulse >= 14 else { return }
-        lastPulse = at
+    private func tick(_ values: CapacityRecorder.Snapshot) {
+        guard !closing else { return }
+        let alreadyProcessed = values.total != nil && pulses.last?.at == values.pulses.last?.at
+        pulses = values.pulses
+        let at = values.total == nil ? epoch() : (values.pulses.last?.at ?? epoch())
+        let saveError = dm("DiskMoth konnte den Messverlauf nicht speichern.")
+        if values.saveFailed { board.error = saveError }
+        else if board.error == saveError { board.error = nil }
+        if alreadyProcessed { publish(); return }
+        if at - lastBeat >= 60 {
+            lastBeat = at
+            lifeline.beat()
+            watcher.forget(before: at - 7_200)
+        }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {
             lastWork = at
             drain()
@@ -1483,22 +1498,13 @@ final class Monitor {
             maintenance = at
             try? AgentStore(archive.folder,write:true).maintain(now:at)
         }
-        guard let reading = capacity(at: scanRoot) else {
+        guard let total = values.total, let sample = pulses.last else {
             publish()
             return
         }
+        let reading = (free: sample.free, total: total)
         board.free = reading.free
         board.total = reading.total
-        let sample = sampler.sample(at: at, free: reading.free)
-        pulses.append(Pulse(at: sample.at, free: sample.free, elapsed: sample.elapsed,
-                            writers: resolveOpenPaths(sample.writers)))
-        if at - lastSave >= 60 {
-            pulses = Archive.compact(pulses, now: at)
-            do { try archive.save(pulses) } catch { board.error = error.localizedDescription }
-            lastSave = at
-            lifeline.beat()
-            watcher.forget(before: at - 7_200)
-        }
 
         // A fast jump is examined right away, limited to the folders that reported events.
         let short = pulses.suffix(9).map(\.free).max() ?? reading.free
@@ -1522,7 +1528,7 @@ final class Monitor {
             } catch { board.error = Self.lossLost }
         }
         if !board.probing && !board.scanning && (due || (at - lastProbe >= 45 && (short - reading.free >= jump || sinceProbe >= 2 * jump))) {
-            runProbe(reason: "Sprung um \(format(max(short - reading.free, sinceProbe)))", free: reading.free)
+            runProbe(reason: dm("Sprung um \(format(max(short - reading.free, sinceProbe)))"), free: reading.free)
         }
 
         // The full scan is the reconciliation: hourly, sooner when free space moved.
@@ -1616,7 +1622,7 @@ final class Monitor {
                         do {
                             try db.lossInterval(from:start,to:measured,roots:samples,basis:"probe",
                                 visible:LossEpisode.sum(samples),other:nil,gap:results.allSatisfy { watcher.affected($0.path) },complete:true)
-                        } catch { board.error = "DiskMoth konnte die Nachmessung nicht zuordnen." }
+                        } catch { board.error = dm("DiskMoth konnte die Nachmessung nicht zuordnen.") }
                     }
                     lastCapacityProbe = measured
                     lastProbedEvents = attempt
@@ -1670,7 +1676,7 @@ final class Monitor {
                             try db.lossInterval(from:.init(at:previous.at,free:a),to:.init(at:result.at,free:b),
                                 roots:roots,basis:"scan",visible:diff.net,other:other,gap:gapPending,
                                 complete:LossEpisode.comparable(previous,result) && diff.coverage.isEmpty)
-                        } catch { board.error = "DiskMoth konnte die Pfadbilanz nicht speichern." }
+                        } catch { board.error = dm("DiskMoth konnte die Pfadbilanz nicht speichern.") }
                     }
                     lastCapacityProbe = nil
                     scan = result
@@ -1680,10 +1686,10 @@ final class Monitor {
                     do {
                         if try !archive.save(result) {
                             self.scan?.residue = nil
-                            board.error = "DiskMoth hat die Messung gespeichert. Die Übersicht der Projektdateien ließ sich nicht speichern."
+                            board.error = dm("DiskMoth hat die Messung gespeichert. Die Übersicht der Projektdateien ließ sich nicht speichern.")
                         }
                     }
-                    catch { board.error = "DiskMoth konnte die Messung nicht speichern. \(error.localizedDescription)" }
+                    catch { board.error = dm("DiskMoth konnte die Messung nicht speichern. \(error.localizedDescription)") }
                     rememberBlocked(result, archive: archive, retry: options.retry)
                     let retained = Set(archive.scans())
                     projects.removeAll { $0.at == result.at || !retained.contains($0.at) || $0.at < result.at - 7 * 86_400 }
@@ -1696,7 +1702,7 @@ final class Monitor {
                     if board.selection != nil { runDiagnosis() }
                     DispatchQueue.main.async { self.onScan?(result) }
                 case .failure(let error):
-                    board.error = "Der Scan wurde abgebrochen. \(error.localizedDescription)"
+                    board.error = dm("Der Scan wurde abgebrochen. \(error.localizedDescription)")
                 }
                 publish()
             }
@@ -1744,7 +1750,7 @@ final class Monitor {
                     rawAdvice = advice
                     observeOutcomes()
                     finishJob("completed")
-                } catch { finishJob("failed"); board.error = "DiskMoth konnte die Belege nicht speichern." }
+                } catch { finishJob("failed"); board.error = dm("DiskMoth konnte die Belege nicht speichern.") }
                 resumeStack()
                 drain()
                 if board.selection != nil { runDiagnosis() }
@@ -1773,10 +1779,10 @@ final class Monitor {
 
     private func note(_ scan: Scan, after previous: Scan?) {
         var kind = "scan"
-        var text = "Vollscan, \(scan.at - scan.from) s"
+        var text = dm("Vollscan, \(scan.at - scan.from) s")
         if scan.incomplete {
             kind = "partial"
-            text = "Unvollständiger Scan: " + scan.blocked.map(\.path).prefix(2).joined(separator: ", ")
+            text = dm("Unvollständiger Scan: ") + scan.blocked.map(\.path).prefix(2).joined(separator: ", ")
         }
         if let previous {
             let changed = coverageChanges(after: scan, before: previous)
@@ -1785,9 +1791,9 @@ final class Monitor {
             if !opened.isEmpty || !closed.isEmpty {
                 kind = "access"
                 var parts: [String] = []
-                if !opened.isEmpty { parts.append("erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +))))") }
-                if !closed.isEmpty { parts.append("nicht mehr lesbare Pfade · \(closed.count) (\(format(closed.compactMap(\.bytes).reduce(0, +))))") }
-                text = "Zugriff geändert: " + parts.joined(separator: ", ")
+                if !opened.isEmpty { parts.append(dm("erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +))))")) }
+                if !closed.isEmpty { parts.append(dm("nicht mehr lesbare Pfade · \(closed.count) (\(format(closed.compactMap(\.bytes).reduce(0, +))))")) }
+                text = dm("Zugriff geändert: ") + parts.joined(separator: ", ")
             }
         }
         marks[scan.at] = TimelineMark(at: scan.at, kind: kind, note: text)
@@ -1803,8 +1809,8 @@ final class Monitor {
                 guard let scan = archive.scan(at) else { continue }
                 if at >= (dates.last ?? at) - 7 * 86_400 { samples.append(ProjectSample(scan)) }
                 var kind = "scan"
-                var text = "Vollscan, \(scan.at - scan.from) s"
-                if scan.incomplete { kind = "partial"; text = "Unvollständiger Scan" }
+                var text = dm("Vollscan, \(scan.at - scan.from) s")
+                if scan.incomplete { kind = "partial"; text = dm("Unvollständiger Scan") }
                 if let previous {
                     let before = Set(previous.denied.filter { $0.kind == nil }.map(\.path))
                     let after = Set(scan.denied.filter { $0.kind == nil }.map(\.path))
@@ -1813,11 +1819,11 @@ final class Monitor {
                         let opened = changed.filter { $0.change == "lesbar" }
                         let closed = changed.filter { $0.change != "lesbar" }
                         var parts: [String] = []
-                        if !opened.isEmpty { parts.append("erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +))))") }
-                        if !closed.isEmpty { parts.append("nicht mehr lesbare Pfade · \(closed.count) (\(format(closed.compactMap(\.bytes).reduce(0, +))))") }
+                        if !opened.isEmpty { parts.append(dm("erstmals lesbare Pfade · \(opened.count) (\(format(opened.compactMap(\.bytes).reduce(0, +))))")) }
+                        if !closed.isEmpty { parts.append(dm("nicht mehr lesbare Pfade · \(closed.count) (\(format(closed.compactMap(\.bytes).reduce(0, +))))")) }
                         if !parts.isEmpty {
                             kind = "access"
-                            text = "Zugriff geändert: " + parts.joined(separator: ", ")
+                            text = dm("Zugriff geändert: ") + parts.joined(separator: ", ")
                         }
                     }
                 }

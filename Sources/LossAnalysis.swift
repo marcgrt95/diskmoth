@@ -60,7 +60,7 @@ enum LossAnalysis {
                 "residual":nullable(d.open),"quality":d.open == nil ? "unknown":"estimated",
                 "source":"APFS and comparable scan blocks","reason":d.open.map { $0 < 0 ? "countermovement" : $0 > 0 ? "unexplained":"balanced" } ?? "incomplete_or_unmatched"])
             if !d.coverage.isEmpty {
-                var item = note("access_change","Geänderter Zugriff zählt nicht als Zuwachs.","check_access",nil,"high")
+                var item = note("access_change",dm("Geänderter Zugriff zählt nicht als Zuwachs."),"check_access",nil,"high")
                 item["count"] = d.coverage.count
                 item["seconds"] = b-a
                 observations.append(item)
@@ -69,9 +69,9 @@ enum LossAnalysis {
         }
         if d.open == nil {
             checks.append((3,lost?.magnitude ?? 0,1,"check_scan_coverage"))
-            observations.append(note("missing_baseline","Scan, Kapazität oder Volume-Zuordnung fehlt.","check_scan_coverage",nil,"high"))
+            observations.append(note("missing_baseline",dm("Scan, Kapazität oder Volume-Zuordnung fehlt."),"check_scan_coverage",nil,"high"))
         } else if let value = d.open, value < 0 {
-            hints.append(note("countermovement","Mehr Pfadwachstum als Containerverlust. Geteilte Blöcke sind möglich.","check_private_blocks",value))
+            hints.append(note("countermovement",dm("Mehr Pfadwachstum als Containerverlust. Geteilte Blöcke sind möglich."),"check_private_blocks",value))
             checks.append((1,value.magnitude,2,"check_private_blocks"))
         }
         if let scan, let last, last.at >= from {
@@ -96,10 +96,16 @@ enum LossAnalysis {
             previous = p.at
         }
         if to-previous > (to < now-86400 ? 90 : 45) { gap += to-previous }
-        for (kind,seconds,basis) in [("sample_gap",gap,"Ruhezustand oder fehlende Messpunkte möglich."),
-                                    ("compacted",compacted,"Ältere Messpunkte auf Minuten verdichtet.")] where seconds > 0 {
+        for (kind,seconds,basis) in [("sample_gap",gap,dm("Die Messreihe ist unterbrochen, Ursache und Zwischenwerte sind unbekannt.")),
+                                    ("compacted",compacted,dm("Ältere Messpunkte auf Minuten verdichtet."))] where seconds > 0 {
             var item = note(kind,basis,"check_timeline",nil,"high",["requested"])
             item["seconds"] = seconds
+            if kind == "sample_gap", let details = d.measurementGaps {
+                item["measurementGaps"] = details.map { gap -> JSONObject in
+                    ["from":gap.from, "to":gap.to, "freeChange":gap.freeChange,
+                     "reason":gap.evidence?.reason ?? "unknown"]
+                }
+            }
             observations.append(item)
             checks.append((2,0,1,"check_timeline"))
         }
@@ -112,12 +118,12 @@ enum LossAnalysis {
             }
             if let files = scan.system?.deleted, !files.isEmpty {
                 let bytes = checkedSum(files.map(\.bytes))
-                hints.append(note("open_deleted","Noch geöffnet, logische Größe am Scanende.","check_handles",bytes,"medium"))
+                hints.append(note("open_deleted",dm("Noch geöffnet, logische Größe am Scanende."),"check_handles",bytes,"medium"))
                 checks.append((1,bytes?.magnitude ?? 0,1,"check_handles"))
             }
         }
         if d.written > 0 {
-            hints.append(note("process_io","Schreibmenge einschließlich Überschreibungen und anderer Volumes.","compare_runs",
+            hints.append(note("process_io",dm("Schreibmenge einschließlich Überschreibungen und anderer Volumes."),"compare_runs",
                               Int64(exactly:d.written),"low",["requested","scan","probe"]))
             checks.append((1,d.written,2,"compare_runs"))
         }

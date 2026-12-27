@@ -208,8 +208,18 @@ vm.runInContext(`
     const spark = compassSpark();
     assert(spark.includes('data-page="history"') && spark.includes('+1 GB') && !spark.includes('NaN'));
     assert.equal(spark.match(/path d="([^"]+)"/)[1].split('M').length,3);
+    assert(spark.includes('gap-bridge') && spark.includes('stroke-dasharray'));
+    assert.match(gapText(board.history,[2,8]), /[+]1 GB/);
     board.history.points = board.history.points.slice(1,3);
-    assert.equal(compassSpark(),'');
+    assert(compassSpark().includes('gap-bridge'));
+    board.history.gapDetails = [{from:2,to:8,freeChange:-4500000000,evidence:{reason:'capacity'}}];
+    assert.match(gapText(board.history,[2,8]), /−4,5 GB/);
+    assert.match(gapText(board.history,[2,8]), /nicht ermitteln/);
+    board.history.gapDetails[0].evidence.reason='<img onerror=alert()>';
+    assert(!gapText(board.history,[2,8]).includes('img'));
+    assert.equal(nearestGap(board.history,8.5,1)[0],2);
+    assert.equal(nearestGap(board.history,10,1),undefined);
+    assert(!gapBridges(board.history,n=>n,n=>n).includes('NaN'));
     board.history.points.pop();
     assert.equal(compassSpark(),'');
 

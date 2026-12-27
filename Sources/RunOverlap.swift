@@ -195,7 +195,7 @@ extension AgentStore {
         let shared = try overlapReport(id)
         if let n = shared["sharedBytes"] as? Int64, n != 0, let from = group.compactMap({ Int($0[1]) }).max(),
            let to = group.compactMap({ Int($0[2]) }).min(), from < to {
-            lanes.append(["label":"Gemeinsame Pfade","from":from,"to":to,"bytes":n])
+            lanes.append(["label":dm("Gemeinsame Pfade"),"from":from,"to":to,"bytes":n])
         }
         return lanes
     }

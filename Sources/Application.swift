@@ -32,6 +32,9 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         status.button?.toolTip = "DiskMoth"
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        if let source = DiskLanguage.pageScript {
+            configuration.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         configuration.userContentController.add(self, name: "storage")
         web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
@@ -39,7 +42,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         window = PreviewWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = testing ? "DiskMoth (Prüfung)" : "DiskMoth"
+        window.title = testing ? dm("DiskMoth (Prüfung)") : "DiskMoth"
         window.minSize = NSSize(width: 760, height: 520)
         window.contentView = web
         window.isReleasedWhenClosed = false
@@ -71,7 +74,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
             handleTermination()
             monitor.start()
         } catch {
-            board.error = "Der Messverlauf lässt sich nicht anlegen. \(error.localizedDescription)"
+            board.error = dm("Der Messverlauf lässt sich nicht anlegen. \(error.localizedDescription)")
         }
 
         let event = NSAppleEventManager.shared().currentAppleEvent
@@ -188,19 +191,19 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         status.button?.title = " \(Int(number)) GB" + (falling ? " ▼" : "") + (alert == nil ? "" : " •")
         let goal = Double(board.target) / Double(gb)
         var tip = board.target > 0
-            ? String(format: "%.1f GB frei · Ziel %.0f GB", locale: Locale(identifier: "de_DE"), number, goal)
-            : String(format: "%.1f GB frei", locale: Locale(identifier: "de_DE"), number)
-        if falling { tip += " · der freie Platz sinkt um " + format(-board.rate) + " pro Minute" }
+            ? String(format: dm("%.1f GB frei · Ziel %.0f GB"), locale: DiskLanguage.locale, number, goal)
+            : String(format: dm("%.1f GB frei"), locale: DiskLanguage.locale, number)
+        if falling { tip += dm(" · der freie Platz sinkt um ") + format(-board.rate) + dm(" pro Minute") }
         if let projected = board.trend?.projectedLoss15m {
-            tip += "\nBleibt das Tempo gleich, sind in 15 Minuten etwa \(format(projected)) weniger frei."
+            tip += dm("\nBleibt das Tempo gleich, sind in 15 Minuten etwa \(format(projected)) weniger frei.")
         }
         if let alert, let watch = board.projectWatch, let from = watch.from {
-            tip += "\n\(alert.project) · \(alert.approximate ? "≈ " : "")\(format(alert.delta, signed: true)) von \(clock(from, day: true)) bis \(clock(watch.to, day: true))"
-            if alert.excluded > 0 { tip += " · \(alert.excluded) Ordner ohne Vergleich" }
+            tip += dm("\n\(alert.project) · \(alert.approximate ? "≈ " : "")\(format(alert.delta, signed: true)) von \(clock(from, day: true)) bis \(clock(watch.to, day: true))")
+            if alert.excluded > 0 { tip += dm(" · \(alert.excluded) Ordner ohne Vergleich") }
         }
         if !board.pendingDialogs.isEmpty {
             status.button?.title += " •"
-            tip += "\nÖffne DiskMoth, um die Auswahl zu bestätigen."
+            tip += dm("\nÖffne DiskMoth, um die Auswahl zu bestätigen.")
         }
         status.button?.toolTip = tip
     }
@@ -255,7 +258,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
             if !enabled && (service.status == .enabled || service.status == .requiresApproval) { try service.unregister() }
             error = nil
         } catch {
-            self.error = "DiskMoth konnte den automatischen Start bei der Anmeldung nicht ändern. \(error.localizedDescription)"
+            self.error = dm("DiskMoth konnte den automatischen Start bei der Anmeldung nicht ändern. \(error.localizedDescription)")
         }
         sendState()
     }
@@ -279,21 +282,27 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         let alert = NSAlert()
         let words = MergeDialog(package)
         alert.messageText = words.title
-        alert.informativeText = """
+        alert.informativeText = DiskLanguage.german ? """
             Du sparst schätzungsweise \(format(package.bytes)). Pfade, Inhalte, Zugriffsrechte und Datum bleiben gleich.
 
             Alle Kopien teilen sich danach dieselben Datenblöcke auf der Festplatte. Ist dort ein Block defekt, betrifft das alle Kopien. Ändert ein Programm eine Datei, belegt der geänderte Teil wieder eigenen Platz.
 
             DiskMoth prüft jede Datei direkt vor dem Tausch erneut. Geänderte Dateien und Dateien, die gerade in Gebrauch sind, bleiben unberührt.
+            """ : """
+            Estimated savings: \(format(package.bytes)). File paths, contents, permissions and dates stay the same.
+
+            Copies will share disk blocks. If a shared block fails, every copy that uses it is affected. Editing a file allocates new space for the parts that change.
+
+            DiskMoth checks each file again just before the swap. Changed files and files in use are left untouched.
             """
         // The list keeps the target of its checkbox alive until the answer.
         let list = MergeList(words,count:count)
         alert.accessoryView = list.view
-        let cancel = alert.addButton(withTitle:"Abbrechen")
+        let cancel = alert.addButton(withTitle:dm("Abbrechen"))
         cancel.keyEquivalent = "\r"
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
         alert.window.initialFirstResponder = cancel
-        let merge = alert.addButton(withTitle:"Zusammenlegen")
+        let merge = alert.addButton(withTitle:dm("Zusammenlegen"))
         merge.keyEquivalent = ""
         let escape = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
             if event.window == alert.window && event.keyCode == 53 { cancel.performClick(nil); return nil }
@@ -337,11 +346,11 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         let simulated = testing && Archive.permitsTestConfirmation(paths:[device.path])
         guard window.isVisible, window.isKeyWindow || simulated && attended else { return false }
         let words = SimDialog(device)
-        return ask(words.title,words.text,words.list,words.button,simulated:simulated,test:"DISKMOTH_TEST_SIMULATOR",label:"Das Gerät und seine Apps")
+        return ask(words.title,words.text,words.list,words.button,simulated:simulated,test:"DISKMOTH_TEST_SIMULATOR",label:dm("Das Gerät und seine Apps"))
     }
 
     private func ask(_ words: StackDialog,simulated: Bool) -> Bool {
-        ask(words.title,words.text,words.list,words.button,tick:words.tick,simulated:simulated,test:"DISKMOTH_TEST_STAPEL",label:"Welche Pakete DiskMoth löscht und welche du behältst")
+        ask(words.title,words.text,words.list,words.button,tick:words.tick,simulated:simulated,test:"DISKMOTH_TEST_STAPEL",label:dm("Welche Pakete DiskMoth löscht und welche du behältst"))
     }
 
     private func ask(_ title: String,_ words: String,_ list: String,_ button: String,tick: String? = nil,simulated: Bool,test: String,label: String) -> Bool {
@@ -365,7 +374,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         text.sizeToFit()
         let lock = tick.map { TickLock($0,above:scroll) }
         alert.accessoryView = lock?.view ?? scroll
-        let cancel = alert.addButton(withTitle:"Abbrechen")
+        let cancel = alert.addButton(withTitle:dm("Abbrechen"))
         cancel.keyEquivalent = "\r"
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
         alert.window.initialFirstResponder = cancel
@@ -410,7 +419,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         center.requestAuthorization(options:[.alert]) { allowed,_ in
             guard allowed else { return }
             let content = UNMutableNotificationContent()
-            content.title = "Der Stapel \(stack.title) wächst"
+            content.title = dm("Der Stapel \(stack.title) wächst")
             content.body = StackDialog.alarm(size,gain:gain)
             center.add(UNNotificationRequest(identifier:"stack-"+stack.id,content:content,trigger:nil))
         }
@@ -425,11 +434,11 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         let total = members.reduce(Int64(0)) { $0 + $1.bytes }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = members.count == 1 ? "Diesen Ordner endgültig löschen?" : "Diese \(members.count) Ordner endgültig löschen?"
-        let estimate = members.allSatisfy { $0.privateBytes != nil } ? format(members.reduce(Int64(0)) { $0 + ($1.privateBytes ?? 0) }) : "offen"
-        let origin = plan.manual == true ? "Auswahl in der App" : "Anfrage über CLI oder MCP"
+        alert.messageText = members.count == 1 ? dm("Diesen Ordner endgültig löschen?") : dm("Diese \(members.count) Ordner endgültig löschen?")
+        let estimate = members.allSatisfy { $0.privateBytes != nil } ? format(members.reduce(Int64(0)) { $0 + ($1.privateBytes ?? 0) }) : dm("offen")
+        let origin = plan.manual == true ? dm("Auswahl in der App") : dm("Anfrage über CLI oder MCP")
         let time = DateFormatter.localizedString(from:Date(timeIntervalSince1970:Double(plan.createdAt)),dateStyle:.short,timeStyle:.short)
-        alert.informativeText = "\(origin) · \(time)\n\(plan.title)\n\n\(format(total)) belegt\nGeschätzter Gewinn · \(estimate)\n\nDiskMoth löscht die Auswahl endgültig, ohne sie in den Papierkorb zu legen. Danach misst DiskMoth den freien Platz."
+        alert.informativeText = dm("\(origin) · \(time)\n\(plan.title)\n\n\(format(total)) belegt\nGeschätzter Gewinn · \(estimate)\n\nDiskMoth löscht die Auswahl endgültig, ohne sie in den Papierkorb zu legen. Danach misst DiskMoth den freien Platz.")
         let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 520, height: 0))
         text.isEditable = false
         text.drawsBackground = false
@@ -442,11 +451,11 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         text.autoresizingMask = [.width]
         text.sizeToFit()
         alert.accessoryView = scroll
-        let cancel = alert.addButton(withTitle:"Abbrechen")
+        let cancel = alert.addButton(withTitle:dm("Abbrechen"))
         cancel.keyEquivalent = "\r"
         alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
         alert.window.initialFirstResponder = cancel
-        let delete = alert.addButton(withTitle: "Endgültig löschen")
+        let delete = alert.addButton(withTitle: dm("Endgültig löschen"))
         delete.hasDestructiveAction = true
         delete.keyEquivalent = ""
         let escapeMonitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
@@ -509,9 +518,9 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         case "workspace-add":
             guard message.webView === web, window.isKeyWindow, NSApp.isActive, !testing else { return }
             let panel = NSOpenPanel()
-            panel.title = "Projektordner auswählen"
-            panel.message = "Wähle den Hauptordner eines Git-Repositorys oder den gemeinsamen Ordner mehrerer Projekte."
-            panel.prompt = "Auswählen"
+            panel.title = dm("Projektordner auswählen")
+            panel.message = dm("Wähle den Hauptordner eines Git-Repositorys oder den gemeinsamen Ordner mehrerer Projekte.")
+            panel.prompt = dm("Auswählen")
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             panel.canCreateDirectories = false
@@ -639,10 +648,10 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
                   let outputs = board.inbox?.packages.flatMap(\.candidates) else { return }
             let selected = outputs.filter { item in item.candidateID.map(ids.contains) == true }
             guard selected.count == ids.count else { return }
-            monitor?.delete(selected.map(\.path),title:"Abgeschlossene Aufgaben",planID:nil,inboxIDs:ids)
+            monitor?.delete(selected.map(\.path),title:dm("Abgeschlossene Aufgaben"),planID:nil,inboxIDs:ids)
         case "delete":
             if let request = value as? [String: Any], let paths = request["paths"] as? [String], !paths.isEmpty {
-                monitor?.delete(paths, title: request["title"] as? String ?? "Aufräumen", planID: request["planID"] as? String)
+                monitor?.delete(paths, title: request["title"] as? String ?? dm("Aufräumen"), planID: request["planID"] as? String)
             }
         case "begin":
             if let id = value as? String { monitor?.begin(id) }
@@ -759,23 +768,23 @@ private func mainMenu() -> NSMenu {
         return entry
     }
     submenu("DiskMoth", [
-        item("Über DiskMoth", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+        item(dm("Über DiskMoth"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
         .separator(),
-        item("DiskMoth ausblenden", #selector(NSApplication.hide(_:)), "h"),
-        item("Andere ausblenden", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
-        item("Alle einblenden", #selector(NSApplication.unhideAllApplications(_:)), ""),
+        item(dm("DiskMoth ausblenden"), #selector(NSApplication.hide(_:)), "h"),
+        item(dm("Andere ausblenden"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+        item(dm("Alle einblenden"), #selector(NSApplication.unhideAllApplications(_:)), ""),
         .separator(),
-        item("DiskMoth beenden", #selector(NSApplication.terminate(_:)), "q"),
+        item(dm("DiskMoth beenden"), #selector(NSApplication.terminate(_:)), "q"),
     ])
-    submenu("Bearbeiten", [
-        item("Kopieren", #selector(NSText.copy(_:)), "c"),
-        item("Einsetzen", #selector(NSText.paste(_:)), "v"),
-        item("Alles auswählen", #selector(NSText.selectAll(_:)), "a"),
+    submenu(dm("Bearbeiten"), [
+        item(dm("Kopieren"), #selector(NSText.copy(_:)), "c"),
+        item(dm("Einsetzen"), #selector(NSText.paste(_:)), "v"),
+        item(dm("Alles auswählen"), #selector(NSText.selectAll(_:)), "a"),
     ])
-    let window = [item("Schließen", #selector(NSWindow.performClose(_:)), "w"),
-                  item("Im Dock ablegen", #selector(NSWindow.performMiniaturize(_:)), "m"),
-                  item("Zoomen", #selector(NSWindow.performZoom(_:)), "")]
-    submenu("Fenster", window)
+    let window = [item(dm("Schließen"), #selector(NSWindow.performClose(_:)), "w"),
+                  item(dm("Im Dock ablegen"), #selector(NSWindow.performMiniaturize(_:)), "m"),
+                  item(dm("Zoomen"), #selector(NSWindow.performZoom(_:)), "")]
+    submenu(dm("Fenster"), window)
     NSApplication.shared.windowsMenu = menu.items.last?.submenu
     return menu
 }

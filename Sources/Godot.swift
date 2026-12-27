@@ -7,9 +7,9 @@ enum GodotOutput: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .builds: return "Godot-Testbuilds"
-        case .imports: return "Godot-Importcache"
-        case .review: return "Godot-Prüfausgaben"
+        case .builds: return dm("Godot-Testbuilds")
+        case .imports: return dm("Godot-Importcache")
+        case .review: return dm("Godot-Prüfausgaben")
         }
     }
 
@@ -55,7 +55,7 @@ enum GodotOutput: String, CaseIterable {
         let files = FileManager.default
         guard DirectoryStamp.read(path) != nil,
               let names = try? files.contentsOfDirectory(atPath: path), !names.isEmpty else {
-            return "Der Ordner fehlt, ist leer oder lässt sich nicht direkt prüfen."
+            return dm("Der Ordner fehlt, ist leer oder lässt sich nicht direkt prüfen.")
         }
         if self == .imports {
             let pattern = try! NSRegularExpression(pattern: #"^.+-[0-9a-f]{32}\.(md5|ctex|scn|mp3str|sample|oggvorbisstr|fontdata|res|mesh|translation)$"#)
@@ -65,9 +65,9 @@ enum GodotOutput: String, CaseIterable {
                 guard pattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil,
                       all.contains((name as NSString).deletingPathExtension + ".md5"),
                       lstat(path + "/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                    return "Unbekannte Datei im Importcache: " + name
+                    return dm("Unbekannte Datei im Importcache: ") + name
                 }
-                if info.st_mtimespec.tv_sec > cutoff { return "Godot hat gerade Dateien importiert." }
+                if info.st_mtimespec.tv_sec > cutoff { return dm("Godot hat gerade Dateien importiert.") }
             }
             return nil
         }
@@ -81,24 +81,24 @@ enum GodotOutput: String, CaseIterable {
     static func inspectExport(_ app: String, cutoff: Int) -> String? {
         let files = FileManager.default
         guard app.hasSuffix(".app"), let allowed = exportFiles(app) else {
-            return "Kein eindeutiger Godot-Export: " + (app as NSString).lastPathComponent
+            return dm("Kein eindeutiger Godot-Export: ") + (app as NSString).lastPathComponent
         }
         var failed = false
         guard let walk = files.enumerator(at: URL(fileURLWithPath: app), includingPropertiesForKeys: nil,
                                           errorHandler: { _, _ in failed = true; return false }) else {
-            return "Der Export lässt sich nicht vollständig lesen."
+            return dm("Der Export lässt sich nicht vollständig lesen.")
         }
         for case let file as URL in walk {
             let relative = String(file.path.dropFirst(app.count + 1))
             var info = stat()
-            guard lstat(file.path, &info) == 0 else { return "Datei während der Prüfung verändert." }
-            if info.st_mtimespec.tv_sec > cutoff { return "Der Export wurde gerade geändert." }
+            guard lstat(file.path, &info) == 0 else { return dm("Datei während der Prüfung verändert.") }
+            if info.st_mtimespec.tv_sec > cutoff { return dm("Der Export wurde gerade geändert.") }
             if info.st_mode & S_IFMT == S_IFDIR {
                 if ["Contents", "Contents/Resources", "Contents/MacOS", "Contents/Frameworks", "Contents/_CodeSignature"].contains(relative) { continue }
             } else if info.st_mode & S_IFMT == S_IFREG && allowed.contains(relative) { continue }
-            return "Zusätzliche Datei oder Verknüpfung im Export: " + relative
+            return dm("Zusätzliche Datei oder Verknüpfung im Export: ") + relative
         }
-        if failed { return "Der Export lässt sich nicht vollständig lesen." }
+        if failed { return dm("Der Export lässt sich nicht vollständig lesen.") }
         return nil
     }
 
@@ -107,7 +107,7 @@ enum GodotOutput: String, CaseIterable {
         var failed = false
         guard let walk = FileManager.default.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil,
                                                         errorHandler: { _, _ in failed = true; return true }) else {
-            return ["Die Prüfausgaben lassen sich nicht lesen."]
+            return [dm("Die Prüfausgaben lassen sich nicht lesen.")]
         }
         for case let url as URL in walk {
             var info = stat()
@@ -117,13 +117,13 @@ enum GodotOutput: String, CaseIterable {
             switch url.pathExtension.lowercased() {
             case "mp4", "mov", "m4v", "avi", "mkv", "webm", "mxf", "ogv": group = "Videos"
             case "log": group = "Logs"
-            case "png", "jpg", "jpeg", "webp", "heic": group = "Bilder"
-            default: group = "Weitere Belege"
+            case "png", "jpg", "jpeg", "webp", "heic": group = dm("Bilder")
+            default: group = dm("Weitere Belege")
             }
             groups[group, default: 0] += Int64(info.st_blocks) * 512
         }
         var result = groups.keys.sorted().map { $0 + " · " + format(groups[$0] ?? 0) }
-        if failed { result.append("Einzelne Belege waren nicht lesbar.") }
+        if failed { result.append(dm("Einzelne Belege waren nicht lesbar.")) }
         return result
     }
 }

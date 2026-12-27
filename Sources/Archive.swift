@@ -282,8 +282,13 @@ final class Archive {
             }
             bucket.removeAll(keepingCapacity: true)
         }
-        for pulse in pulses where pulse.at >= now - 7 * 86_400 {
-            if pulse.at >= now - 86_400 {
+        for (index, pulse) in pulses.enumerated() where pulse.at >= now - 7 * 86_400 {
+            // A one-minute bucket could turn a real 150 s pause into a false gap.
+            // Keep both neighbours unchanged before reducing older data.
+            let boundary = MeasurementGap.threshold - 60
+            let edge = (index > 0 && pulse.at - pulses[index-1].at > boundary)
+                || (index+1 < pulses.count && pulses[index+1].at - pulse.at > boundary)
+            if pulse.at >= now - 86_400 || edge {
                 flush()
                 result.append(pulse)
             } else {
@@ -298,6 +303,9 @@ final class Archive {
     func save(_ pulses: [Pulse]) throws {
         var part = pulses[...]
         while true {
+            // Timeline compression has a dedicated writer, independent of other records.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(Array(part))
             let compressed = try (data as NSData).compressed(using: .lzfse) as Data
             if compressed.count <= 12 * Int(mib) {

@@ -85,7 +85,7 @@ enum TreeManifest {
     static func read(_ path: String, kind: String, deadline: Date = Date().addingTimeInterval(12),
                      remember: (Record) -> Void = { _ in },
                      cancelled: () -> Bool = { false }) throws -> String {
-        let refuse = AgentError("unsafe_tree", "Zusatzmaterial, Verknüpfung oder unvollständige Prüfung.")
+        let refuse = AgentError("unsafe_tree", dm("Zusatzmaterial, Verknüpfung oder unvollständige Prüfung."))
         let root = readablePath(scanRoot)
         var volume = stat()
         guard validAgentPath(path), !protectedMaterial(path), path != root, isUnder(path, root),

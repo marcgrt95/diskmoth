@@ -9,9 +9,9 @@ struct MergeDialog {
 
     init(_ package: MergePackage) {
         let count = package.items.count
-        title = count == 1 ? "1 Kopie mit einer identischen Datei zusammenlegen?":"\(count.formatted(.number.locale(Locale(identifier:"de_DE")))) gleiche Dateien zusammenlegen?"
+        title = count == 1 ? dm("1 Kopie mit einer identischen Datei zusammenlegen?"):dm("\(count.formatted(.number.locale(DiskLanguage.locale))) gleiche Dateien zusammenlegen?")
         let groups = MergePackage.groups(package.items)
-        func amount(_ n: Int) -> String { n == 1 ? "1 Datei":"\(n) Dateien" }
+        func amount(_ n: Int) -> String { n == 1 ? dm("1 Datei"):dm("\(n) Dateien") }
         func block(_ group: MergePackage.Group,_ lines: [String]) -> String {
             ([group.project,format(group.bytes),amount(group.items.count)].joined(separator:" · ")+"\n")+lines.joined(separator:"\n")
         }
@@ -50,7 +50,7 @@ final class MergeList: NSObject {
         text.drawsBackground = false
         text.font = NSFont.monospacedSystemFont(ofSize:11,weight:.regular)
         text.string = short ? words.files:words.folders
-        text.setAccessibilityLabel("Dateien, die danach dieselben Speicherblöcke nutzen")
+        text.setAccessibilityLabel(dm("Dateien, die danach dieselben Speicherblöcke nutzen"))
         text.isVerticallyResizable = true
         text.maxSize = NSSize(width:560,height:CGFloat.greatestFiniteMagnitude)
         text.autoresizingMask = [.width]
@@ -65,7 +65,7 @@ final class MergeList: NSObject {
         view.addSubview(scroll)
         super.init()
         guard !short else { return }
-        let box = NSButton(checkboxWithTitle:"Dateien einzeln anzeigen",target:self,action:#selector(toggle(_:)))
+        let box = NSButton(checkboxWithTitle:dm("Dateien einzeln anzeigen"),target:self,action:#selector(toggle(_:)))
         box.frame = NSRect(x:0,y:0,width:560,height:20)
         view.addSubview(box)
     }

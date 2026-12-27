@@ -59,6 +59,6 @@ enum StackAftermath {
         guard !rows.isEmpty else { return nil }
         let sum = rows.reduce(Int64(0)) { $0+$1.0 }
         return ["bytes":sum,"items":rows.prefix(3).map(\.1),"checkedAt":index.scanAt,"confirm":"app",
-                "summary":"In diesem Projekt sind \(format(sum)) aus älteren Paketen belegt. Lege das Paket nur auf ausdrücklichen Wunsch vor. Der Nutzer entscheidet in DiskMoth, ob er es löscht."]
+                "summary":dm("In diesem Projekt sind \(format(sum)) aus älteren Paketen belegt. Lege das Paket nur auf ausdrücklichen Wunsch vor. Der Nutzer entscheidet in DiskMoth, ob er es löscht.")]
     }
 }

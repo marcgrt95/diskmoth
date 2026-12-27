@@ -108,7 +108,7 @@ struct StorageView {
 
     func requireEvidence() throws -> CleanupPlan {
         guard !protection.unreadable else { throw AgentError.store }
-        guard let cleanup else { throw AgentError("evidence_" + evidence, "Aktuelle Belege fehlen.", 3, "refresh") }
+        guard let cleanup else { throw AgentError("evidence_" + evidence, dm("Aktuelle Belege fehlen."), 3, "refresh") }
         return cleanup
     }
 
@@ -280,9 +280,9 @@ final class StorageService {
             let invalid = origin?["current"] as? Bool == false
             if invalid {
                 decision = PolicyDecision(verdict:"protected",reasonCodes:["generation_changed"])
-                insight.verdict = "Behalten"
-                insight.reason = "Die gemeldete Ausgabe wurde verändert oder ersetzt."
-                insight.step = "Neue Version prüfen."
+                insight.verdict = dm("Behalten")
+                insight.reason = dm("Die gemeldete Ausgabe wurde verändert oder ersetzt.")
+                insight.step = dm("Neue Version prüfen.")
             }
             let residual = v.residues()?.rows.filter { $0.path == path } ?? []
             return AgentResponse(["path":path,"scanAt":nullable(v.scan?.at),"source":entry != nil ? "scan" : member != nil ? "inspection":residual.isEmpty ? "unknown":"inventory",
@@ -292,7 +292,7 @@ final class StorageService {
                                   "candidateId":nullable(invalid ? nil : v.candidates().first { $0.path == path }?.id)])
         case .check:
             let current = view()
-            guard let scan = current.scan else { throw AgentError("scan_missing", "Vollscan fehlt.") }
+            guard let scan = current.scan else { throw AgentError("scan_missing", dm("Vollscan fehlt.")) }
             let paths = args.paths!.map(readablePath)
             func visible(_ path: String) -> Bool {
                 !privateAgentPath(path) && !scan.denied.contains { isUnder(path,$0.path) }
@@ -308,12 +308,12 @@ final class StorageService {
                 let codes = check.policy?.reasonCodes ?? (check.eligibleForDialog ? ["regenerable"] : [manual ? "manual_review" : "protected"])
                 item["reasons"] = codes
                 // Never export filenames, PIDs, branches or user-defined rules from local explanations.
-                let messages = ["manual_review":"Nur einzeln prüfen. Kein Löschvorschlag.",
-                    "refresh_required":"Belege erneuern und erneut prüfen.",
-                    "pending_review":"Abnahme offen.", "deferred":"Später erneut prüfen.",
-                    "regenerable":"Im Dialog wählbar.", "preferred":"Im Dialog wählbar.",
-                    "keep":"Geschützt.", "insufficient_evidence":"Belege reichen nicht aus."]
-                item["explanation"] = codes.map { messages[$0] ?? "In DiskMoth prüfen." }
+                let messages = ["manual_review":dm("Nur einzeln prüfen. Kein Löschvorschlag."),
+                    "refresh_required":dm("Belege erneuern und erneut prüfen."),
+                    "pending_review":dm("Abnahme offen."), "deferred":dm("Später erneut prüfen."),
+                    "regenerable":dm("Im Dialog wählbar."), "preferred":dm("Im Dialog wählbar."),
+                    "keep":dm("Geschützt."), "insufficient_evidence":dm("Belege reichen nicht aus.")]
+                item["explanation"] = codes.map { messages[$0] ?? dm("In DiskMoth prüfen.") }
                 return item
             }
             return AgentResponse(["total":items.count,"items":items,"nextPage":NSNull(),"source":"scan/measured@scanAt"])

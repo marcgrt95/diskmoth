@@ -5,10 +5,10 @@ enum FinalCutMedia: String, Hashable {
 
     var title: String {
         switch self {
-        case .render: return "Renderdateien"
-        case .optimized: return "Optimierte Medien"
-        case .proxy: return "Proxy-Medien"
-        case .transcoded: return "Umcodierte Medien"
+        case .render: return dm("Renderdateien")
+        case .optimized: return dm("Optimierte Medien")
+        case .proxy: return dm("Proxy-Medien")
+        case .transcoded: return dm("Umcodierte Medien")
         }
     }
 

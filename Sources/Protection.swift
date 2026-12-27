@@ -124,9 +124,9 @@ struct Protection: Codable {
     }
 
     func reason(for path: String) -> String? {
-        if unreadable { return "Die Liste „Behalten“ ist nicht lesbar. Löschungen bleiben gesperrt." }
+        if unreadable { return dm("Die Liste „Behalten“ ist nicht lesbar. Löschungen bleiben gesperrt.") }
         if let match = paths.first(where: { overlaps(path, $0) }) {
-            return "Steht auf deiner Liste „Behalten“ · " + match
+            return dm("Steht auf deiner Liste „Behalten“ · ") + match
         }
         return locks?.first { $0.covers(path) }?.reason
     }

@@ -139,15 +139,15 @@ extension StorageService {
         var session = try startSession(args,db:db,proof:proof,paths:paths)
         try? RecordedTool.save(child,run:session.runID,db:db)
         let plan = try? beforeBuild(session,db:db)
-        let note = plan?.message ?? "Bedarf unbekannt."
+        let note = plan?.message ?? dm("Bedarf unbekannt.")
         let gap = plan?.shortfall.map { shortfall in
             guard shortfall > 0 else { return "" }
-            return plan?.target == nil ? " Voraussichtlich fehlen \(format(shortfall)) für den Lauf."
-                : " Bis zum Ziel fehlen voraussichtlich \(format(shortfall))."
+            return plan?.target == nil ? dm(" Voraussichtlich fehlen \(format(shortfall)) für den Lauf.")
+                : dm(" Bis zum Ziel fehlen voraussichtlich \(format(shortfall)).")
         } ?? ""
         try? FileHandle.standardError.write(contentsOf:Data(("DiskMoth · " + note + gap + "\n").utf8))
         if let reusable = plan?.reuse, !reusable.isEmpty {
-            try? FileHandle.standardError.write(contentsOf:Data("DiskMoth · Bestehende Builds im Projekt prüfen. Details über agent preflight.\n".utf8))
+            try? FileHandle.standardError.write(contentsOf:Data(dm("DiskMoth · Bestehende Builds im Projekt prüfen. Details über agent preflight.\n").utf8))
         }
         var warned = Set<String>()
         if pendingRunSignal != 0 {
@@ -176,7 +176,7 @@ extension StorageService {
                 let read = read_process_usage(childID,&usage) == 0 && String(usage.ri_proc_start_abstime) == childStart
                 let freeNow = capacityReading()
                 for warning in (try? BuildBudget.warnings(db,free:freeNow,run:session.runID)) ?? [] where warned.insert(warning.reason).inserted {
-                    try? FileHandle.standardError.write(contentsOf:Data(("DiskMoth · "+warning.message+" Ursache offen.\n").utf8))
+                    try? FileHandle.standardError.write(contentsOf:Data(("DiskMoth · "+warning.message+dm(" Ursache offen.\n")).utf8))
                 }
                 try? db.sample(session.runID,free:freeNow,at:at,written:read ? usage.ri_diskio_byteswritten:nil)
                 next = at + 5
@@ -224,7 +224,7 @@ extension StorageService {
             }
         } catch { registrationFailed = true }
         if registrationFailed {
-            try? FileHandle.standardError.write(contentsOf:Data("DiskMoth · Nicht alle Ausgaben konnten registriert werden. Bitte einzeln prüfen.\n".utf8))
+            try? FileHandle.standardError.write(contentsOf:Data(dm("DiskMoth · Nicht alle Ausgaben konnten registriert werden. Bitte einzeln prüfen.\n").utf8))
         }
         let report = AgentResponse.envelope(clock()) {
             var result = try finishSession(db.session(session.id,proof:proof),db:db,outcome:outcome)
@@ -235,10 +235,10 @@ extension StorageService {
             try? FileHandle.standardOutput.write(contentsOf:data + Data([10]))
         } else {
             let data = report.object["data"] as? JSONObject
-            let growth = (data?["comparableGrowth"] as? Int64).map { format($0,signed:true) } ?? "offen"
-            let peak = (data?["observedPeak"] as? Int64).map { format($0) } ?? "offen"
-            print("DiskMoth · \(session.runID) · \(outcome) · Pfade \(growth) · Beobachtete Untergrenze der Spitze am Container \(peak)")
-            print("Details mit agent summary --session \(session.id) --json")
+            let growth = (data?["comparableGrowth"] as? Int64).map { format($0,signed:true) } ?? dm("offen")
+            let peak = (data?["observedPeak"] as? Int64).map { format($0) } ?? dm("offen")
+            print(dm("DiskMoth · \(session.runID) · \(outcome) · Pfade \(growth) · Beobachtete Untergrenze der Spitze am Container \(peak)"))
+            print(dm("Details mit agent summary --session \(session.id) --json"))
         }
         return code
     }

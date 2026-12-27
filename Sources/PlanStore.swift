@@ -92,7 +92,7 @@ extension AgentStore {
         var plan = try decoded(PreparedPlan.self,row[0])
         guard plan.archiveID == archiveID, (plan.build == Self.planFormat && plan.rulesVersion == Advice.version || ["interrupted","stale","completed","cancelled","failed","partial","expired"].contains(row[1])),
               (request ? plan.requestID : plan.id) == key, let revision = Int(row[2]) else {
-            throw AgentError("version_mismatch","Auftrag und App passen nicht zusammen.")
+            throw AgentError("version_mismatch",dm("Auftrag und App passen nicht zusammen."))
         }
         plan.state = row[1]
         plan.revision = revision
@@ -100,7 +100,7 @@ extension AgentStore {
     }
 
     func plan(_ id: String) throws -> PreparedPlan {
-        guard let plan = try lookup(id) else { throw AgentError("plan_missing","Vorschlag nicht gefunden.",3,"status") }
+        guard let plan = try lookup(id) else { throw AgentError("plan_missing",dm("Vorschlag nicht gefunden."),3,"status") }
         return plan
     }
 
@@ -181,7 +181,7 @@ extension AgentStore {
                         history.append(ActionRecord(id:item.actionID,planID:item.id,
                             at:item.removalTimes?.values.max() ?? item.createdAt,title:item.title,
                             paths:item.removed,kind:"delete",open:true,freeBefore:before,freeAfter:item.freeAfter,
-                            settledAt:item.settledAt,pathBefore:total,pathAfter:nil,failed:["Vorgang unterbrochen"]))
+                            settledAt:item.settledAt,pathBefore:total,pathAfter:nil,failed:[dm("Vorgang unterbrochen")]))
                         try archive.save(history)
                     }
                 }
@@ -246,7 +246,7 @@ extension AgentStore {
     func job(_ id: String, now: Int) throws -> AgentResponse {
         guard let row = try rows("SELECT state,deadline,result,type FROM jobs WHERE id=? AND archiveID=?",
                                  [id,archiveID]).first, let deadline = Int(row[1]) else {
-            throw AgentError("job_missing","Prüfauftrag nicht gefunden.")
+            throw AgentError("job_missing",dm("Prüfauftrag nicht gefunden."))
         }
         let state = deadline <= now && ["queued","running"].contains(row[0]) ? "expired" : row[0]
         if AnalysisJob.kinds.contains(row[3]) {
@@ -260,6 +260,6 @@ extension AgentStore {
 }
 
 extension AgentError {
-    static let requestConflict = AgentError("request_conflict","Diese Anfrage-ID gehört bereits zu einer anderen Auswahl.",4)
-    static let noApp = AgentError("app_unavailable","DiskMoth läuft für dieses Archiv nicht.",3,"assistent --frisch --json")
+    static let requestConflict = AgentError("request_conflict",dm("Diese Anfrage-ID gehört bereits zu einer anderen Auswahl."),4)
+    static let noApp = AgentError("app_unavailable",dm("DiskMoth läuft für dieses Archiv nicht."),3,"assistent --frisch --json")
 }

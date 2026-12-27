@@ -18,10 +18,10 @@ struct AgentError: Error {
         self.status = status
         self.next = next
     }
-    static let store = AgentError("store_unavailable", "DiskMoth kann die lokalen Schutzregeln oder die gespeicherten Aufträge nicht lesen.", 5)
-    static let conflict = AgentError("snapshot_changed", "Der Stand hat sich geändert.", 4, "status")
-    static let invalid = AgentError("invalid_arguments", "Die Eingaben sind ungültig oder überschreiten die erlaubten Grenzen. Prüfe die Angaben in capabilities.", 2)
-    static let timeout = AgentError("timeout", "Die Prüfung hat das Zeitlimit erreicht.", 4)
+    static let store = AgentError("store_unavailable", dm("DiskMoth kann die lokalen Schutzregeln oder die gespeicherten Aufträge nicht lesen."), 5)
+    static let conflict = AgentError("snapshot_changed", dm("Der Stand hat sich geändert."), 4, "status")
+    static let invalid = AgentError("invalid_arguments", dm("Die Eingaben sind ungültig oder überschreiten die erlaubten Grenzen. Prüfe die Angaben in capabilities."), 2)
+    static let timeout = AgentError("timeout", dm("Die Prüfung hat das Zeitlimit erreicht."), 4)
 }
 
 func randomID(_ prefix: String) -> String {
@@ -61,7 +61,7 @@ final class AgentStore {
     func ownerTag(_ pid: Int32) -> String {
         "\(archiveID)/\(Self.product)/\(Self.build)/\(Self.planFormat)/\(pid)"
     }
-    static let absent = AgentError("notInitialized", "Die App hat den lokalen Auftragsspeicher noch nicht angelegt.")
+    static let absent = AgentError("notInitialized", dm("Die App hat den lokalen Auftragsspeicher noch nicht angelegt."))
     private static let unavailable = AgentError.store
 
     private static func exists(_ path: String, directory: Bool = false) throws -> Bool {
@@ -133,7 +133,7 @@ final class AgentStore {
             if try Self.exists(owner) {
                 oldOwner = open(owner, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
                 guard oldOwner >= 0, flock(oldOwner,LOCK_EX | LOCK_NB) == 0 else {
-                    throw AgentError("version_mismatch","Zum Aktualisieren zuerst die ältere App beenden.",4)
+                    throw AgentError("version_mismatch",dm("Zum Aktualisieren zuerst die ältere App beenden."),4)
                 }
             }
             if marked {
@@ -182,7 +182,7 @@ final class AgentStore {
             }
         }
         if (Int(version ?? "") ?? 0) > Self.schema {
-            throw AgentError("version_mismatch","Der Verlauf braucht eine neuere Version von DiskMoth.",5)
+            throw AgentError("version_mismatch",dm("Der Verlauf braucht eine neuere Version von DiskMoth."),5)
         }
         guard try scalar("PRAGMA user_version") == String(Self.schema),
               let row = try rows("SELECT archiveID,secret FROM meta WHERE id=1").first else { throw Self.unavailable }
@@ -225,8 +225,8 @@ final class AgentStore {
 
     private func failure() -> AgentError {
         switch sqlite3_errcode(db) {
-        case SQLITE_BUSY, SQLITE_LOCKED, SQLITE_CONSTRAINT: return AgentError("busy", "Ein anderer Vorgang hat Vorrang.", 4)
-        case SQLITE_FULL: return AgentError("store_full", "Kein Platz für weitere Aufträge.", 4)
+        case SQLITE_BUSY, SQLITE_LOCKED, SQLITE_CONSTRAINT: return AgentError("busy", dm("Ein anderer Vorgang hat Vorrang."), 4)
+        case SQLITE_FULL: return AgentError("store_full", dm("Kein Platz für weitere Aufträge."), 4)
         default: return AgentError.store
         }
     }
@@ -311,7 +311,7 @@ final class AgentStore {
         guard Archive.takeOwnerLock(fd), ftruncate(fd,0) == 0,
               Darwin.write(fd,tag,tag.utf8.count) == tag.utf8.count else {
             close(fd)
-            throw AgentError("app_busy","DiskMoth läuft bereits für diesen Verlauf.",4)
+            throw AgentError("app_busy",dm("DiskMoth läuft bereits für diesen Verlauf."),4)
         }
         return fd
     }

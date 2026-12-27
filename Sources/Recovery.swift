@@ -84,10 +84,10 @@ struct Recovery: Codable {
 
     var line: String? {
         guard let total, total > 0 else { return nil }
-        var text = "Geschätzter Gewinn · \(format(total))"
-        if let folders, folders > 0 { text += " · Ordner \(format(folders))" }
-        if let stacks, stacks > 0 { text += " · Stapel \(format(stacks))" }
-        if let merge, merge > 0 { text += " · Gleiche Dateien zusammenlegen \(format(merge))" }
+        var text = dm("Geschätzter Gewinn · \(format(total))")
+        if let folders, folders > 0 { text += dm(" · Ordner \(format(folders))") }
+        if let stacks, stacks > 0 { text += dm(" · Stapel \(format(stacks))") }
+        if let merge, merge > 0 { text += dm(" · Gleiche Dateien zusammenlegen \(format(merge))") }
         return text
     }
 }

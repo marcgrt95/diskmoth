@@ -123,7 +123,7 @@ extension AgentStore {
             let folded = item.path.precomposedStringWithCanonicalMapping.lowercased()
             guard !taken.contains(where:{ $0[1] == key || overlaps(folded,$0[0].precomposedStringWithCanonicalMapping.lowercased()) }),
                   !held.contains(where:{ $0.1 == key || overlaps(folded,$0.0) }) else {
-                throw AgentError("candidate_reserved","Ein anderer Plan belegt diese Auswahl.",4)
+                throw AgentError("candidate_reserved",dm("Ein anderer Plan belegt diese Auswahl."),4)
             }
             held.append((folded,key))
             try run("INSERT INTO plan_claims VALUES(?,?,?,?,?,?,?)",

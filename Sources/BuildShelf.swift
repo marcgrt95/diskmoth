@@ -108,7 +108,7 @@ struct BuildShelf {
         let path, runID: String
         let at: Int
         let sameCommit: Bool?
-        var next = "Prüfe den Commit, die Eingaben, deine lokalen Änderungen und die Programmversion, bevor du den Build erneut nutzt."
+        var next = dm("Prüfe den Commit, die Eingaben, deine lokalen Änderungen und die Programmversion, bevor du den Build erneut nutzt.")
     }
 
     func reuse(project: String, task: String, variant: String, head: String?, db: AgentStore, excluding: String? = nil, hintsOnly: Bool = false) throws -> [Reuse] {

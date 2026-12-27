@@ -72,7 +72,7 @@ extension AgentStore {
             WHERE state IN ('prepared','queued','checking','awaitingConfirmation','executing')
             """
         for row in try rows(sql) where overlaps(root, row[2]) {
-            if row[1] == "executing" { throw AgentError("path_busy","DiskMoth bearbeitet diesen Ordner gerade.",4) }
+            if row[1] == "executing" { throw AgentError("path_busy",dm("DiskMoth bearbeitet diesen Ordner gerade."),4) }
             try run("UPDATE plans SET blocked=1,state=CASE WHEN state IN ('prepared','queued') THEN 'stale' ELSE state END WHERE id=?", [row[0]])
         }
     }
@@ -103,7 +103,7 @@ struct Workspace {
     }
 
     init(_ path: String, archiveID: String, deadline: Date? = nil) throws {
-        let invalid = AgentError("invalid_root","Direkten Git-Arbeitsordner im Projektbereich angeben.",2)
+        let invalid = AgentError("invalid_root",dm("Direkten Git-Arbeitsordner im Projektbereich angeben."),2)
         var volume = stat()
         guard validAgentPath(path), let project = ProjectRoot(path), project.path == path,
               !privateAgentPath(path), !overlaps(path, Archive.physical(Archive.location())),
@@ -180,11 +180,11 @@ extension AgentStore {
 
     func session(_ id: String, proof: String? = nil) throws -> SessionRecord {
         guard let row = try rows(Self.sessionQuery + " WHERE s.id=?", [id]).first else {
-            throw AgentError("session_missing","Aufgabe nicht gefunden.")
+            throw AgentError("session_missing",dm("Aufgabe nicht gefunden."))
         }
         if let proof {
             guard !proof.isEmpty, try scalar("SELECT ownerDigest FROM sessions WHERE id=?", [id]) == digest([archiveID,proof]) else {
-                throw AgentError("not_owner","Nur der ursprüngliche Client kann diese Aufgabe ändern.",4)
+                throw AgentError("not_owner",dm("Nur der ursprüngliche Client kann diese Aufgabe ändern."),4)
             }
         }
         return try SessionRecord(row)
@@ -223,14 +223,14 @@ final class SessionChannel {
             var fd = stat()
             guard fstat(3,&fd) == 0, fd.st_mode & S_IFMT == S_IFIFO,
                   Darwin.write(3,secret + "\n",65) == 65 else {
-                throw AgentError("owner_fd_required","Für den Start eine private Pipe auf Dateideskriptor 3 öffnen.",2)
+                throw AgentError("owner_fd_required",dm("Für den Start eine private Pipe auf Dateideskriptor 3 öffnen."),2)
             }
             return secret
         }
         var buffer = [CChar](repeating:0,count:66)
         guard isatty(STDIN_FILENO) == 0, fgets(&buffer,66,stdin) != nil, buffer[64] == 10,
               let secret = String(validatingUTF8:buffer)?.trimmingCharacters(in:.newlines), secret.utf8.count == 64,
-              secret.allSatisfy(\.isHexDigit) else { throw AgentError("not_owner","Besitznachweis über stdin erforderlich.",4) }
+              secret.allSatisfy(\.isHexDigit) else { throw AgentError("not_owner",dm("Besitznachweis über stdin erforderlich."),4) }
         return secret
     }
 }
@@ -330,7 +330,7 @@ extension StorageService {
             return try db.session(id)
         }
         guard saved.ended == nil else {
-            throw AgentError("session_ended","Diese Aufgabe ist beendet. Neue Anfrage-ID verwenden.",4)
+            throw AgentError("session_ended",dm("Diese Aufgabe ist beendet. Neue Anfrage-ID verwenden."),4)
         }
         guard saved.id == id else { return saved }
         try? db.signal()

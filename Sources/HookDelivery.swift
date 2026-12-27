@@ -237,11 +237,11 @@ extension AgentStore {
             let tasks = Int(known?[0] ?? "") ?? 0, older = Int(known?[1] ?? "") ?? 0
             let cause = !failures.isEmpty ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":"silent"):
                 older > 0 ? "older_tasks":gaps.isEmpty ? "ok":"partial"
-            let step = ["failing":"Fehlercode prüfen. Die Meldungen kommen nur teilweise an.",
-                "steps_missing":"Aufgaben kommen an, Schritte nicht. Oft sind die Hooks älter als die App oder ausgeschaltet. Stand mit install.py preview prüfen. Neue Hooks gelten für neue Aufgaben.",
-                "silent":"Keine Aufgabe und kein Schritt im Zeitraum. Der Client war nicht aktiv oder hat keine Hooks.",
-                "older_tasks":"Offene Aufgaben begannen vor der ersten Schrittmeldung. Neue Aufgaben melden ihre Schritte.",
-                "partial":"Einzelne Phasen fehlen im Zeitraum."][cause]
+            let step = ["failing":dm("Fehlercode prüfen. Die Meldungen kommen nur teilweise an."),
+                "steps_missing":dm("Aufgaben kommen an, Schritte nicht. Oft sind die Hooks älter als die App oder ausgeschaltet. Stand mit install.py preview prüfen. Neue Hooks gelten für neue Aufgaben."),
+                "silent":dm("Keine Aufgabe und kein Schritt im Zeitraum. Der Client war nicht aktiv oder hat keine Hooks."),
+                "older_tasks":dm("Offene Aufgaben begannen vor der ersten Schrittmeldung. Neue Aufgaben melden ihre Schritte."),
+                "partial":dm("Einzelne Phasen fehlen im Zeitraum.")][cause]
             let record: JSONObject = ["client":client,"diagnosis":cause,"advice":nullable(step),"tasks":tasks,"olderTasks":older,"received":received,"started":Int(started ?? "") ?? 0,
                 "acknowledged":done,"retries":retries,"failuresByCode":failures,"unknownOwner":failures["owner_lost"] ?? 0,
                 "ambiguous":counts["ambiguous"] ?? 0,"lastSuccessAt":nullable(last),"pending":pending.count,
@@ -263,7 +263,7 @@ extension AgentStore {
         fields["pending"] = queue == nil ? NSNull() as Any:backlog
         fields["acknowledged"] = ack
         return ["days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,
-            good ? "ok":"degraded",reason,good ? "Beide Clients melden ihre Schritte.":causes.contains("steps_missing") ?
-                "Aufgaben kommen an, ihre Schritte nicht. Oft sind die Hooks älter als die App.":"Die Erfassung hat Lücken.",fields)]
+            good ? "ok":"degraded",reason,good ? dm("Beide Clients melden ihre Schritte."):causes.contains("steps_missing") ?
+                dm("Aufgaben kommen an, ihre Schritte nicht. Oft sind die Hooks älter als die App."):dm("Die Erfassung hat Lücken."),fields)]
     }
 }

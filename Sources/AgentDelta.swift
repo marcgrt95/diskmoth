@@ -95,14 +95,14 @@ extension StorageView {
     }
 
     func changes(_ args: AgentRequest) throws -> AgentResponse {
-        let invalid = AgentError("cursor_invalid","Dieser Vergleichsstand passt nicht zum Archiv.",3,"status")
-        let expired = AgentError("cursor_expired","Der Vergleichsstand ist abgelaufen.",3,"status")
+        let invalid = AgentError("cursor_invalid",dm("Dieser Vergleichsstand passt nicht zum Archiv."),3,"status")
+        let expired = AgentError("cursor_expired",dm("Der Vergleichsstand ist abgelaufen."),3,"status")
         guard let db = database, let previous = args.since, let fields = token.open("c_", previous),
               fields.count == 4, fields[0] == db.archiveID, let start = Int(fields[1]), let at = Int(fields[2]), at <= now else { throw invalid }
         guard now - at <= 7 * 86400,
               let row = try db.rows("SELECT scanAt,probeAt FROM snapshots WHERE revision=?", [String(start)]).first else { throw expired }
         guard let end = try revision(), let cursor = try currentCursor() else {
-            throw AgentError("snapshot_pending","Die App veröffentlicht gerade einen neuen Stand.",4,"status")
+            throw AgentError("snapshot_pending",dm("Die App veröffentlicht gerade einen neuen Stand."),4,"status")
         }
         let old = try db.items(at: start), new = try db.items(at: end)
         let from = Int(row[1]) ?? Int(row[0])

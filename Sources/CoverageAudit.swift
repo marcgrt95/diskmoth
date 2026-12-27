@@ -113,14 +113,14 @@ struct CoverageAudit: Codable {
             state = scan == nil ? "unavailable" : findings.isEmpty ? "consistent" :
                 findings.first?.priority == 1 ? "conflict" : "partial"
         }
-        guard let scan else { add("scan_missing",2,"Es fehlt ein Vollscan."); return }
+        guard let scan else { add("scan_missing",2,dm("Es fehlt ein Vollscan.")); return }
         skipped = scan.skipped.count
         coverageGaps = scan.accessDeniedCount + scan.blocked.count
-        if scan.incomplete { add("partial_scan",2,"Der Vollscan wurde abgebrochen.") }
-        if scan.exportsLimited == true { add("exports_limited",2,"Die Liste der Exporte ist begrenzt.") }
-        add("access",2,"DiskMoth konnte den Pfad beim Scan nicht erreichen.",count:coverageGaps ?? 0)
-        add("vanished",3,"Der Eintrag ist während des Scans verschwunden.",count:scan.vanished)
-        if advice == nil { add("evidence_missing",2,"Aktuelle Empfehlungen fehlen.") }
+        if scan.incomplete { add("partial_scan",2,dm("Der Vollscan wurde abgebrochen.")) }
+        if scan.exportsLimited == true { add("exports_limited",2,dm("Die Liste der Exporte ist begrenzt.")) }
+        add("access",2,dm("DiskMoth konnte den Pfad beim Scan nicht erreichen."),count:coverageGaps ?? 0)
+        add("vanished",3,dm("Der Eintrag ist während des Scans verschwunden."),count:scan.vanished)
+        if advice == nil { add("evidence_missing",2,dm("Aktuelle Empfehlungen fehlen.")) }
         var proposed = Paths(), known = Paths()
         var direct = Set<String>()
         if let advice {
@@ -130,7 +130,7 @@ struct CoverageAudit: Codable {
                     guard group.action == "delete", member.verdict == "neu erzeugbar" else { continue }
                     let name = Self.canonical(member.path)
                     if !direct.insert(name).inserted {
-                        add("duplicate_advice",1,"Der Pfad taucht in mehreren Empfehlungen auf.",member.path,member.bytes)
+                        add("duplicate_advice",1,dm("Der Pfad taucht in mehreren Empfehlungen auf."),member.path,member.bytes)
                     }
                 }
             }
@@ -138,47 +138,47 @@ struct CoverageAudit: Codable {
         let eligible = Set(candidates.map(\.path))
         for row in options {
             if proposed.intersects(row.path) {
-                add("overlap",1,"Die ausgewählten Ordner überschneiden sich.",row.path,row.bytes)
+                add("overlap",1,dm("Die ausgewählten Ordner überschneiden sich."),row.path,row.bytes)
             }
             proposed.insert(row.path)
             if !eligible.contains(row.path) {
-                add("missing_candidate",1,"Im Dialog fehlt der passende Eintrag.",row.path,row.bytes)
+                add("missing_candidate",1,dm("Im Dialog fehlt der passende Eintrag."),row.path,row.bytes)
             }
-            if row.privateBytes == nil { add("unknown_gain",3,"Wie viel Platz der Ordner allein belegt, ist offen.",row.path,row.bytes) }
+            if row.privateBytes == nil { add("unknown_gain",3,dm("Wie viel Platz der Ordner allein belegt, ist offen."),row.path,row.bytes) }
         }
         let byPath = Dictionary(candidates.map { ($0.path,$0) },uniquingKeysWith:{ first,_ in first })
         for item in candidates where item.member.manifest?.isEmpty != false || item.member.stamp == nil || privateAgentPath(item.path) {
-            add("missing_proof",1,"Der Ordner ist geschützt oder für die Auswahl fehlt ein Beleg.",item.path,item.option.bytes)
+            add("missing_proof",1,dm("Der Ordner ist geschützt oder für die Auswahl fehlt ein Beleg."),item.path,item.option.bytes)
         }
         for check in checks {
             checked += 1
             if let item = byPath[check.path], Self.agrees(item,check) { passed += 1 }
-            else { add("live_mismatch",1,"Die Einzelprüfung kommt jetzt zu einem anderen Ergebnis.",check.path,check.bytes ?? 0) }
+            else { add("live_mismatch",1,dm("Die Einzelprüfung kommt jetzt zu einem anderen Ergebnis."),check.path,check.bytes ?? 0) }
         }
         managedProviders = ProviderRegistry.all.filter { provider in scan.entries.contains { provider.match($0.path) != nil } }.map(\.id)
         guard let report, report.id == scan.residueID, report.summary.scanAt == scan.at else {
-            add("index_missing",2,"Die Übersicht der Projektdateien fehlt oder gehört zu einer anderen Messung.")
+            add("index_missing",2,dm("Die Übersicht der Projektdateien fehlt oder gehört zu einer anderen Messung."))
             return
         }
         let summary = report.summary
         indexedBytes = summary.indexedBytes
         if summary.supplements == ResidueIndex.supplementVersion { videos = .init() }
         omittedFiles = summary.omittedFiles
-        add("omitted",2,"Die Datei liegt außerhalb der Erfassungsgrenze.",nil,summary.omittedBytes,count:summary.omittedFiles)
+        add("omitted",2,dm("Die Datei liegt außerhalb der Erfassungsgrenze."),nil,summary.omittedBytes,count:summary.omittedFiles)
         sessionStorage = report.sessionStorage
         gitProgress = summary.gitProgress
-        if summary.otherLimits { add("inspection_limited",2,"DiskMoth konnte die Herkunft oder die Verknüpfungen nur teilweise prüfen.") }
+        if summary.otherLimits { add("inspection_limited",2,dm("DiskMoth konnte die Herkunft oder die Verknüpfungen nur teilweise prüfen.")) }
         if let git = gitProgress {
-            add("git_pending",3,"Die Git-Prüfung läuft in der App weiter.",count:git.pending)
-            add("git_unavailable",2,"Der Git-Stand ist unklar. Bis zur nächsten Messung bleiben die Dateien geschützt.",count:git.unavailable)
+            add("git_pending",3,dm("Die Git-Prüfung läuft in der App weiter."),count:git.pending)
+            add("git_unavailable",2,dm("Der Git-Stand ist unklar. Bis zur nächsten Messung bleiben die Dateien geschützt."),count:git.unavailable)
         }
-        if summary.evidenceAt == nil { add("activity_missing",2,"DiskMoth hat noch nicht geprüft, ob die Projektdateien in Gebrauch sind.") }
+        if summary.evidenceAt == nil { add("activity_missing",2,dm("DiskMoth hat noch nicht geprüft, ob die Projektdateien in Gebrauch sind.")) }
         var inventory = Paths(), keys = Set<[String]>()
         var files = 0, linked = 0, unknown: Int64 = 0, selected: Int64 = 0, recent: Int64 = 0
         for row in report.rows {
             inventory.insert(row.path)
             let key = [row.project,row.worktree ?? "",row.kind,row.path]
-            if !keys.insert(key).inserted { add("duplicate_group",1,"DiskMoth hat die Projektgruppe doppelt erfasst.",row.path,row.allocatedBytes) }
+            if !keys.insert(key).inserted { add("duplicate_group",1,dm("DiskMoth hat die Projektgruppe doppelt erfasst."),row.path,row.allocatedBytes) }
             files += row.files
             if let counts = row.videos { videos?.add(counts) }
             if ProjectTrace.excludedKinds.contains(row.kind) {
@@ -191,10 +191,10 @@ struct CoverageAudit: Codable {
             if row.state == "selection" { selected += row.allocatedBytes }
             if row.state == "recent" { recent += row.allocatedBytes }
             if row.state == "review", !known.intersects(row.path) {
-                add("no_rule_match",3,"Für diese ältere Gruppe gibt es keine passende Empfehlung.",row.path,row.allocatedBytes)
+                add("no_rule_match",3,dm("Für diese ältere Gruppe gibt es keine passende Empfehlung."),row.path,row.allocatedBytes)
             }
             if row.allocatedBytes >= gb && (row.trace == nil || row.trace?.interrupted == true) {
-                add("large_uninspected",2,"Die Gruppe belegt mindestens 1 GB. Die Detailprüfung steht noch aus.",row.path,row.allocatedBytes)
+                add("large_uninspected",2,dm("Die Gruppe belegt mindestens 1 GB. Die Detailprüfung steht noch aus."),row.path,row.allocatedBytes)
             }
         }
         indexedFiles = files
@@ -206,7 +206,7 @@ struct CoverageAudit: Codable {
         recentBytes = recent
         let total = checkedSum([summary.reviewBytes,summary.protectedBytes,selected,recent])
         if total != summary.indexedBytes || summary.indexedBytes > scan.visible || files > scan.files {
-            add("inventory_mismatch",1,"Die Größen in der Projektübersicht und im Scan stimmen nicht überein.")
+            add("inventory_mismatch",1,dm("Die Größen in der Projektübersicht und im Scan stimmen nicht überein."))
         }
         var missing = Paths()
         let large = scan.entries.filter { $0.kind == "dir" && $0.bytes >= gb && !privateAgentPath($0.path) }
@@ -214,7 +214,7 @@ struct CoverageAudit: Codable {
             guard ProjectRoot(entry.path) != nil || ResidueCollector.knownTool(entry.path) != nil,
                   !inventory.intersects(entry.path), !missing.covers(entry.path) else { continue }
             missing.insert(entry.path)
-            add("large_unindexed",2,"Ein großer Projektordner fehlt in der Übersicht.",entry.path,entry.bytes)
+            add("large_unindexed",2,dm("Ein großer Projektordner fehlt in der Übersicht."),entry.path,entry.bytes)
         }
     }
 

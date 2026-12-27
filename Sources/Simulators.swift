@@ -161,21 +161,21 @@ struct SimReset {
 /// The words of the confirmation. Kept apart from AppKit so that a test can read every case.
 struct SimDialog {
     let title, text, list: String
-    let button = "Daten löschen und zurücksetzen"
+    let button = dm("Daten löschen und zurücksetzen")
 
     init(_ d: SimDevice) {
-        title = "„\(d.name)“ zurücksetzen?"
+        title = dm("„\(d.name)“ zurücksetzen?")
         let names = d.apps.map(\.name)
         text = [
-            "Du sparst \(d.ownUpper ? "bis zu ":d.ownPartial ? "mindestens ":"etwa ")\(format(d.own ?? 0)). Gelöschte Daten landen nicht im Papierkorb.",
-            names.isEmpty ? "Auf dem Gerät ist keine eigene App installiert. Du löschst alle Einstellungen, Fotos und anderen Daten auf dem Gerät endgültig."
-                :"Du löschst \(names.count == 1 ? "1 App":"\(names.count) Apps") samt allen Testdaten, Anmeldungen und Einstellungen. Das lässt sich nicht rückgängig machen.",
-            "Das Gerät selbst bleibt in Xcode. Nach dem nächsten Start belegt es wieder einige GB.",
-            "DiskMoth prüft direkt vor dem Zurücksetzen noch einmal, ob das Gerät ausgeschaltet ist und niemand damit arbeitet."
+            dm("Du sparst \(d.ownUpper ? dm("bis zu "):d.ownPartial ? dm("mindestens "):dm("etwa "))\(format(d.own ?? 0)). Gelöschte Daten landen nicht im Papierkorb."),
+            names.isEmpty ? dm("Auf dem Gerät ist keine eigene App installiert. Du löschst alle Einstellungen, Fotos und anderen Daten auf dem Gerät endgültig.")
+                :dm("Du löschst \(names.count == 1 ? "1 App":"\(names.count) Apps") samt allen Testdaten, Anmeldungen und Einstellungen. Das lässt sich nicht rückgängig machen."),
+            dm("Das Gerät selbst bleibt in Xcode. Nach dem nächsten Start belegt es wieder einige GB."),
+            dm("DiskMoth prüft direkt vor dem Zurücksetzen noch einmal, ob das Gerät ausgeschaltet ist und niemand damit arbeitet.")
         ].joined(separator:"\n\n")
         let head = [d.name,d.runtime,d.udid].filter { !$0.isEmpty }.joined(separator:" · ")
         let lines = d.apps.map { app in app.id.isEmpty ? app.name:app.name+" · "+app.id }
-        list = "Gerät\n"+head+"\n\n"+(lines.isEmpty ? "Keine eigene App":"Das löschst du\n"+lines.joined(separator:"\n"))
+        list = dm("Gerät\n")+head+"\n\n"+(lines.isEmpty ? dm("Keine eigene App"):dm("Das löschst du\n")+lines.joined(separator:"\n"))
     }
 }
 
@@ -267,7 +267,7 @@ final class SimDesk {
     /// For agents: the same cards, no way to act.
     static func report(_ archive: Archive) -> AgentResponse {
         guard let items = archive.small([State.Item].self,name,most:4*mib) else {
-            return AgentResponse(["total":0,"items":[],"decision":Decision.make("simulators",nil,"index_missing","index_missing","Die Simulatoren sind noch nicht gemessen.",["trigger":"next_scan"])])
+            return AgentResponse(["total":0,"items":[],"decision":Decision.make("simulators",nil,"index_missing","index_missing",dm("Die Simulatoren sind noch nicht gemessen."),["trigger":"next_scan"])])
         }
         let ready = items.filter { $0.hold == nil }
         let rows = items.prefix(8).map { item -> JSONObject in
@@ -277,7 +277,7 @@ final class SimDesk {
         }
         return AgentResponse(["total":items.count,"items":rows,
             "decision":Decision.make("simulators",items.compactMap(\.device.measuredAt).min(),items.isEmpty ? "empty":ready.isEmpty ? "waiting":"ready",ready.isEmpty ? "nothing_ready":"confirmation_required",
-                items.isEmpty ? "Keine Simulatoren gefunden.":"Nur der Nutzer kann den Simulator in der App zurücksetzen. Das Gerät bleibt erhalten. DiskMoth entfernt die Apps und ihre Testdaten.",
+                items.isEmpty ? dm("Keine Simulatoren gefunden."):dm("Nur der Nutzer kann den Simulator in der App zurücksetzen. Das Gerät bleibt erhalten. DiskMoth entfernt die Apps und ihre Testdaten."),
                 ["unmeasuredCount":items.filter { $0.device.own == nil }.count,"ownBytes":items.reduce(Int64(0)) { $0+($1.device.own ?? 0) },"readyBytes":ready.reduce(Int64(0)) { $0+($1.device.own ?? 0) },"confirm":"app"])])
     }
 }

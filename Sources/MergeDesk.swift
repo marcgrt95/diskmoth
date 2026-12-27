@@ -160,7 +160,7 @@ final class MergeDesk {
                     state.progress = .init(done:step.done,total:step.total,bytes:step.bytes,stopping:read { stopRun })
                     changed(state)
                 })
-            } catch { state.message = (error as? AgentError)?.message ?? "Das Zusammenlegen wurde unterbrochen. Alle Dateien sind vollständig." }
+            } catch { state.message = (error as? AgentError)?.message ?? dm("Das Zusammenlegen wurde unterbrochen. Alle Dateien sind vollständig.") }
             state.progress = nil
             if let report {
                 state.result = .init(count:report.completed,skipped:report.skipped.values.reduce(0,+),unresolved:report.unresolved,

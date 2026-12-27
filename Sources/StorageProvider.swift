@@ -36,7 +36,7 @@ struct LocalProvider: StorageProvider {
     func match(_ path: String) -> String? {
         let p = path+"/"
         if id=="lightroom" && !p.contains(".lrlibrary/") { return nil }
-        if id=="lightroom-classic" && (p.contains(".lrcat/") || p.contains("/Adobe/Lightroom/")) { return "Lightroom Classic · Katalog" }
+        if id=="lightroom-classic" && (p.contains(".lrcat/") || p.contains("/Adobe/Lightroom/")) { return dm("Lightroom Classic · Katalog") }
         if id=="chrome" && (p.contains("/Google/Chrome/") || p.contains("/Caches/Chromium/")) {
             let profile = p.split(separator:"/").first { $0=="Default" || $0.range(of:#"^Profile [0-9]{1,4}$"#,options:.regularExpression) != nil }
             let prefix = profile.map { String($0)+" · " } ?? ""
@@ -48,11 +48,11 @@ struct LocalProvider: StorageProvider {
     }
     func guidance(_ reading: ProviderReading) -> String {
         switch reading.reason {
-        case "nothing_recoverable": return "Der lokale Dienst meldet keinen freigebbaren Platz."
-        case "unchanged": return "DiskMoth hat die Cachegröße und die gespeicherte Obergrenze getrennt geprüft. Das Limit ist unverändert."
-        case "active": return "Die Daten sind noch in Gebrauch. Prüfe sie erneut, wenn der Vorgang abgeschlossen ist."
-        case "expired": return "Die letzte Auskunft ist abgelaufen. Prüfe die Daten erneut."
-        case "unsupported_version": return "Für diese Version fehlt eine geprüfte Schnittstelle. "+step
+        case "nothing_recoverable": return dm("Der lokale Dienst meldet keinen freigebbaren Platz.")
+        case "unchanged": return dm("DiskMoth hat die Cachegröße und die gespeicherte Obergrenze getrennt geprüft. Das Limit ist unverändert.")
+        case "active": return dm("Die Daten sind noch in Gebrauch. Prüfe sie erneut, wenn der Vorgang abgeschlossen ist.")
+        case "expired": return dm("Die letzte Auskunft ist abgelaufen. Prüfe die Daten erneut.")
+        case "unsupported_version": return dm("Für diese Version fehlt eine geprüfte Schnittstelle. ")+step
         default: return step
         }
     }
@@ -108,24 +108,24 @@ struct LocalProvider: StorageProvider {
 
 enum ProviderRegistry {
     static let all: [LocalProvider] = [
-        .init(id:"lightroom",title:"Lightroom",detail:"Foto-Cache",step:"Prüfe in Lightroom unter „Einstellungen“ den lokalen Speicher. Behalte Originale und Offline-Kopien.",
-              roots:[("/Originals","Originale"),("/Smart Previews.lrdata","Smart-Vorschauen"),("/Mobile Downloads.lrdata","Offline-Kopien"),("/Lightroom Library.lrlibrary","Lokale Bibliothek")]),
-        .init(id:"models",title:"Lokale KI",detail:"Modelle und Zwischenspeicher",step:"Prüfe die Versionen und die gemeinsam genutzten Blöcke. Modellgewichte und unvollständige Downloads bleiben geschützt.",
-              roots:[("/.cache/huggingface/hub","Hugging Face"),("/.omlx/models","oMLX · Gewichte"),("/.omlx/cache","oMLX · Cache"),("/.ollama/models","Ollama")]),
-        .init(id:"clients",title:"Codex und Claude",detail:"Sitzungen",step:"Verläufe, Anhänge und Anmeldungen bleiben geschützt. Prüfe die Testausgaben unter „Abnahmen“.",
-              roots:SessionStorage.roots.sorted { $0.key < $1.key }.map { ("/"+$0.key,$0.value + ($0.key.contains("archived") ? " · Archiv":" · Verlauf")) }),
-        .init(id:"chrome",title:"Chrome und Chromium",detail:"Browserprofile",step:"Wähle im jeweiligen Profil unter „Browserdaten löschen“ nur den Cache aus. Behalte Cookies und Downloads.",
-              roots:[("/Library/Caches/Google/Chrome","HTTP-Cache"),("/Library/Caches/Chromium","Chromium"),("/Google/Chrome/OptGuideOnDeviceModel","Lokales Modell"),("/Google/GoogleUpdater","Updater"),("/Google/Chrome","Profildaten")]),
-        .init(id:"builds",title:"Xcode und Godot",detail:"Testausgaben",step:"Prüfe das Projekt und die laufende Aufgabe. Beim nächsten Start brauchen Import und Kompilierung Zeit. Archive und Signaturen bleiben geschützt.",
-              roots:[("/.godot/imported","Godot · Import"),("/Xcode/DerivedData/ModuleCache.noindex","Modulcache"),("/Xcode/DerivedData","DerivedData"),("/Xcode/Archives","Archive")]),
-        .init(id:"packages",title:"Paketmanager",detail:"uv, pnpm, npm, Gradle und SwiftPM",step:"Prüfe die Daten im Paketmanager. Wie viel Platz gemeinsam genutzte Blöcke bringen, bleibt offen. Fehlende Pakete musst du neu laden.",
+        .init(id:"lightroom",title:"Lightroom",detail:dm("Foto-Cache"),step:dm("Prüfe in Lightroom unter „Einstellungen“ den lokalen Speicher. Behalte Originale und Offline-Kopien."),
+              roots:[("/Originals",dm("Originale")),("/Smart Previews.lrdata",dm("Smart-Vorschauen")),("/Mobile Downloads.lrdata",dm("Offline-Kopien")),("/Lightroom Library.lrlibrary",dm("Lokale Bibliothek"))]),
+        .init(id:"models",title:dm("Lokale KI"),detail:dm("Modelle und Zwischenspeicher"),step:dm("Prüfe die Versionen und die gemeinsam genutzten Blöcke. Modellgewichte und unvollständige Downloads bleiben geschützt."),
+              roots:[("/.cache/huggingface/hub","Hugging Face"),("/.omlx/models",dm("oMLX · Gewichte")),("/.omlx/cache","oMLX · Cache"),("/.ollama/models","Ollama")]),
+        .init(id:"clients",title:dm("Codex und Claude"),detail:dm("Sitzungen"),step:dm("Verläufe, Anhänge und Anmeldungen bleiben geschützt. Prüfe die Testausgaben unter „Abnahmen“."),
+              roots:SessionStorage.roots.sorted { $0.key < $1.key }.map { ("/"+$0.key,$0.value + ($0.key.contains("archived") ? dm(" · Archiv"):dm(" · Verlauf"))) }),
+        .init(id:"chrome",title:dm("Chrome und Chromium"),detail:dm("Browserprofile"),step:dm("Wähle im jeweiligen Profil unter „Browserdaten löschen“ nur den Cache aus. Behalte Cookies und Downloads."),
+              roots:[("/Library/Caches/Google/Chrome","HTTP-Cache"),("/Library/Caches/Chromium","Chromium"),("/Google/Chrome/OptGuideOnDeviceModel",dm("Lokales Modell")),("/Google/GoogleUpdater","Updater"),("/Google/Chrome",dm("Profildaten"))]),
+        .init(id:"builds",title:dm("Xcode und Godot"),detail:dm("Testausgaben"),step:dm("Prüfe das Projekt und die laufende Aufgabe. Beim nächsten Start brauchen Import und Kompilierung Zeit. Archive und Signaturen bleiben geschützt."),
+              roots:[("/.godot/imported","Godot · Import"),("/Xcode/DerivedData/ModuleCache.noindex",dm("Modulcache")),("/Xcode/DerivedData","DerivedData"),("/Xcode/Archives","Archive")]),
+        .init(id:"packages",title:dm("Paketmanager"),detail:dm("uv, pnpm, npm, Gradle und SwiftPM"),step:dm("Prüfe die Daten im Paketmanager. Wie viel Platz gemeinsam genutzte Blöcke bringen, bleibt offen. Fehlende Pakete musst du neu laden."),
               roots:[("/.cache/uv","uv"),("/Library/Caches/uv","uv"),("/Library/pnpm/store","pnpm"),("/.pnpm-store","pnpm"),("/Library/Caches/pnpm","pnpm"),("/.npm/_cacache","npm"),("/.gradle/caches","Gradle"),("/Library/Caches/org.swift.swiftpm","SwiftPM")]),
-        .init(id:"docker",title:"Docker",detail:"Lokaler Dienst",step:"Prüfe Images und Build-Cache im lokalen Docker-Dienst. Container, Volumes und Docker.raw bleiben erhalten.",
+        .init(id:"docker",title:"Docker",detail:dm("Lokaler Dienst"),step:dm("Prüfe Images und Build-Cache im lokalen Docker-Dienst. Container, Volumes und Docker.raw bleiben erhalten."),
               roots:[("/com.docker.docker/Data/vms/0/data/Docker.raw","Docker.raw")])
     ]
     static var ids: [String] { all.map(\.id) }
-    static let classic = LocalProvider(id:"lightroom-classic",title:"Lightroom Classic",detail:"Katalog",
-        step:"Prüfe den Katalog und die Vorschauen nur in Lightroom Classic. Entferne im Finder keine Dateien.",roots:[])
+    static let classic = LocalProvider(id:"lightroom-classic",title:"Lightroom Classic",detail:dm("Katalog"),
+        step:dm("Prüfe den Katalog und die Vorschauen nur in Lightroom Classic. Entferne im Finder keine Dateien."),roots:[])
     static func photoLibrary(_ path: String) -> Bool {
         (path+"/").contains(".lrlibrary/") || classic.match(path) != nil
     }

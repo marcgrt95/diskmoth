@@ -14,30 +14,30 @@ struct Outage: Codable, Equatable {
     var restarts = 0
     var stopped = false
 
-    var title: String { "DiskMoth war weg" }
+    var title: String { dm("DiskMoth war weg") }
     var text: String {
-        var parts = ["\(period) hat DiskMoth nicht gemessen."]
+        var parts = [dm("\(period) hat DiskMoth nicht gemessen.")]
         switch kind {
-        case .crash: parts.append("Ursache: \(Self.word(signal))\(place.map { ", Stelle: \($0)" } ?? "").")
-        case .killed: parts.append("DiskMoth wurde von außen beendet. Es gibt keinen Absturzbericht.")
-        case .restart: parts.append("Der Mac hat sich ausgeschaltet oder neu gestartet, bevor sich DiskMoth beenden konnte.")
-        case .open: parts.append("Die Ursache steht noch nicht fest.")
+        case .crash: parts.append(dm("Ursache: \(Self.word(signal))\(place.map { dm(", Stelle: \($0)") } ?? "")."))
+        case .killed: parts.append(dm("DiskMoth wurde von außen beendet. Es gibt keinen Absturzbericht."))
+        case .restart: parts.append(dm("Der Mac hat sich ausgeschaltet oder neu gestartet, bevor sich DiskMoth beenden konnte."))
+        case .open: parts.append(dm("Die Ursache steht noch nicht fest."))
         }
-        if let stack { parts.append("Zu diesem Zeitpunkt lief die Prüfung für den Stapel \(stack). DiskMoth überspringt ihn, bis du die Prüfung selbst wieder startest.") }
-        if stopped { parts.append("Nach drei Neustarts in einer Stunde startet DiskMoth nicht mehr automatisch.") }
+        if let stack { parts.append(dm("Zu diesem Zeitpunkt lief die Prüfung für den Stapel \(stack). DiskMoth überspringt ihn, bis du die Prüfung selbst wieder startest.")) }
+        if stopped { parts.append(dm("Nach drei Neustarts in einer Stunde startet DiskMoth nicht mehr automatisch.")) }
         return parts.joined(separator:" ")
     }
     private var period: String {
         let days = !Calendar.current.isDate(Date(timeIntervalSince1970:Double(from)),inSameDayAs:Date(timeIntervalSince1970:Double(to)))
-        return "Von \(clock(from,day:days)) bis \(clock(to,day:days)) Uhr"
+        return dm("Von \(clock(from,day:days)) bis \(clock(to,day:days)) Uhr")
     }
     static func word(_ signal: String?) -> String {
         switch signal {
-        case "SIGTRAP","SIGILL": return "Programmfehler (\(signal!))"
-        case "SIGSEGV","SIGBUS": return "Zugriff auf einen ungültigen Speicherbereich (\(signal!))"
-        case "SIGABRT": return "Abbruch wegen eines internen Fehlers (SIGABRT)"
-        case let other?: return "Absturz (\(other))"
-        case nil: return "Absturz"
+        case "SIGTRAP","SIGILL": return dm("Programmfehler (\(signal!))")
+        case "SIGSEGV","SIGBUS": return dm("Zugriff auf einen ungültigen Speicherbereich (\(signal!))")
+        case "SIGABRT": return dm("Abbruch wegen eines internen Fehlers (SIGABRT)")
+        case let other?: return dm("Absturz (\(other))")
+        case nil: return dm("Absturz")
         }
     }
 }
@@ -253,14 +253,14 @@ enum RestartGuard {
     /// Everything that speaks against a start, asked right before it.
     static func answer(_ archive: Archive,pid: Int32,start: String,now: Int,report: Bool) -> Answer {
         let rule = RestartRule.read(archive)
-        guard rule.on else { return .no("aus") }
-        guard let mark = RunMark.read(archive), mark.pid == pid, mark.start == start else { return .no("läuft schon wieder") }
-        guard !mark.ended else { return .no("ordentlich beendet") }
-        guard mark.boot == RunMark.session else { return .no("Mac neu gestartet") }
-        guard report else { return .no("kein Absturz") }
-        guard archive.owner() == nil, !archive.measuring else { return .no("läuft schon wieder") }
+        guard rule.on else { return .no(dm("aus")) }
+        guard let mark = RunMark.read(archive), mark.pid == pid, mark.start == start else { return .no(dm("läuft schon wieder")) }
+        guard !mark.ended else { return .no(dm("ordentlich beendet")) }
+        guard mark.boot == RunMark.session else { return .no(dm("Mac neu gestartet")) }
+        guard report else { return .no(dm("kein Absturz")) }
+        guard archive.owner() == nil, !archive.measuring else { return .no(dm("läuft schon wieder")) }
         let count = rule.recent(now)
-        return count < RestartRule.most ? .start(count):.no("dreimal in einer Stunde")
+        return count < RestartRule.most ? .start(count):.no(dm("dreimal in einer Stunde"))
     }
 
     static func wait(_ pid: Int32,_ start: String) {

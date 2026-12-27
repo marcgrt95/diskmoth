@@ -15,7 +15,7 @@ extension StorageService {
         data["outcomeDays"] = 90
         data["afterDays"] = 7
         data["partial"] = history.partial
-        data["basis"] = "Vergangene Beobachtungen. Mehrere Generationen möglich. Keine aktuelle Platzprognose."
+        data["basis"] = dm("Vergangene Beobachtungen. Mehrere Generationen möglich. Keine aktuelle Platzprognose.")
         return AgentResponse(data)
     }
 
@@ -46,7 +46,7 @@ extension StorageService {
         if quality {
             var data = try jsonValue(audit) as? JSONObject ?? [:]
             data["requiresCheck"] = true
-            data["scope"] = "Projektbestand und Werkzeugordner. Die Einzelprüfung umfasst nur die Stichprobe."
+            data["scope"] = dm("Projektbestand und Werkzeugordner. Die Einzelprüfung umfasst nur die Stichprobe.")
             data["unchecked"] = max(0,all.count-checks.count)
             data["next"] = v.evidence == "current" ? "leftovers":"refresh"
             return AgentResponse(data)

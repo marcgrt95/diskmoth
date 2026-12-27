@@ -84,24 +84,24 @@ struct ScanOptions {
 }
 
 enum Category {
-    static let other = "Dateien und Apps"
+    static let other = dm("Dateien und Apps")
 
     static func folder(name: String, path: String, parent: String) -> String {
         switch name {
-        case ".git": return "Git-Daten"
-        case ".codex": return "Codex-Daten"
-        case ".claude": return "Claude-Daten"
+        case ".git": return dm("Git-Daten")
+        case ".codex": return dm("Codex-Daten")
+        case ".claude": return dm("Claude-Daten")
         case "Worktrees": return "Worktrees"
-        case ".Trash", ".Trashes": return "Papierkorb"
+        case ".Trash", ".Trashes": return dm("Papierkorb")
         case "DerivedData" where path.contains("/Developer/Xcode/"): return "Xcode"
-        case "CoreSimulator" where path.contains("/Library/Developer/"): return "Simulatoren"
+        case "CoreSimulator" where path.contains("/Library/Developer/"): return dm("Simulatoren")
         case "Caches" where path.contains("/Library/"): return "Caches"
         case ".cache", ".npm", ".pnpm-store": return "Caches"
-        case "com.docker.docker", ".docker", "com.orbstack.Orbstack": return "Docker und VM-Images"
-        case "vm_bundles" where path.contains("/Application Support/"): return "Docker und VM-Images"
-        case "MobileSync" where path.contains("/Library/Application Support/"): return "Geräte-Backups"
+        case "com.docker.docker", ".docker", "com.orbstack.Orbstack": return dm("Docker und VM-Images")
+        case "vm_bundles" where path.contains("/Application Support/"): return dm("Docker und VM-Images")
+        case "MobileSync" where path.contains("/Library/Application Support/"): return dm("Geräte-Backups")
         case "T", "C":
-            if path.contains("/var/folders/") { return "Temporäre Dateien" }
+            if path.contains("/var/folders/") { return dm("Temporäre Dateien") }
         case "Render Files", "Transcoded Media", "Proxy Media", "High Quality Media":
             if let source = FinalCutMedia.locate(path) { return "Final Cut " + source.media.title }
         default: break
@@ -109,16 +109,16 @@ enum Category {
 
         if path.contains("/Code-Projekte/") || path.contains("/Worktrees/") || ProjectRoot(path) != nil {
             switch name {
-            case "node_modules", ".venv", ".build": return "Abhängigkeiten"
+            case "node_modules", ".venv", ".build": return dm("Abhängigkeiten")
             case ".next", ".turbo", ".vercel", "test-results", "playwright-report", "blob-report":
-                return "Builds und Tests"
-            case "artifacts", ".artifacts", "builds": return "Prüfartefakte"
+                return dm("Builds und Tests")
+            case "artifacts", ".artifacts", "builds": return dm("Prüfartefakte")
             default: break
             }
         }
-        if path == "/private/tmp" { return "Temporäre Dateien" }
-        if name.hasSuffix(".fcpbundle") { return "Final Cut Mediatheken" }
-        if name.hasSuffix(".photoslibrary") { return "Fotos-Mediatheken" }
+        if path == "/private/tmp" { return dm("Temporäre Dateien") }
+        if name.hasSuffix(".fcpbundle") { return dm("Final Cut Mediatheken") }
+        if name.hasSuffix(".photoslibrary") { return dm("Fotos-Mediatheken") }
         return parent
     }
 }
@@ -515,7 +515,7 @@ private final class Walker {
                 generation += 1
                 current = nil
                 result.partial = true
-                deny(stuck.visible, "Ordner hat die Abfrage länger als \(Int(options.stall)) Sekunden blockiert.", "blocked")
+                deny(stuck.visible, dm("Ordner hat die Abfrage länger als \(Int(options.stall)) Sekunden blockiert."), "blocked")
                 if stack.isEmpty { finished = true }
                 let replacement = generation
                 let over = finished
@@ -529,7 +529,7 @@ private final class Walker {
                 current = nil
                 result.partial = true
                 if let open = stack.last {
-                    deny(open.visible, "Zeitlimit der Nachmessung erreicht. Der Wert ist eine Untergrenze.", "budget")
+                    deny(open.visible, dm("Zeitlimit der Nachmessung erreicht. Der Wert ist eine Untergrenze."), "budget")
                 }
                 while !stack.isEmpty { fold() }
                 finished = true
@@ -542,7 +542,7 @@ private final class Walker {
         defer { lock.unlock() }
         guard result.directories > 0, stack.isEmpty else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES), userInfo: [
-                NSLocalizedDescriptionKey: "Der Startordner \(options.root) ist nicht lesbar."])
+                NSLocalizedDescriptionKey: dm("Der Startordner \(options.root) ist nicht lesbar.")])
         }
         let size = capacity(at: options.root)
         result.at = epoch()

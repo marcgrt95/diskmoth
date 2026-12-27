@@ -98,12 +98,12 @@ extension AgentStore {
           WHERE p.state IN ('active','needs_recovery') AND i.state NOT IN ('completed','failed') AND p.id<>?
           """,[own]) {
             if paths.contains(where:{ overlaps($0,r[0]) || overlaps($0,r[1]) }) {
-                throw AgentError(r[2]=="active" ? "candidate_reserved":"needs_recovery",r[3]=="3" ? "DiskMoth entfernt hier gerade ein bestätigtes Paket.":"DiskMoth legt hier gerade gleiche Dateien zusammen.",4)
+                throw AgentError(r[2]=="active" ? "candidate_reserved":"needs_recovery",r[3]=="3" ? dm("DiskMoth entfernt hier gerade ein bestätigtes Paket."):dm("DiskMoth legt hier gerade gleiche Dateien zusammen."),4)
             }
         }
         if includeLeases {
             for r in try rows("SELECT path FROM reuse_leases WHERE state!='released'") where paths.contains(where:{ overlaps($0,r[0]) }) {
-                throw AgentError("reuse_locked","Eine Testausgabe wird noch verwendet.",4)
+                throw AgentError("reuse_locked",dm("Eine Testausgabe wird noch verwendet."),4)
             }
         }
     }

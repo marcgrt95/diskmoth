@@ -70,7 +70,7 @@ struct OwnSize: Codable, Equatable {
     /// The same packages that the scan added up, each with its arrival.
     private static func packages(_ s: Stack,_ partial: inout Bool) throws -> [(String,Int)] {
         if s.sign == .checkpoint {
-            guard access(s.place+"/.git",R_OK) == 0 else { throw AgentError("unreadable","Der Git-Speicher lässt sich nicht lesen.",4) }
+            guard access(s.place+"/.git",R_OK) == 0 else { throw AgentError("unreadable",dm("Der Git-Speicher lässt sich nicht lesen."),4) }
             return [(s.place+"/.git",0)]
         }
         if s.sign == .product {
@@ -78,7 +78,7 @@ struct OwnSize: Codable, Equatable {
             return s.members.map { ($0.path,arrival($0.path) ?? $0.born) }
         }
         let fd = open(s.place,O_RDONLY|O_DIRECTORY|O_NOFOLLOW_ANY|O_CLOEXEC)
-        guard fd >= 0 else { throw AgentError("unreadable","Der Ordner lässt sich nicht lesen.",4) }
+        guard fd >= 0 else { throw AgentError("unreadable",dm("Der Ordner lässt sich nicht lesen."),4) }
         defer { close(fd) }
         return try StackSeal.names(fd).filter { ![".git",".hg",".svn",".jj"].contains($0) }.map { (s.place+"/"+$0,arrival(s.place+"/"+$0) ?? 0) }
     }

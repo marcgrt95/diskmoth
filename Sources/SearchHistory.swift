@@ -48,7 +48,7 @@ struct SearchHistory {
         guard let report, !report.isEmpty else { return ("provider_unavailable",nil) }
         let rows = report.components(separatedBy:" · ").sorted()
         let amounts = rows.compactMap { row -> String? in
-            let parts = row.components(separatedBy:", davon freigebbar ")
+            let parts = row.components(separatedBy:dm(", davon freigebbar "))
             guard parts.count == 2, !parts[0].isEmpty,
                   let value = parts.last, value.range(of:#"^\d+(?:\.\d+)?\s*[kMGTPE]?B(?:\s+\(\d+%\))?$"#,options:.regularExpression) != nil
             else { return nil }
@@ -215,7 +215,7 @@ struct SearchHistory {
             var detail = try page(log,request:a,binding:digest(log.flatMap { $0 }+[db.archiveID]),token:token) { r in
                 ["checkedAt":nullable(Int(r[0])),"outcome":r[1],"reason":r[2],"nextTrigger":r[3],"allocatedBytes":nullable(Int64(r[4]))]
             }
-            detail["decision"] = Decision.make(id,Int(log.first?.first ?? ""),"history",log.first?[1] ?? "unseen","Bisherige Prüfungen dieses Bereichs.",["areaID":id,"changedSinceCheck":areas.first(where:{ $0.areaID == id })?.fingerprint != previous[id]?.fingerprint])
+            detail["decision"] = Decision.make(id,Int(log.first?.first ?? ""),"history",log.first?[1] ?? "unseen",dm("Bisherige Prüfungen dieses Bereichs."),["areaID":id,"changedSinceCheck":areas.first(where:{ $0.areaID == id })?.fingerprint != previous[id]?.fingerprint])
             return detail
         }
         let rows = areas.filter { row in
@@ -237,7 +237,7 @@ struct SearchHistory {
         }
         let first = rows.first
         report["decision"] = Decision.make("areas",v.scan?.at,rows.isEmpty ? "exhausted":"available",
-            first?.reason ?? "no_new_areas",rows.isEmpty ? "Keine neuen Bereiche.":"Bereiche nach belegtem Platz.",
+            first?.reason ?? "no_new_areas",rows.isEmpty ? dm("Keine neuen Bereiche."):dm("Bereiche nach belegtem Platz."),
             ["areaID":nullable(first?.areaID),"changedSinceCheck":first.map { previous[$0.areaID] != nil && previous[$0.areaID]?.fingerprint != $0.fingerprint } ?? false,
              "blocked":areas.filter(\.blocked).count])
         return report

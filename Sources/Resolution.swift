@@ -10,9 +10,9 @@ struct Resolution {
     static var volume: String? {
         try? URL(fileURLWithPath:scanRoot).resourceValues(forKeys:[.volumeUUIDStringKey]).volumeUUIDString
     }
-    static let missing = AgentError("measurement_missing","Es fehlt eine aktuelle Messung des Speicherplatzes.",3)
-    static let conflict = AgentError("revision_conflict","Der Auftrag hat sich geändert. Prüfe den aktuellen Stand.",4)
-    static let changed = AgentError("container_changed","Die Messung gehört zu einem anderen Volume.",4)
+    static let missing = AgentError("measurement_missing",dm("Es fehlt eine aktuelle Messung des Speicherplatzes."),3)
+    static let conflict = AgentError("revision_conflict",dm("Der Auftrag hat sich geändert. Prüfe den aktuellen Stand."),4)
+    static let changed = AgentError("container_changed",dm("Die Messung gehört zu einem anderen Volume."),4)
 
     static func balance(target: Int64, free: Int64?, checked: Int64) -> (missing: Int64?, remaining: Int64?) {
         guard let free, free >= 0 else { return (nil,nil) }
@@ -81,7 +81,7 @@ extension AgentStore {
           FROM resolutions WHERE id=?
           """,[id]).first, let base = Int64(r[6]), let target = Int64(r[7]), let revision = Int(r[8]),
               let expires = Int(r[9]), let at = Int(r[10]), base >= 0, target > 0 else {
-            throw AgentError("resolution_missing","Auftrag nicht gefunden.",3)
+            throw AgentError("resolution_missing",dm("Auftrag nicht gefunden."),3)
         }
         return Resolution(id:id,container:r[0],mode:r[1],state:r[2],snapshot:r[3],focus:r[4],reason:r[5],
                           baseline:base,target:target,revision:revision,expires:expires,at:at,check:Int(r[11]),job:r[13].isEmpty ? nil:r[13],
@@ -93,7 +93,7 @@ extension AgentStore {
         guard z.revision == revision else { throw Resolution.conflict }
         guard z.container == Resolution.volume else { throw Resolution.changed }
         guard !["expired","closed","reached"].contains(z.state), z.expires > now else { throw Resolution.conflict }
-        if let until = z.check, now < until { throw AgentError("not_before","Nächste Prüfung ab \(until).",4,nextCheckAt:until,jobID:z.job) }
+        if let until = z.check, now < until { throw AgentError("not_before",dm("Nächste Prüfung ab \(until)."),4,nextCheckAt:until,jobID:z.job) }
         guard !["executing","measuring"].contains(z.state) else { throw Resolution.conflict }
         return z
     }
@@ -130,7 +130,7 @@ extension AgentStore {
              "targetFreeBytes":nullable(Int64(r[4])),"mode":r[5]]
         }
         data["decision"] = Decision.make("resolutions",nil,rows.isEmpty ? "empty":"available","targets",
-            rows.isEmpty ? "Kein offenes Speicherziel.":"Gespeicherte Speicherziele.",["count":rows.count],
+            rows.isEmpty ? dm("Kein offenes Speicherziel."):dm("Gespeicherte Speicherziele."),["count":rows.count],
             next:rows.first.flatMap { Decision.read(.resolution,["id":$0[0]]) })
         return data
     }
@@ -141,28 +141,28 @@ extension AgentStore {
         var steps = [JSONObject]()
         for (code,held) in package?.waiting ?? [] where held.bytes > 0 {
             let names = held.projects.sorted(), trigger = MergeGate.trigger(code) ?? "inventory_change"
-            let place = names.count == 1 ? names[0]:"\(names.count) Projekten"
-            let when = ["session_end":"Sobald die Aufgaben beendet sind,","process_end":"Sobald kein Programm die Dateien nutzt,",
-                        "all_released":"Sobald Aufgaben und Programme fertig sind,","next_merge":"Im nächsten Durchlauf",
-                        "quiet_period":"Nach 15 Minuten ohne Änderung","user_review":"Nach der Abnahme"][trigger] ?? "Nach der nächsten Messung"
+            let place = names.count == 1 ? names[0]:dm("\(names.count) Projekten")
+            let when = ["session_end":dm("Sobald die Aufgaben beendet sind,"),"process_end":dm("Sobald kein Programm die Dateien nutzt,"),
+                        "all_released":dm("Sobald Aufgaben und Programme fertig sind,"),"next_merge":dm("Im nächsten Durchlauf"),
+                        "quiet_period":dm("Nach 15 Minuten ohne Änderung"),"user_review":dm("Nach der Abnahme")][trigger] ?? dm("Nach der nächsten Messung")
             steps.append(["step":"merge","bytes":held.bytes,"basis":"private_blocks","trigger":trigger,"projects":Array(names.prefix(3)),
-                "until":nullable(held.until),"summary":"\(when) kannst du schätzungsweise \(format(held.bytes)) sparen, indem du gleiche Dateien in \(place) zusammenlegst. Alle Dateien bleiben erhalten."])
+                "until":nullable(held.until),"summary":dm("\(when) kannst du schätzungsweise \(format(held.bytes)) sparen, indem du gleiche Dateien in \(place) zusammenlegst. Alle Dateien bleiben erhalten.")])
         }
         if let later = stacks?.later {
-            let place = later.projects.isEmpty ? "den Stapeln":later.projects.count == 1 ? later.projects[0]:"\(later.projects.count) Projekten"
+            let place = later.projects.isEmpty ? dm("den Stapeln"):later.projects.count == 1 ? later.projects[0]:dm("\(later.projects.count) Projekten")
             steps.append(["step":"stack","bytes":later.bytes,"basis":"private_blocks","trigger":"session_end","projects":Array(later.projects.prefix(3)),
-                "summary":"\(format(later.bytes)) belegen ältere Pakete in \(place). Du kannst sie jetzt vormerken. DiskMoth löscht sie, wenn die Aufgaben beendet sind."])
+                "summary":dm("\(format(later.bytes)) belegen ältere Pakete in \(place). Du kannst sie jetzt vormerken. DiskMoth löscht sie, wenn die Aufgaben beendet sind.")])
         }
         if let first = manual.first, let bytes = first["privateBytes"] as? Int64 {
             steps.append(["step":"manual","bytes":bytes,"basis":"private_estimate","trigger":"user_choice","candidateId":first["candidateId"] ?? "",
-                "summary":"Wenn du einen weiteren Ordner von Hand auswählst, kannst du schätzungsweise \(format(bytes)) sparen. Der Ordner kommt erfahrungsgemäß wieder oder bringt wenig Platz."])
+                "summary":dm("Wenn du einen weiteren Ordner von Hand auswählst, kannst du schätzungsweise \(format(bytes)) sparen. Der Ordner kommt erfahrungsgemäß wieder oder bringt wenig Platz.")])
         }
         if let best = steps.max(by:{ ($0["bytes"] as? Int64 ?? 0) < ($1["bytes"] as? Int64 ?? 0) }) { return best }
         guard !pending.isEmpty else { return nil }
         // Only allocated blocks are known here, so the answer carries no gain.
         return ["step":"review","bytes":NSNull(),"basis":"allocated_only","trigger":"user_review","count":pending.count,
-                "summary":pending.count == 1 ? "Eine Abnahme steht noch aus. Erst danach zeigt sich, wie viel Platz du zusätzlich sparen kannst.":
-                    "\(pending.count) Abnahmen stehen noch aus. Erst danach zeigt sich, wie viel Platz du zusätzlich sparen kannst."]
+                "summary":pending.count == 1 ? dm("Eine Abnahme steht noch aus. Erst danach zeigt sich, wie viel Platz du zusätzlich sparen kannst."):
+                    dm("\(pending.count) Abnahmen stehen noch aus. Erst danach zeigt sich, wie viel Platz du zusätzlich sparen kannst.")]
     }
 
     func resolutionReport(_ a: AgentRequest, view v: StorageView, local: Bool = false) throws -> JSONObject {
@@ -227,16 +227,16 @@ extension AgentStore {
         let go = a.focus == nil && !next.isEmpty && !stale && !active && !terminal && !expired && state != "reached"
         func amount(_ bytes: Int64) -> String { format(bytes) }
         var text: [String]
-        if state == "reached" { text = ["Das Ziel ist erreicht."] }
+        if state == "reached" { text = [dm("Das Ziel ist erreicht.")] }
         else {
-            text = merge > 0 ? ["\(amount(merge)) ohne Löschen möglich. Der Nutzer bestätigt das Zusammenlegen in DiskMoth unter „Aufräumen“."]:[]
+            text = merge > 0 ? [dm("\(amount(merge)) ohne Löschen möglich. Der Nutzer bestätigt das Zusammenlegen in DiskMoth unter „Aufräumen“.")]:[]
             if let stacks, stacked > 0 {
-                text.append("\(amount(stacked)) aus \(stacks.parts.count == 1 ? "einem Stapel":"\(stacks.parts.count) Stapeln") lassen sich voraussichtlich freigeben. Für jedes Paket liegt ein Beleg vor. Der Nutzer bestätigt das Löschen in DiskMoth unter „Stapel“.")
+                text.append(dm("\(amount(stacked)) aus \(stacks.parts.count == 1 ? dm("einem Stapel"):dm("\(stacks.parts.count) Stapeln")) lassen sich voraussichtlich freigeben. Für jedes Paket liegt ein Beleg vor. Der Nutzer bestätigt das Löschen in DiskMoth unter „Stapel“."))
             }
-            if !ready.isEmpty { text.append("\(amount(estimate)) aus geprüfter Auswahl. Vor dem Dialog erneut prüfen.") }
-            if stale && !covered { text.append("Neue Messung erforderlich.") }
-            else if text.isEmpty { text.append("Keine geprüfte Auswahl.") }
-            if let remaining, remaining > 0, live { text.append("Danach fehlen \(amount(remaining)).") }
+            if !ready.isEmpty { text.append(dm("\(amount(estimate)) aus geprüfter Auswahl. Vor dem Dialog erneut prüfen.")) }
+            if stale && !covered { text.append(dm("Neue Messung erforderlich.")) }
+            else if text.isEmpty { text.append(dm("Keine geprüfte Auswahl.")) }
+            if let remaining, remaining > 0, live { text.append(dm("Danach fehlen \(amount(remaining)).")) }
             if let line = step?["summary"] as? String { text.append(line) }
         }
         data["decision"] = Decision.make(z.id,z.at,state,reason,text.joined(separator:" "),data,
@@ -315,7 +315,7 @@ extension StorageService {
         let fd = open(lock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0o600)
         guard fd >= 0 else { throw AgentError.store }
         defer { close(fd) }
-        guard flock(fd,LOCK_EX|LOCK_NB)==0 else { throw AgentError("not_before","Ein Prüflauf ist aktiv. Frühestens in fünf Sekunden erneut lesen.",4,nextCheckAt:clock()+5,jobID:args.id.flatMap { try? db.target($0).job }) }
+        guard flock(fd,LOCK_EX|LOCK_NB)==0 else { throw AgentError("not_before",dm("Ein Prüflauf ist aktiv. Frühestens in fünf Sekunden erneut lesen."),4,nextCheckAt:clock()+5,jobID:args.id.flatMap { try? db.target($0).job }) }
         if let old = try replay() { return old }
         let now = clock()
         let old = try args.revision.map { try db.validTarget(id,revision:$0,now:now) }
@@ -323,7 +323,7 @@ extension StorageService {
           SELECT 1 FROM resolution_plans r JOIN plans p ON p.id=r.planID WHERE resolutionID=?
           AND p.state IN ('prepared','queued','checking','awaitingConfirmation','executing','settling')
           AND (p.expiresAt>? OR p.state NOT IN ('prepared','queued'))
-          """,[id,String(now)]) == nil else { throw AgentError("plan_open","Zuerst den offenen Plan klären.",4) }
+          """,[id,String(now)]) == nil else { throw AgentError("plan_open",dm("Zuerst den offenen Plan klären."),4) }
         guard let volume = Resolution.volume, let measured = capacity(at:scanRoot) else { throw Resolution.missing }
         let v = StorageView(archive,now:clock(),free:Archive.testLocation == nil ? measured.free:capacityReading())
         let cap = measured.total
@@ -335,7 +335,7 @@ extension StorageService {
         let base = old?.baseline ?? free
         let mode = options.targetGB == nil ? "gain":"target"
         guard let target = checkedSum([requested,mode == "gain" ? base:0]), target <= cap else {
-            throw AgentError("target_unreachable","Das Ziel ist größer als das Volume.",2)
+            throw AgentError("target_unreachable",dm("Das Ziel ist größer als das Volume."),2)
         }
         let history = try SearchHistory(db)
         let all = try SearchHistory.areas(v,db:db)
@@ -359,8 +359,8 @@ extension StorageService {
             for key in options.excludeProjects ?? [] {
                 let roots = areas.filter { $0.project == key || $0.projectID == key }.compactMap(\.projectID)
                 let ids = Set(roots+aliases.filter { $0[0] == key || $0[1] == key }.map { $0[1] })
-                if ids.count > 1 { throw AgentError("ambiguous","Projekt über die lokale ID angeben.",2) }
-                guard let resolved = ids.first else { throw AgentError("unknown_exclusion","Unbekanntes Projekt.",2) }
+                if ids.count > 1 { throw AgentError("ambiguous",dm("Projekt über die lokale ID angeben."),2) }
+                guard let resolved = ids.first else { throw AgentError("unknown_exclusion",dm("Unbekanntes Projekt."),2) }
                 excluded.insert(resolved)
             }
             // Persist identity and root aliases. A new session at a previously
@@ -370,7 +370,7 @@ extension StorageService {
             }
             bound.excludeProjects = excluded.sorted()
         } else { excluded = Set(options.excludeProjects ?? []) }
-        guard old != nil || kinds.isSubset(of:types) else { throw AgentError("unknown_exclusion","Unbekannter Typ.",2) }
+        guard old != nil || kinds.isSubset(of:types) else { throw AgentError("unknown_exclusion",dm("Unbekannter Typ."),2) }
         let binding = try encoded(bound)
         areas.removeAll { a in
             if kinds.contains(a.kind) || excluded.contains(a.projectID ?? "") { return true }

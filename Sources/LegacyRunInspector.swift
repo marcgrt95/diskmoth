@@ -60,7 +60,7 @@ enum LegacyRunInspector {
     }
 
     static func verify(_ path: String, db: AgentStore, until: Date) throws -> Evidence {
-        let fail = AgentError("missing_test_evidence","Testzweck, Quelle oder Inhalt ist nicht vollständig belegt.")
+        let fail = AgentError("missing_test_evidence",dm("Testzweck, Quelle oder Inhalt ist nicht vollständig belegt."))
         guard Date() < until, let project = root(path), let stamp = ArtifactStamp.read(path), stamp.directory else { throw fail }
         let repo = project.path
         let ws = try Workspace(repo,archiveID:db.archiveID,deadline:until)
@@ -219,7 +219,7 @@ enum LegacyRunInspector {
                   ON CONFLICT(caseID) DO UPDATE SET nextEvidence=excluded.lastCheckedAt,
                     state=CASE WHEN review_cases.state='changed' THEN excluded.state ELSE review_cases.state END
                   """,[id,digest([db.archiveID,project.path]),key,generation,hash,String(rule),
-                       evidence == nil ? "blocked":"pending",why,evidence.map { String($0.bytes) },String(now),path,evidence?.purpose ?? "Prüfausgabe"])
+                       evidence == nil ? "blocked":"pending",why,evidence.map { String($0.bytes) },String(now),path,evidence?.purpose ?? dm("Prüfausgabe")])
                 let parent = (path as NSString).deletingLastPathComponent
                 try db.run("""
                   UPDATE review_cases SET parentCaseID=(SELECT p.caseID FROM review_cases p WHERE p.path=?

@@ -30,7 +30,7 @@ extension ProviderRegistry {
             guard let version = output(["--version"]),version.range(of:#"^(uv )?[0-9]+\.[0-9]+\.[0-9]+$"#,options:.regularExpression) != nil,
                   let location = output(flags), isUnder(location,home),owner(location)?.id=="packages",
                   ArtifactStamp.read(location)?.directory==true else { continue }
-            result.append(tool+" · "+version+" · lokaler Speicherort bestätigt")
+            result.append(tool+" · "+version+dm(" · lokaler Speicherort bestätigt"))
         }
         return result
     }
@@ -51,9 +51,9 @@ extension ProviderRegistry {
                 r.allocatedBytes=checkedSum(clients.values.map(\.bytes))
                 r.components=[:]
                 for (tool,logs) in clients.sorted(by:{$0.key<$1.key}) {
-                    r.components[tool+" · Protokolle"]=logs.bytes
-                    r.components[tool+" · davon komprimiert"]=logs.compressedBytes
-                    r.components[tool+" · davon ältere Sitzungen"]=logs.olderPlainBytes
+                    r.components[tool+dm(" · Protokolle")]=logs.bytes
+                    r.components[tool+dm(" · davon komprimiert")]=logs.compressedBytes
+                    r.components[tool+dm(" · davon ältere Sitzungen")]=logs.olderPlainBytes
                 }
             }
         case "packages","builds","models":
@@ -67,21 +67,21 @@ extension ProviderRegistry {
                     return String(project.name.prefix(40))
                 })
                 if projects.isEmpty && r.providerID=="models" {
-                    r.evidence.append("Keine eindeutige Zuordnung zu einem laufenden Projekt. Weitere Nutzer sind möglich.")
+                    r.evidence.append(dm("Keine eindeutige Zuordnung zu einem laufenden Projekt. Weitere Nutzer sind möglich."))
                 } else if !projects.isEmpty {
                     r.state="in_use"; r.reason="active"
-                    r.evidence.append("Geöffnete Dateien · "+projects.sorted().prefix(3).joined(separator:", "))
+                    r.evidence.append(dm("Geöffnete Dateien · ")+projects.sorted().prefix(3).joined(separator:", "))
                 }
                 if r.providerID=="packages" || r.providerID=="builds" {
                     let busy = roots.contains { item in
                         var st = stat()
                         return item.path.hasSuffix(".lock") || (lstat(item.path,&st)==0 && st.st_mode & S_IFMT == S_IFREG && st.st_nlink>1)
                     }
-                    if busy { r.evidence.append("Sperrdatei oder geteilte Datei im Inventar. Keine Freigabeschätzung.") }
+                    if busy { r.evidence.append(dm("Sperrdatei oder geteilte Datei im Inventar. Keine Freigabeschätzung.")) }
                 }
             }
         default: break
         }
-        if scan.incomplete { r.evidence.append("Der letzte Scan erfasst nur einen Teil des Bestands.") }
+        if scan.incomplete { r.evidence.append(dm("Der letzte Scan erfasst nur einen Teil des Bestands.")) }
     }
 }

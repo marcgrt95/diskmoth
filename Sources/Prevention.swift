@@ -14,9 +14,9 @@ struct Prevention {
         }
         func report(_ project: String, locations: [Location], inspected: Bool) -> JSONObject {
             let refs = locations.filter { paths.contains($0.path) }.prefix(10)
-            let scope = task.isEmpty ? "im selben Projekt" : "mit derselben Aufgabe und Variante"
-            let reference = "Öffne in DiskMoth den Befund " + id(project) + " über prevent für " + project + ". "
-            let check = reference + change + " Vergleiche vorher und nachher " + scope + ". " + verification
+            let scope = task.isEmpty ? dm("im selben Projekt") : dm("mit derselben Aufgabe und Variante")
+            let reference = dm("Öffne in DiskMoth den Befund ") + id(project) + dm(" über prevent für ") + project + ". "
+            let check = reference + change + dm(" Vergleiche vorher und nachher ") + scope + ". " + verification
             return ["findingID":id(project),"pattern":pattern,"projectID":project,
                     "task":nullable(task.isEmpty ? nil:task),"variant":nullable(variant.isEmpty ? nil:variant),
                     "runIDs":Array(runs.sorted().prefix(10)),"runCount":runs.count,
@@ -38,9 +38,9 @@ struct Prevention {
             let runs = Set(group.map { $0[3] })
             guard runs.count >= 3, let sum = checkedSum(group.compactMap { Int64($0[4]) }), sum >= gb else { return nil }
             return Finding(pattern:"review_growth",task:key.task,variant:key.variant,
-                basis:"DiskMoth hat die Ausgaben von mindestens drei abgeschlossenen Läufen technisch geprüft. Welche Dateien noch da sind, ist offen.",
-                change:"Lege die Ergebnisse jedes Prüflaufs getrennt ab und vereinbare eine Frist für die Abnahme.",
-                verification:"Miss die neu erzeugten Blöcke je Prüflauf und prüfe, ob die Belege vollständig bleiben.",
+                basis:dm("DiskMoth hat die Ausgaben von mindestens drei abgeschlossenen Läufen technisch geprüft. Welche Dateien noch da sind, ist offen."),
+                change:dm("Lege die Ergebnisse jedes Prüflaufs getrennt ab und vereinbare eine Frist für die Abnahme."),
+                verification:dm("Miss die neu erzeugten Blöcke je Prüflauf und prüfe, ob die Belege vollständig bleiben."),
                 paths:Array(Set(group.map { $0[2] })),runs:Array(runs),bytes:sum,
                 from:group.compactMap { Int($0[5]) }.min(),to:group.compactMap { Int($0[6]) }.max())
         }
@@ -52,9 +52,9 @@ struct Prevention {
             let runs = Set(group.map { $0[4] })
             guard runs.count >= 3, Set(group.map { $0[5] }).count >= 3 else { return nil }
             return Finding(pattern:"repeated_export",task:key[0],variant:key[1],
-                basis:"Die vollständigen Dateilisten der Pakete stimmen samt Inhalt überein. Die Größe gilt pro Paket.",
-                change:"Vergleiche vor der erneuten Nutzung die Eingaben, die Programmversion und die Einstellungen.",
-                verification:"Vergleiche die SHA-256-Manifeste mit einem neuen Export und miss die privaten Blöcke.",
+                basis:dm("Die vollständigen Dateilisten der Pakete stimmen samt Inhalt überein. Die Größe gilt pro Paket."),
+                change:dm("Vergleiche vor der erneuten Nutzung die Eingaben, die Programmversion und die Einstellungen."),
+                verification:dm("Vergleiche die SHA-256-Manifeste mit einem neuen Export und miss die privaten Blöcke."),
                 paths:[key[2]],runs:Array(runs),bytes:Int64(group[0][6]),from:group.compactMap { Int($0[7]) }.min(),
                 to:group.compactMap { Int($0[8]) }.max(),confidence:"high")
         }
@@ -68,9 +68,9 @@ struct Prevention {
                   delta >= 2*gb else { return nil }
             let ids = list.map(\.id)
             return Finding(pattern:"temporary_peak",task:key[0],variant:key[1],
-                basis:"Wie weit lag der Spitzenbedarf im Container über dem Platz, den die Ordner danach zusätzlich belegt haben? Der Wert zeigt den Median dieser Unterschiede. Die Ursache ist offen.",
-                change:"Prüfe, ob mehrere Exporte gleichzeitig laufen oder vorübergehend Kopien entstehen.",
-                verification:"Miss die Spitze alle fünf Sekunden und vergleiche den verbleibenden Zuwachs.",
+                basis:dm("Wie weit lag der Spitzenbedarf im Container über dem Platz, den die Ordner danach zusätzlich belegt haben? Der Wert zeigt den Median dieser Unterschiede. Die Ursache ist offen."),
+                change:dm("Prüfe, ob mehrere Exporte gleichzeitig laufen oder vorübergehend Kopien entstehen."),
+                verification:dm("Miss die Spitze alle fünf Sekunden und vergleiche den verbleibenden Zuwachs."),
                 paths:Array(Set(ids.flatMap { paths[$0] ?? [] })),runs:ids,bytes:delta,
                 from:list.map(\.start).min(),to:list.map(\.end).max(),confidence:"low")
         }
@@ -85,9 +85,9 @@ struct Prevention {
             guard Set(copies.map(\.object)).count >= 2 else { return nil }
             let paths = copies.compactMap { item in ProjectRoot(item.path).map { String(item.path.dropFirst($0.path.count+1)) } }
             return Finding(pattern:"asset_copies",task:"",variant:"",
-                basis:"Mindestens zwei Dateien mit verschiedenen Inodes haben denselben Inhalt. Jede belegt mindestens 16 MiB für sich. Die Größe gilt pro Kopie. Die Schätzung zählt nur die kleinste Kopie, falls du sie entbehren kannst.",
-                change:"Prüfe in den Build-Einstellungen, wann und wohin die Dateien kopiert werden.",
-                verification:"Vergleiche Inodes und private Blöcke nach einem erneuten Lauf derselben Variante.",
+                basis:dm("Mindestens zwei Dateien mit verschiedenen Inodes haben denselben Inhalt. Jede belegt mindestens 16 MiB für sich. Die Größe gilt pro Kopie. Die Schätzung zählt nur die kleinste Kopie, falls du sie entbehren kannst."),
+                change:dm("Prüfe in den Build-Einstellungen, wann und wohin die Dateien kopiert werden."),
+                verification:dm("Vergleiche Inodes und private Blöcke nach einem erneuten Lauf derselben Variante."),
                 paths:Array(Set(paths)),runs:[],bytes:group.bytes,avoidable:copies.compactMap(\.privateBytes).min(),
                 from:index.indexedAt,to:index.indexedAt)
         }
@@ -104,9 +104,9 @@ struct Prevention {
             let returns = group.filter { $0.state == "returned" && ($0.firstReturn ?? $0.observed ?? .max)-$0.removed <= 86400 }
             guard group.count >= 5, returns.count >= 4 else { return nil }
             return Finding(pattern:"cache_returns",task:"",variant:"",
-                basis:"Bei \(returns.count) von \(group.count) Messungen war der Cache innerhalb eines Tages wieder da. Die Größe ist der Median.",
-                change:"Prüfe, was den Cache neu anlegt, bevor du ihn wieder löschst.",
-                verification:"Miss Wiederkehr und private Blöcke nach einem Tag mit derselben Aufgabe und Variante.",
+                basis:dm("Bei \(returns.count) von \(group.count) Messungen war der Cache innerhalb eines Tages wieder da. Die Größe ist der Median."),
+                change:dm("Prüfe, was den Cache neu anlegt, bevor du ihn wieder löschst."),
+                verification:dm("Miss Wiederkehr und private Blöcke nach einem Tag mit derselben Aufgabe und Variante."),
                 paths:[String(key.split(separator:"|",maxSplits:1).last ?? "")],runs:[],bytes:medianBytes(returns.compactMap(\.replacement)),
                 from:group.map(\.removed).min(),to:group.compactMap(\.observed).max())
         }
@@ -153,7 +153,7 @@ struct Prevention {
         guard let session = try candidates.map(SessionRecord.init).first(where:{ $0.sameRoot() }),
               let workspace = try? Workspace(session.root,archiveID:db.archiveID),
               workspace.projectID == project, workspace.worktreeID == session.worktreeID else {
-            throw AgentError("repo_unconfirmed","Kein bestätigter Arbeitsordner für diese Projekt-ID.")
+            throw AgentError("repo_unconfirmed",dm("Kein bestätigter Arbeitsordner für diese Projekt-ID."))
         }
         let root = session.root
         let names = ["Makefile","CMakeLists.txt","build.sh","export.sh","package.json","build.gradle","build.gradle.kts",

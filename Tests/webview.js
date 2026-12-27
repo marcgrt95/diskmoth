@@ -43,8 +43,98 @@ const diagnosis = {from,to,scanFrom:from,scanTo:to,quality:'belastbar',lost:18.4
   volumes:[{role:'VM',amount:1.4*g}],written:0,projects:rows.map(p=>({...p,amount:p.delta})),
   changes:data.map(x=>({path:x.path,amount:x.bytes,kind:'dir',insight:{typeName:x.label,step:'Belege prüfen',verdict:x.allowed?'Löschung prüfen':'Behalten',reason:x.reason,evidenceAt:now,measureID:x.id}}))};
 const selection = [from,to];
+function withGap(state) {
+  return {...state,history:{...state.history, gaps:[[from,to]],
+    points:points.filter(p=>p.at<=from||p.at>=to),
+    gapDetails:[{from,to,freeChange:points.find(p=>p.at===to).free-points.find(p=>p.at===from).free,
+      evidence:{reason:'sleep',sleepSeconds:1720}}],
+    incidents:[{...incidents[1],gap:true}]}};
+}
+async function inspectGap(page,english) {
+  const small=page.locator('.compass-spark');
+  assert.equal(await small.locator('.gap-bridge').count(),1);
+  const bridge=await small.locator('.gap-bridge').boundingBox();
+  await page.mouse.move(bridge.x+bridge.width/2,bridge.y+bridge.height/2);
+  const tip=page.locator('#tip');
+  await tip.waitFor({state:'visible'});
+  assert.match(await tip.innerText(),english?/asleep/:/Ruhezustand/);
+  assert.match(await tip.innerText(),/30 min 0 s/);
+  assert.match(await tip.innerText(),/−\d+[.,]?\d* GB/);
+  await page.mouse.move(1,1);
+  await tip.waitFor({state:'hidden'});
+}
 const state = {...base,selection,diagnosis,zoom:{from:from-900,to:to+900,points:points.filter(p=>p.at>=from-900&&p.at<=to+900),gaps:[]}};
 const scan = {at:now,entries:data.map(x=>({...x,kind:'dir'})),denied:[],files:3,directories:3,vanished:0};
+async function english(browser, name) {
+  const errors = [];
+  const page = await browser.newPage({viewport:{width:1180,height:800},colorScheme:'dark',reducedMotion:'reduce',timezoneId:'Europe/Berlin'});
+  page.setDefaultTimeout(3000);
+  page.on('pageerror',err=>{errors.push(err.message);console.error(err.message)});
+  const dir = path.join(__dirname,'..','Resources');
+  await page.route('**/*',route=>{
+    const url = new URL(route.request().url()), file = url.pathname.slice(1);
+    if(url.origin !== 'https://diskmoth.invalid' || !['index.html','style.css','panel.js'].includes(file))return route.abort();
+    return route.fulfill({path:path.join(dir,file)});
+  });
+  await page.addInitScript(catalog=>window.diskMothEnglish = catalog, JSON.parse(fs.readFileSync(path.join(dir,'English.json'))));
+  await page.goto('https://diskmoth.invalid/index.html');
+  await page.evaluate(scan=>{
+    window.sent = [];
+    window.webkit = {messageHandlers:{storage:{postMessage:v=>window.sent.push(v)}}};
+    window.storageScan(scan);
+  },scan);
+  const update = data=>page.evaluate(value=>window.storageUpdate(value,'off',''),data);
+
+  const shot = async label=>{
+    if(!process.env.DISKMOTH_SCREENSHOTS)return;
+    const dest = path.resolve(__dirname,'../.build/ui');
+    fs.mkdirSync(dest,{recursive:true});
+    await page.mouse.move(1,1);
+    await page.screenshot({path:path.join(dest,name+'-'+label+'.png')});
+  };
+  const nav = key=>page.click('aside [data-page="'+key+'"]');
+  const unlimited = {...base,target:0,missing:null,recovery:{folders:10.1*g,merge:0,stacks:0,total:10.1*g}};
+
+  const pathValue = '/Example/Prüfen/{0}/Ordner & <button>Keep</button>';
+  const examples = JSON.parse(JSON.stringify(unlimited)
+    .replaceAll('Der nächste Test braucht einen neuen Build.', 'The next test requires a new build.')
+    .replaceAll('Der Test ist abgeschlossen.', 'Testing is complete.')
+    .replaceAll('Belege prüfen', 'Check evidence')
+    .replaceAll('Testbuild','Test build'));
+  await update(withGap(examples));
+  await inspectGap(page,true);
+  await update(examples);
+  assert.equal(await page.evaluate(()=>translateUI('Unbekannter Befehl „{0}“.','{0}')), 'Unknown command “{0}”.');
+  assert.equal(await page.locator('html').getAttribute('lang'),'en');
+  assert.equal(await page.innerText('#title'),'Clean Up');
+  assert.match(await page.innerText('.compass-gain strong'),/10\.1\s*GB/);
+  assert.equal(await page.evaluate(()=>translateUI('Folder {0}', '/Ordner/{0}')), 'Folder /Ordner/{0}');
+  assert.equal(await page.evaluate(()=>translateUI('Abbrechen')), 'Cancel');
+  for(const width of [1180,1024,760]){
+    await page.setViewportSize({width,height:800});
+    for(const key of ['history','stacks','projects','browse','system','measures']){
+      await nav(key);
+      const widthOK = await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth);
+      assert(widthOK,key+' overflow at '+width);
+      if (width===1180 && process.env.DISKMOTH_SCREENSHOTS) fs.writeFileSync(path.join(dir,'../.build/'+key+'.txt'),await page.innerText('body'));
+    }
+    await shot('english-'+width);
+    await page.click('#theme');
+  }
+  await update({...state,diagnosis:{...diagnosis,changes:diagnosis.changes.map(c=>({...c,insight:{...c.insight,verdict:'Keep'},path:pathValue}))}});
+  await nav('history');
+  assert.equal(await page.locator('.path-detail').first().getAttribute('data-path'),pathValue);
+  assert.equal(await page.locator('.path-detail .path').first().textContent(),pathValue);
+  assert.equal(await page.locator('.path-detail .path button').count(),0);
+  assert.equal(await page.locator('button').getByText('Keep',{exact:true}).count(),0);
+  await page.click('#brief');
+  const prompt = await page.inputValue('#brief-text');
+  assert(prompt.includes('assistent --json'),prompt);
+  assert(prompt.includes('loeschpruefung --json'),prompt);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log(name, 'English OK');
+}
 async function run(browser, name) {
   const errors = [];
   const page = await browser.newPage({viewport:{width:1180,height:800},colorScheme:'dark',reducedMotion:'reduce',timezoneId:'Europe/Berlin'});
@@ -111,6 +201,9 @@ async function run(browser, name) {
   assert.deepEqual(await last(),{action:'workspace-remove',value:folder});
   await update(base);
   await nav('measures');
+  await update(withGap(base));
+  await inspectGap(page,false);
+  await update(base);
   await page.click('.compass-spark');
   assert.deepEqual(await last(),{action:'preview',value:selection});
   // Both pages start with every row closed.
@@ -241,8 +334,19 @@ async function run(browser, name) {
   await update({...base,history:{...base.history,points:[],incidents:[]}});
   assert.match(await page.textContent('#plot'),/nach den ersten Messungen/);
   assert.equal(await page.locator('#plot').getAttribute('data-scale'),null);
-  await update({...base,history:{...base.history,gaps:[[from,to]],incidents:[{...incidents[1],gap:true}]}});
+  await update(withGap(base));
   assert.equal(await page.locator('#plot .gap').count(),1);
+  assert.equal(await page.locator('#plot .gap-bridge').count(),1);
+  const bridge = await page.locator('#plot .gap-bridge').boundingBox();
+  await page.mouse.move(bridge.x+bridge.width/2,bridge.y+bridge.height/2);
+  await page.locator('#tip').waitFor({state:'visible'});
+  assert.match(await page.innerText('#tip'),/Ruhezustand/);
+  await page.focus('#gap-label');
+  await page.keyboard.press('Enter');
+  await page.locator('#gap-rows li').waitFor({state:'visible'});
+  assert.match(await page.innerText('#gap-rows'),/30 min 0 s/);
+  await shot('messluecken');
+  await page.click('#gap-label');
   assert.equal(await page.locator('#plot .fall').count(),0);
   await nav('projects');
   await page.locator('.project-item').first().click();
@@ -691,6 +795,6 @@ async function run(browser, name) {
 (async()=>{
   await Promise.all([[webkit,'webkit',process.env.DISKMOTH_WEBKIT],[chromium,'chromium',process.env.DISKMOTH_CHROME]].map(async([engine,name,exe])=>{
     const browser = await engine.launch(exe?{executablePath:exe}:{});
-    try { await run(browser,name); } finally { await browser.close(); }
+    try { await english(browser,name); await run(browser,name); } finally { await browser.close(); }
   }));
 })().catch(err=>{console.error(err);process.exitCode=1});

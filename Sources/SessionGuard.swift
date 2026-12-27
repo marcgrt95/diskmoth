@@ -18,17 +18,17 @@ struct SessionLock: Codable {
 
     var reason: String {
         switch code {
-        case "session_active": return "Eine Aufgabe arbeitet in diesem Ordner."
-        case "session_uncertain": return "Der Kontakt ist abgebrochen. Die Prüfung der Aktivität steht aus."
-        case "mixed_parent": return "Der Ordner enthält geschützte oder geänderte Ergebnisse."
-        case "pending_review": return "Die Abnahme dieser Ausgabe steht in der App noch aus."
-        case "reuse_locked": return "Eine Lesesperre schützt den Testbuild."
-        case "needs_recovery": return "DiskMoth schließt hier gerade einen bestätigten Auftrag ab."
-        case "recent_build": return "Geschützter Testbuild dieser Variante."
-        case "build_unverified": return "Build, Variante oder erfolgreicher Abschluss nicht eindeutig belegt."
-        case "release_build": return "Release oder Original bleibt geschützt."
-        case "cooldown": return "Die Aufgabe ist beendet. Die nächste Prüfung nach der Ruhezeit steht aus."
-        default: return "Die Aufbewahrungsregel schützt diese Ausgabe."
+        case "session_active": return dm("Eine Aufgabe arbeitet in diesem Ordner.")
+        case "session_uncertain": return dm("Der Kontakt ist abgebrochen. Die Prüfung der Aktivität steht aus.")
+        case "mixed_parent": return dm("Der Ordner enthält geschützte oder geänderte Ergebnisse.")
+        case "pending_review": return dm("Die Abnahme dieser Ausgabe steht in der App noch aus.")
+        case "reuse_locked": return dm("Eine Lesesperre schützt den Testbuild.")
+        case "needs_recovery": return dm("DiskMoth schließt hier gerade einen bestätigten Auftrag ab.")
+        case "recent_build": return dm("Geschützter Testbuild dieser Variante.")
+        case "build_unverified": return dm("Build, Variante oder erfolgreicher Abschluss nicht eindeutig belegt.")
+        case "release_build": return dm("Release oder Original bleibt geschützt.")
+        case "cooldown": return dm("Die Aufgabe ist beendet. Die nächste Prüfung nach der Ruhezeit steht aus.")
+        default: return dm("Die Aufbewahrungsregel schützt diese Ausgabe.")
         }
     }
 }

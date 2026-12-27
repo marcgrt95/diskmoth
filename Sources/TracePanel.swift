@@ -41,7 +41,7 @@ struct TracePanel: Codable {
             else if id.hasPrefix("L_") {
                 panel.detail = try String(decoding:jsonBytes(db.incidents(AgentRequest(id:id,limit:50,focus:"paths"),local:true)),as:UTF8.self)
                 panel.revision = entry.revision
-            } else { panel.error = "Es gibt eine neuere Messung. Öffne den Eintrag erneut." }
+            } else { panel.error = dm("Es gibt eine neuere Messung. Öffne den Eintrag erneut.") }
         }
         return panel
     }

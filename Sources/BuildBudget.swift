@@ -59,13 +59,13 @@ struct BuildBudget: Codable {
         guard let free, let freeNow, freeNow >= 0, freeNow < free else { return nil }
         let loss = free - freeNow
         if let target, free >= target, freeNow < target {
-            return Warning(reason:"reserve_crossed",drop:loss,message:"Der freie Platz ist unter die gewünschte Reserve gefallen.")
+            return Warning(reason:"reserve_crossed",drop:loss,message:dm("Der freie Platz ist unter die gewünschte Reserve gefallen."))
         }
         if !parallelNow, parallel == 0, let peak, loss > peak {
-            return Warning(reason:"above_forecast",drop:loss,message:"Im Container ist mehr Platz verloren gegangen als für den Spitzenbedarf geschätzt.")
+            return Warning(reason:"above_forecast",drop:loss,message:dm("Im Container ist mehr Platz verloren gegangen als für den Spitzenbedarf geschätzt."))
         }
         if let alertBytes, loss >= alertBytes {
-            return Warning(reason:"rapid_growth",drop:loss,message:"Der Platzverlust im Container seit dem Start hat die Warnschwelle erreicht.")
+            return Warning(reason:"rapid_growth",drop:loss,message:dm("Der Platzverlust im Container seit dem Start hat die Warnschwelle erreicht."))
         }
         return nil
     }
@@ -104,9 +104,9 @@ struct BuildBudget: Codable {
           """,[String(epoch()),run,run])
         for row in notices where seen.insert(row[0]).inserted {
             result.append(Warning(reason:row[0],drop:0,message:row[0]=="verified_match" ?
-                "Sperre den geprüften Export, bevor du ihn nutzt.":row[0]=="insufficient_space" ?
-                "Für den Build fehlen voraussichtlich \(format(Int64(row[1]) ?? 0)).":
-                "Zum Speicherziel fehlen voraussichtlich "+format(Int64(row[1]) ?? 0)+".",deliveryID:digest(Array(row.dropFirst(2)))))
+                dm("Sperre den geprüften Export, bevor du ihn nutzt."):row[0]=="insufficient_space" ?
+                dm("Für den Build fehlen voraussichtlich \(format(Int64(row[1]) ?? 0))."):
+                dm("Zum Speicherziel fehlen voraussichtlich ")+format(Int64(row[1]) ?? 0)+".",deliveryID:digest(Array(row.dropFirst(2)))))
         }
         return result
     }

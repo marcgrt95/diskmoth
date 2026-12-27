@@ -154,7 +154,7 @@ final class ResidueCollector {
         }
         if let kind = tools[path] {
             let name = String(path.dropFirst(home.count + 1))
-            return Location(project:kind == "managed" ? "Verwaltet" : "Werkzeuge", root:path, worktree:name)
+            return Location(project:kind == "managed" ? dm("Verwaltet") : dm("Werkzeuge"), root:path, worktree:name)
         }
         if let p = ProjectRoot(path), p.path == path {
             return Location(project:p.name,root:path,worktree:p.worktree)

@@ -5,7 +5,7 @@ enum ArtifactInspector {
     /// Only immediate, typed run directories. Never classify individual images or
     /// scripts, a virtual environment, a loose log or the review folder itself.
     static func manifest(_ path: String, deadline: Date = Date().addingTimeInterval(8), kind: String? = nil, since: Double? = nil) throws -> String {
-        let refuse = AgentError("unverified_output","Kein vollständig belegter Prüflauf.")
+        let refuse = AgentError("unverified_output",dm("Kein vollständig belegter Prüflauf."))
         guard let project = ProjectRoot(path), project.worktree != nil,
               (path as NSString).deletingLastPathComponent == project.path + "/review",
               let stamp = DirectoryStamp.read(path) else { throw refuse }

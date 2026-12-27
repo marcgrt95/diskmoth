@@ -161,7 +161,7 @@ struct StackIndex: Codable {
             while place != "/", !sorted.allSatisfy({ isUnder($0.path,place) }) || place == sorted[0].path {
                 place = (place as NSString).deletingLastPathComponent
             }
-            var s = Stack(id:Self.id(.product,id),sign:.product,title:list[0].1+" in \(list.count) Fassungen",place:place,members:Array(members),
+            var s = Stack(id:Self.id(.product,id),sign:.product,title:list[0].1+dm(" in \(list.count) Fassungen"),place:place,members:Array(members),
                           count:sorted.count,bytes:total,restingBytes:come.bytes,restingCount:come.resting,
                           days:days(sorted.map { ($0.born,$0.bytes) }))
             s.product = id
@@ -185,7 +185,7 @@ struct StackIndex: Codable {
             var info = stat()
             guard lstat(store.path+"/"+checkpointRefs,&info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
             let place = (store.path as NSString).deletingLastPathComponent
-            return Stack(id:id(.checkpoint,place),sign:.checkpoint,title:"Zwischenstände von Codex in "+(place as NSString).lastPathComponent,
+            return Stack(id:id(.checkpoint,place),sign:.checkpoint,title:dm("Zwischenstände von Codex in ")+(place as NSString).lastPathComponent,
                          place:place,members:[],count:0,bytes:store.bytes,restingBytes:0,restingCount:0,days:[])
         }
     }
@@ -198,13 +198,13 @@ struct StackIndex: Codable {
         if let i = parts.firstIndex(of:"CoreSimulator"), parts.indices.contains(i+2), parts[i+1] == "Devices" {
             let file = "/"+parts[...(i+2)].joined(separator:"/")+"/device.plist"
             let device = NSDictionary(contentsOfFile:file)?["name"] as? String
-            return "Test-Apps im Simulator"+(device.map { " „\($0)“" } ?? "")
+            return dm("Test-Apps im Simulator")+(device.map { " „\($0)“" } ?? "")
         }
         if let i = parts.firstIndex(of:"Containers"), parts.indices.contains(i+2), parts[i+2] == "Data", ["tmp","T"].contains(name) {
-            return "Zwischendateien von „\(app(parts[i+1]))“"
+            return dm("Zwischendateien von „\(app(parts[i+1]))“")
         }
-        if parts.starts(with:["private","var","folders"]) && name == "T" { return "Temporäre Dateien deiner Programme" }
-        if parts == ["private","tmp"] { return "Temporäre Dateien in /tmp" }
+        if parts.starts(with:["private","var","folders"]) && name == "T" { return dm("Temporäre Dateien deiner Programme") }
+        if parts == ["private","tmp"] { return dm("Temporäre Dateien in /tmp") }
         // Folders named after a date or a code say little. Their parent does.
         var shown = parts
         while shown.count > 1, NameForm.text(shown[shown.count-1]).allSatisfy({ "#-".contains($0) }) { shown.removeLast() }
@@ -214,8 +214,8 @@ struct StackIndex: Codable {
             let what = short(label,18), project = short(root.name,11)
             return "„\(what)“ in \(project)/\(short(tree,longest-7-what.count-project.count))"
         }
-        for (folder,tool) in [(".codex","Codex"),(".claude","Claude"),(".cache","Zwischenspeicher")] where parts.contains(folder) && label != folder {
-            return tool == "Zwischenspeicher" ? "„\(short(label,26))“ im Zwischenspeicher":"„\(short(label,26))“ von \(tool)"
+        for (folder,tool) in [(".codex","Codex"),(".claude","Claude"),(".cache",dm("Zwischenspeicher"))] where parts.contains(folder) && label != folder {
+            return tool == dm("Zwischenspeicher") ? dm("„\(short(label,26))“ im Zwischenspeicher"):dm("„\(short(label,26))“ von \(tool)")
         }
         if let root = ProjectRoot(path), root.path != path { return "„\(short(label,26))“ in \(short(root.name,16))" }
         guard shown.count > 1, !["Documents","Desktop","Downloads",NSUserName()].contains(shown[shown.count-2]) else { return label }

@@ -61,7 +61,7 @@ struct StackSeal {
                          bytes:w.bytes,files:w.files,changed:w.changed)
     }
 
-    static func refuse(_ code: String) -> AgentError { AgentError(code,"DiskMoth konnte den Inhalt nicht zuverlässig erfassen.",4) }
+    static func refuse(_ code: String) -> AgentError { AgentError(code,dm("DiskMoth konnte den Inhalt nicht zuverlässig erfassen."),4) }
 
     private struct Walk {
         let device: Int32
