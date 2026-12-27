@@ -42,6 +42,7 @@ struct Pulse: Codable {
     let free: Int64
     let elapsed: Int?
     let writers: [Writer]
+    var gapEvidence: GapEvidence? = nil
 }
 
 /// Runs a tool with a time limit. Returns nil when it cannot start or is cut off.

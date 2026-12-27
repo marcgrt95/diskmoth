@@ -314,6 +314,80 @@ function targetDomain() {
   return [history.from, history.to];
 }
 
+// Endpoints are real readings, a dashed span is never a measured series.
+function gapText(history, pair) {
+  const [a,b] = pair;
+  const detail = history.gapDetails?.find(g => g.from === a && g.to === b);
+  const causes = {
+    sleep: translateUI("Der Mac war im Ruhezustand."), restart: translateUI("Zwischen den beiden Messpunkten wurde die App gestartet. Der Grund für die Messlücke ist unklar."), clock: translateUI("Die Systemzeit ist gesprungen."), capacity: translateUI("DiskMoth konnte den freien Platz nicht ermitteln."),
+    delay: translateUI("Die Messung kam verspätet. Der Grund ist unklar."), stale: translateUI("Die letzte Abfrage des freien Platzes dauerte lange.")
+  };
+  const key = detail?.evidence?.reason;
+  let cause = Object.hasOwn(causes, key) ? causes[key] : translateUI("Für diese ältere Messlücke fehlen Angaben zur Ursache.");
+  const {sleepSeconds,failures} = detail?.evidence ?? {};
+  if (key === 'sleep' && Number.isFinite(sleepSeconds)) cause = translateUI("Während der Messlücke etwa {0} s im Ruhezustand", sleepSeconds);
+  if (Number.isFinite(failures) && failures > 0) cause += '\n' + translateUI("{0} fehlgeschlagene Abfragen des freien Speicherplatzes", failures);
+  const delta = detail?.freeChange ?? (history.points.find(p=>p.at===b)?.free - history.points.find(p=>p.at===a)?.free);
+  const change = Number.isFinite(delta) ? fmt(delta,true) : translateUI("Änderung unbekannt");
+  const sameDay = new Date(a*1000).toDateString() === new Date(b*1000).toDateString();
+  const period = stamp(a,preciseDate) + ' – ' + stamp(b,sameDay ? preciseTime : preciseDate);
+  const seconds = b-a;
+  const elapsed = (seconds>=3600 ? Math.floor(seconds/3600)+' h ' : '') +
+    Math.floor(seconds%3600/60)+' min '+seconds%60+' s';
+  return translateUI("Messlücke") + ' · ' + translateUI("{0} · {1}\nFreier Platz zwischen den Messpunkten {2}\nKeine Zwischenwerte gemessen.\n{3}", period, elapsed, change, cause);
+}
+
+function gapBridges(history,x,y,small=false) {
+  if (!history.gaps?.length) return '';
+  const samples = new Map(history.points.map(p=>[p.at,p.free]));
+  return history.gaps.map(([a,b])=>{
+    const left = samples.get(a), right = samples.get(b);
+    if (!(b>a && Number.isFinite(left) && Number.isFinite(right))) return '';
+    const x0=x(a), y0=y(left), x1=x(b), y1=y(right);
+    const length = Math.hypot(x1-x0,y1-y0);
+    // Short gaps still need a visible break at 24 h and 7 days.
+    const d = Math.min(small ? 2 : 4, length/3);
+    return '<path class="gap-bridge" stroke-dasharray="'+d+' '+d+'" d="M'+x0+','+y0+'L'+x1+','+y1+'"/>';
+  }).join('');
+}
+
+function nearestGap(history,at,margin) {
+  let nearest, distance = Infinity;
+  for (const pair of history?.gaps ?? []) {
+    const diff = Math.max(pair[0]-at,at-pair[1],0);
+    if (diff <= margin && diff < distance) { distance = diff; nearest = pair; }
+  }
+  return nearest;
+}
+
+function placeTip(event, text) {
+  const tip = byId('tip');
+  tip.textContent = text;
+  tip.hidden = !text;
+  if (!text) return;
+  const width = tip.offsetWidth, height = tip.offsetHeight;
+  tip.style.left = Math.max(6,Math.min(window.innerWidth-width-6,event.clientX+14))+'px';
+  tip.style.top = Math.max(6,event.clientY+height+20>window.innerHeight ? event.clientY-height-12 : event.clientY+14)+'px';
+}
+
+// Delegate because the summary is replaced whenever the readings change.
+window.addEventListener('mousemove',event=>{
+  if (event.target.matches?.('.trace-gap')) return placeTip(event,event.target.dataset.tip);
+  const spark = event.target.closest?.('.compass-spark');
+  if (!spark) return;
+  const r = spark.querySelector('svg').getBoundingClientRect();
+  const history = board.history;
+  const first = history.points[0]?.at, end = history.points.at(-1)?.at;
+  const perPixel = (end-first)*200/(194*r.width);
+  const at = first+(event.clientX-r.left-3*r.width/200)*perPixel;
+  const pair = event.clientY>=r.top && event.clientY<=r.bottom && nearestGap(history,at,perPixel*4);
+  placeTip(event,pair ? gapText(history,pair) : '');
+});
+window.addEventListener('mouseout',event=>{
+  if (event.target.matches?.('.trace-gap')) byId('tip').hidden=true;
+  if (event.target.closest?.('.compass-spark') && !event.relatedTarget?.closest?.('.compass-spark')) byId('tip').hidden=true;
+});
+
 function drawChart(current = domain) {
   const svg = byId('plot');
   const history = board.history;
@@ -324,7 +398,8 @@ function drawChart(current = domain) {
   const [from, to] = current;
   const zoomed = inDetail() && !animation;
   const points = (zoomed ? board.zoom.points : history.points).filter(p => p.at >= from - 600 && p.at <= to + 600);
-  const gaps = zoomed ? board.zoom.gaps : history.gaps;
+  const timeline = zoomed ? board.zoom : history;
+  const gaps = timeline.gaps;
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   if (points.length < 2 || to <= from) {
     delete svg.dataset.scale;
@@ -357,13 +432,13 @@ function drawChart(current = domain) {
   }
   for (const [a, b] of gaps) {
     if (b < from || a > to) continue;
-    out += `<rect class="gap" data-tip="${translateUI("Keine Messung von {0} bis {1} (Ruhezustand oder App beendet)", (stamp(a)), (stamp(b, time)))}" x="${x(Math.max(a, from))}" y="${top}" width="${Math.max(2, x(Math.min(b, to)) - x(Math.max(a, from)))}" height="${bottom - top}"/>`;
+    out += `<rect class="gap" data-tip="${esc(gapText(timeline,[a,b]))}" x="${x(Math.max(a, from))}" y="${top}" width="${Math.max(2, x(Math.min(b, to)) - x(Math.max(a, from)))}" height="${bottom - top}"/>`;
   }
   // Line and area, broken at measurement gaps.
   let line = '', area = '', segmentStart = null, previous = null;
   const closeArea = () => { if (segmentStart !== null && previous) area += `L${x(previous.at)},${bottom}L${x(segmentStart)},${bottom}Z`; };
   for (const p of points) {
-    const broken = previous && gaps.some(([a, b]) => a >= previous.at - 1 && b <= p.at + 1);
+    const broken = previous && gaps.some(([a, b]) => a < p.at && b > previous.at);
     if (!previous || broken) {
       closeArea();
       line += `M${x(p.at)},${y(p.free)}`;
@@ -377,7 +452,7 @@ function drawChart(current = domain) {
   }
   closeArea();
   out += `<g clip-path="url(#bounds)"><path fill="url(#tint)" d="${area}"/><path fill="url(#ruled)" d="${area}"/>
-    <path class="line" d="${line}"/></g>`;
+    <path class="line" d="${line}"/>${gapBridges(timeline,x,y)}</g>`;
   // Incidents: the band is the click target, the falling part of the curve is drawn in the warning colour.
   let labelEdge = -Infinity;
   for (const incident of history.incidents) {
@@ -759,10 +834,14 @@ function traceCurve(report) {
   const x=t=>Math.max(0,Math.min(1000,1000*(t-d.from)/(d.to-d.from)));
   const y=n=>9+86*(high-n)/Math.max(1,high-low);
   const curve=points.map((p,i)=>(i && p.at-points[i-1].at<=30?'L':'M')+x(p.at)+','+y(p.free)).join(' ');
+  const gaps=points.slice(1).flatMap((p,i)=>p.at-points[i].at>180 ? [[points[i].at,p.at]] : []);
+  const trace={points,gaps,gapDetails:board.history?.gapDetails};
   const pins=(report.items||[]).filter(r=>r.to>=d.from && r.to<=d.to && r.afterBytes!=null && r.beforeBytes!=null)
     .sort((a,b)=>Math.abs(b.afterBytes-b.beforeBytes)-Math.abs(a.afterBytes-a.beforeBytes)).slice(0,2);
-  return `<div class="sp-curve"><svg viewBox="0 0 1000 108" preserveAspectRatio="none" role="img" aria-label="${translateUI("Gemessener freier Platz. Unterbrechungen zeigen Messlücken.")}">
+  return `<div class="sp-curve"><svg viewBox="0 0 1000 108" preserveAspectRatio="none" role="img" aria-label="${translateUI("Verlauf des freien Speicherplatzes. Gestrichelte Linien markieren Messlücken.")}">
     <path d="${curve}" fill="none" stroke="var(--curve)" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+    ${gapBridges(trace,x,y)}
+    ${gaps.map(([a,b])=>`<rect class="trace-gap" fill="transparent" x="${x(a)}" y="0" height="108" width="${Math.max(x(b)-x(a),2)}" data-tip="${esc(gapText(trace,[a,b]))}"/>`).join('')}
     ${pins.map(p=>`<path stroke="var(--muted)" stroke-dasharray="4 5" d="M${x(p.to)} 0V108"/>`).join('')}</svg>
     <button class="sp-pin" style="left:${Math.max(8,Math.min(92,x(d.lowAt)/10))}%" data-action="trace-low" aria-label="${translateUI("Tiefpunkt öffnen")}">${traceTime(d.lowAt)}</button></div>
     <div class="sp-links">${pins.map(p=>button(esc(basename(p.path))+' · '+traceTime(p.to),'trace-path',String(report.items.indexOf(p)))).join('')}</div>`;
@@ -884,8 +963,9 @@ function historyPage() {
     byId('content').innerHTML = `<div class="hero"><div id="free-card"></div><div id="chart-top"></div></div><div id="stack-line"></div>
       <svg id="plot" role="img" aria-label="${translateUI("Freier Platz im Verlauf mit markierten Einbrüchen")}"></svg>
       <div class="chart-tools"><div id="chart-actions"></div>${rangeForm()}
+        <details id="measurement-gaps" hidden><summary id="gap-label"></summary><ul id="gap-rows"></ul></details>
         <details><summary>${translateUI("Legende")}</summary>
-          <div class="legend"><span><i style="background:var(--drop)"></i>${translateUI("Einbruch")}</span><span><i style="background:var(--open)"></i>${translateUI("Vollscan")}</span><span><i style="background:var(--drop);border-radius:50%"></i>${translateUI("Nachmessung")}</span><span><i style="background:var(--swap)"></i>${translateUI("Zugriff geändert")}</span><span><i style="background:var(--warm)"></i>${translateUI("Scan unvollständig")}</span><span><i style="background:var(--accent)"></i>${translateUI("Maßnahme")}</span></div>
+          <div class="legend"><span><i class="gap-key"></i>${translateUI("Messlücke")}</span><span><i style="background:var(--drop)"></i>${translateUI("Einbruch")}</span><span><i style="background:var(--open)"></i>${translateUI("Vollscan")}</span><span><i style="background:var(--drop);border-radius:50%"></i>${translateUI("Nachmessung")}</span><span><i style="background:var(--swap)"></i>${translateUI("Zugriff geändert")}</span><span><i style="background:var(--warm)"></i>${translateUI("Scan unvollständig")}</span><span><i style="background:var(--accent)"></i>${translateUI("Maßnahme")}</span></div>
         </details></div>
       <div id="budget-alert"></div><div id="project-watch"></div>
       <div class="split"><div id="diag"></div><div class="goal-column"><div id="goal-card"></div>
@@ -908,6 +988,11 @@ function historyPage() {
     ? button(translateUI("Alle Einbrüche"), 'clear') + button(zoomIn ? translateUI("Ganze Kurve") : translateUI("Vergrößern"), 'zoom') + button(translateUI("Letzte 2 Std."), 'last-hours')
     : button(translateUI("Letzte 2 Stunden untersuchen"), 'last-hours'));
   syncChart();
+  const series = inDetail() ? board.zoom : board.history;
+  const gaps = series?.gaps ?? [];
+  byId('measurement-gaps').hidden = !gaps.length;
+  byId('gap-label').textContent = (gaps.length===1 ? translateUI("Messlücke") : translateUI("Messlücken"))+' · '+gaps.length;
+  patch('gap-rows',gaps.slice().reverse().map(pair=>'<li>'+esc(gapText(series,pair))+'</li>').join(''));
   const focus = document.activeElement;
   const keep = focus?.closest?.('#mission') && focus.dataset.action;
   patch('mission',missionPanel());
@@ -954,13 +1039,17 @@ function attachChart() {
     byId('cursor')?.setAttribute('x1', px);
     byId('cursor')?.setAttribute('x2', px);
     const marked = event.target.closest('[data-tip]');
-    const points = inDetail() ? board.zoom.points : board.history?.points ?? [];
+    const timeline = inDetail() && !animation ? board.zoom : board.history;
+    const points = timeline?.points ?? [];
+    const s = scale();
+    const pair = nearestGap(timeline,moment,3*(s.to-s.from)/(s.right-s.left));
+    if (pair && event.clientY-box.top>=32 && event.clientY-box.top<=box.height-30) {
+      placeTip(event,gapText(timeline,pair));
+      return;
+    }
     let near = null;
     for (const p of points) if (!near || Math.abs(p.at - moment) < Math.abs(near.at - moment)) near = p;
-    tip.textContent = marked ? marked.dataset.tip : near ? stamp(near.at) + ' · ' + fmt(near.free) + ` ${translateUI("frei")}` : '';
-    tip.hidden = !tip.textContent;
-    tip.style.left = Math.min(window.innerWidth - 330, event.clientX + 14) + 'px';
-    tip.style.top = (event.clientY + 16) + 'px';
+    placeTip(event,marked ? marked.dataset.tip : near ? stamp(near.at) + ' · ' + fmt(near.free) + ` ${translateUI("frei")}` : '');
   });
   svg.addEventListener('mouseleave', () => { tip.hidden = true; byId('cursor')?.setAttribute('x1', -9); byId('cursor')?.setAttribute('x2', -9); });
 }
@@ -2712,16 +2801,18 @@ function compassSpark() {
     const cut = !i || gaps.some(([start,end]) => start < p.at && end > points[i-1].at);
     return (cut ? 'M' : 'L') + x(p.at) + ',' + y(p.free);
   }).join('');
-  if (!path.includes('L')) return '';
+  const bridges = gapBridges(board.history,x,y,true);
+  if (!path.includes('L') && !bridges) return '';
   const delta = last.free - first.free, period = span(first.at, last.at), change = fmt(delta,true);
   const title = translateUI("Verlauf öffnen. Änderung des freien Speichers von {0} um {1}.", (period), (change));
   const length = elapsed < 60 ? duration(elapsed) : elapsed < 3600 ? numbers.format(elapsed/60)+' Min.'
     : elapsed < 2*86400 ? numbers.format(elapsed/3600)+` ${translateUI("Std.")}` : numbers.format(elapsed/86400)+` ${translateUI("Tage")}`;
-  return `<button class="compass-spark" data-page="history" aria-label="${title}" title="${title}">
+  const description = gaps.length ? title + ' ' + translateUI("Die gestrichelte Linie markiert Messlücken. Anzahl {0}.", gaps.length) : title;
+  return `<button class="compass-spark" data-page="history" aria-label="${esc(description)}"${gaps.length?'':' title="'+esc(title)+'"'}>
     <span>${translateUI("Verlauf · {0}", (length))}</span><b class="num ${delta < 0 ? 'lost' : 'ok'}">${change}</b>
     <svg viewBox="0 0 200 50" preserveAspectRatio="none" aria-hidden="true">
       <path d="${path}" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
-      <circle cx="197" cy="${y(last.free)}" r="2.5" fill="currentColor"/>
+      ${bridges}<circle cx="197" cy="${y(last.free)}" r="2.5" fill="currentColor"/>
     </svg>
   </button>`;
 }
@@ -3174,6 +3265,7 @@ window.storageUpdate = (next, login, loginError) => {
   const ongoing = (board.history?.incidents ?? []).find(i => i.ongoing);
   let html = '';
   if (board.error || loginError) html = esc(board.error || loginError);
+  else if (f?.pulseAge > 180) html = esc(translateUI("Seit {0} s kein Messwert. Angezeigt wird der letzte bekannte Stand.", f.pulseAge));
   else if (board.outageText) html = outageText(board.outageText)+' '+button(translateUI("Verstanden"),'outageRead');
   else if (board.message) html = esc(board.message);
   else if (ongoing) html = translateUI("Der freie Platz fällt gerade: {0} seit {1}. {2}", (fmt(ongoing.drop)), (stamp(ongoing.from, time)), (button(translateUI("Jetzt untersuchen"), 'pick', ongoing.from + ',' + ongoing.to)));

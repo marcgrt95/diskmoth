@@ -183,7 +183,16 @@ summary { cursor: pointer; }
 #plot .line { fill: none; stroke: var(--curve); stroke-width: 2.25; stroke-linejoin: round; }
 #plot .drop-dot { fill: var(--drop); stroke: var(--bg); stroke-width: 1.8; }
 #plot .incident .bubble { fill: var(--drop-bg); stroke: var(--drop); stroke-opacity: .35; opacity: 1; }
-#plot .gap { fill: var(--open); opacity: .13; }
+#plot .gap { fill: var(--open); opacity: .10; }
+.gap-bridge { pointer-events:none; fill:none; stroke:var(--curve); stroke-width:1.75; stroke-linecap:butt; opacity:.87; }
+.compass-spark .gap-bridge { stroke:currentColor; opacity:.9; }
+.legend i.gap-key { width:16px; height:0; border-top:2px dashed var(--curve); vertical-align:3px; }
+#measurement-gaps[open] { flex-basis:100%; order:2; }
+#gap-rows { list-style:none; padding:0; max-height:220px; overflow:auto; margin:5px 0; }
+#gap-rows li { white-space:pre-line; padding:7px 4px; border-top:1px solid var(--line); line-height:1.45; }
+#gap-rows li::first-line { color:var(--text); font-weight:600; }
+#tip { white-space:pre-line; overflow-wrap:anywhere; max-width:min(360px,calc(100vw - 20px)); }
+#tip::first-line { font-weight:600; }
 #plot .incident rect { fill: var(--drop); opacity: .04; transition: opacity .2s; }
 #plot .incident .edge { fill: var(--drop); opacity: .5; }
 #plot .incident text { fill: var(--drop); font-size: 11px; font-weight: 700; }

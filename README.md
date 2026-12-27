@@ -68,6 +68,16 @@ diskmoth="$PWD/.build/DiskMoth.app/Contents/MacOS/DiskMoth"
 
 Codex und Claude können optional über die [lokalen Hooks](Tools/Hooks/README.md) und den MCP-Server mit DiskMoth arbeiten. Die Hooks werden separat eingerichtet. Der Server startet mit `"$diskmoth" mcp` und kommuniziert über stdin und stdout. Lokale Agenten können auch Aufgaben registrieren oder einen Dialog anfragen.
 
+## Messlücken in 4.2 ab Build 40
+
+DiskMoth misst den freien Platz normalerweise alle 15 Sekunden, bei einem Einbruch auch alle fünf Sekunden. Prozesssuche, Auswertung und das Schreiben des Verlaufs laufen getrennt. Bei hoher Last kann die Prozesszuordnung fehlen, obwohl ein Speicherwert vorliegt. Wenn macOS schläft oder keinen Wert liefert, bleibt die Messreihe unterbrochen.
+
+Bei mehr als 180 Sekunden Abstand verbindet eine gestrichelte Linie die beiden Messpunkte. Fahre in der Übersicht oder im Verlauf mit der Maus darüber. Unter der großen Kurve öffnest du die Liste der Messlücken auch per Tastatur. Die Änderung vergleicht den freien Platz an beiden Enden. Ein Minus bedeutet weniger freien Platz. Was dazwischen geschah, bleibt offen.
+
+`diagnose --json` nennt unter `diagnosis.gapSeconds` die Überschneidung mit dem gewählten Zeitraum. `diagnosis.measurementGaps` enthält bei Bedarf die letzten zwölf betroffenen Lücken mit beiden Zeitstempeln und `freeChange` in Byte für das gesamte Intervall. Bei neuen Lücken enthält `evidence` Hinweise auf Ruhezustand, einen Start der App, einen Sprung der Systemzeit, Probleme beim Lesen oder eine Verzögerung ohne bekannte Ursache. Für ältere Lücken fehlen diese Angaben. Die bisherige Datei bleibt lesbar.
+
+Die Tests `bash Tests/gaps.sh` und `python3 -B Tests/gap-window.py BINARY` nutzen eigene temporäre Verläufe. Ersetze `BINARY` durch den Pfad zum gebauten Programm unter `.build`.
+
 ## Entwicklung
 
 Swift und AppKit mit lokaler WebKit-Oberfläche. Die Tests verwenden künstliche Daten. Für eigene Prüfinstanzen immer einen neuen temporären Verlauf und eine künstliche Wurzel setzen.
@@ -108,6 +118,8 @@ Der erste Aufruf baut die App für Apple Silicon und Intel. Der zweite baut sie 
 Für die Verteilung sind eine Signatur mit Developer ID Application und ein Schlüsselbundprofil für `notarytool` vorgesehen. Setze `DISKMOTH_SIGNING_IDENTITY` und `DISKMOTH_NOTARY_PROFILE` und starte `bash Tools/dmg.sh --release`. Das Skript signiert App und DMG, reicht beide bei Apple ein, heftet die Tickets an und prüft das Ergebnis. Es veröffentlicht nichts auf GitHub.
 
 ## English quick start
+
+In build 40 and later, dashed lines connect readings more than three minutes apart. Hover over the chart or open **Sampling gaps** below History to check the duration, change in free space and available evidence. A dashed line does not imply a steady change. The capacity timer runs independently of process lookups, analysis and disk writes. Older readings do not include a cause.
 
 DiskMoth is a local disk usage and cleanup app for macOS 13 or later. It uses German when German is your first preferred language in macOS and English otherwise. It explains changes in free space, groups old builds and can share storage between identical files on APFS. It also works without developer tools running, a subscription or an AI account.
 

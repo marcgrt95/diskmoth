@@ -78,6 +78,7 @@ struct History: Codable {
     var to: Int
     var points: [SeriesPoint]
     var gaps: [[Int]]
+    var gapDetails: [MeasurementGap]? = nil
     var marks: [TimelineMark]
     var incidents: [Incident]
 }
@@ -125,6 +126,7 @@ struct Diagnosis: Codable {
     /// "belastbar", "eingeschränkt" or "offen"
     var quality = "offen"
     var gapSeconds = 0
+    var measurementGaps: [MeasurementGap]?
     var probes = 0
 }
 
@@ -389,22 +391,27 @@ func findIncidents(_ pulses: [Pulse], minimum: Int64 = gb, now: Int = epoch()) -
     return merged
 }
 
-func series(_ pulses: [Pulse], from: Int, to: Int, buckets: Int = 480) -> (points: [SeriesPoint], gaps: [[Int]]) {
+func series(_ pulses: [Pulse], from: Int, to: Int, buckets: Int = 480) -> (points: [SeriesPoint], gaps: [[Int]], details: [MeasurementGap]) {
     let span = max(1, to - from)
     let width = max(1, span / buckets)
     var points: [SeriesPoint] = []
-    var gaps: [[Int]] = []
+    var details: [MeasurementGap] = []
     var previous: Pulse?
+    var keepLast = false
     for pulse in pulses where pulse.at >= from && pulse.at <= to {
-        if let previous, pulse.at - previous.at > 180 { gaps.append([previous.at, pulse.at]) }
+        let gap = previous.flatMap { MeasurementGap($0, pulse) }
+        if let gap { details.append(gap) }
         previous = pulse
-        if let last = points.last, (last.at - from) / width == (pulse.at - from) / width {
+        // Both actual endpoints must survive even in a seven-day bucket.
+        let merge = gap == nil && !keepLast
+        keepLast = gap != nil
+        if merge, let last = points.last, (last.at - from) / width == (pulse.at - from) / width {
             points[points.count - 1] = SeriesPoint(at: pulse.at, free: pulse.free, low: min(last.low, pulse.free))
         } else {
             points.append(SeriesPoint(at: pulse.at, free: pulse.free, low: pulse.free))
         }
     }
-    return (points, gaps)
+    return (points, details.map { [$0.from, $0.to] }, details)
 }
 
 func free(at time: Int, in pulses: [Pulse]) -> Int64? {
@@ -425,12 +432,17 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
     result.freeAfter = free(at: to, in: pulses)
     if let before = result.freeBefore, let after = result.freeAfter { result.lost = before - after }
     var previous: Pulse?
-    for pulse in pulses where pulse.at >= from - 180 && pulse.at <= to + 180 {
-        if let previous, pulse.at - previous.at > 180 {
+    var gaps: [MeasurementGap] = []
+    for pulse in pulses {
+        if let previous, previous.at < to, pulse.at > from, let gap = MeasurementGap(previous, pulse) {
             result.gapSeconds += max(0, min(pulse.at, to) - max(previous.at, from))
+            gaps.append(gap)
         }
+        if pulse.at >= to { break }
         previous = pulse
     }
+    // Count the whole overlap, but keep CLI and agent reports compact.
+    if !gaps.isEmpty { result.measurementGaps = Array(gaps.suffix(12)) }
 
     // Full scans that bracket the period.
     let dates = archive.scans().filter { !storedOnly || $0 <= to }
@@ -590,7 +602,7 @@ func diagnose(from: Int, to: Int, archive: Archive, pulses: [Pulse], probes: [Pr
         result.notes.append(dm("Die Programme haben \(format(Int64(clamping: result.written))) geschrieben. Die Pfade sind um \(format(growth)) gewachsen. Zur Schreibmenge zählt auch, was Programme etwa in Datenbanken oder in Abbildern virtueller Maschinen überschreiben."))
     }
     if result.gapSeconds > 0 {
-        result.notes.append(dm("Für \(result.gapSeconds / 60) Min. fehlen Messwerte und Angaben zu laufenden Prozessen. Der Mac war im Ruhezustand oder DiskMoth war beendet."))
+        result.notes.append(dm("Im markierten Zeitraum fehlen insgesamt \(result.gapSeconds) Sekunden lang Messwerte und Prozessdaten."))
     }
     // A historical row may refer to a path that has since been reused.
     // Present only recent evidence from the current full scan as a cleanup lead.
@@ -617,8 +629,10 @@ func freshness(archive: Archive, pulses: [Pulse], now: Int = epoch(), events: Bo
     let previous = dates.dropLast().last.flatMap(archive.scan)
     var gap = 0
     var last: Pulse?
-    for pulse in pulses where pulse.at >= now - 7_200 {
-        if let last, pulse.at - last.at > 180 { gap += pulse.at - last.at }
+    for pulse in pulses {
+        if let last, pulse.at > now - 7_200, pulse.at - last.at > MeasurementGap.threshold {
+            gap += max(0, min(pulse.at, now) - max(last.at, now - 7_200))
+        }
         last = pulse
     }
     if let first = pulses.first(where: { $0.at >= now - 7_200 }), first.at - (now - 7_200) > 180,

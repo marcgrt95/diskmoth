@@ -171,7 +171,7 @@ final class Monitor {
     private var interruptedID: String?
     private var maintenance = 0
     private let revisions = DispatchQueue(label:"io.github.marcgrt95.diskmoth.revisions", qos:.utility)
-    private let sampler = ProcessSampler()
+    private var recorder: CapacityRecorder?
     private var live: Mission.Live?
     private let panelQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.panel",qos:.utility)
     private var panelPending = false
@@ -229,18 +229,20 @@ final class Monitor {
     private var daily: ProjectReport?
     private var marks: [Int: TimelineMark] = [:]
     private var probeScans: [String: Scan] = [:]
-    private var timer: DispatchSourceTimer?
     private var budgetTimer: DispatchSourceTimer?
     private var samplingBudget = false
-    private var lastSave = 0
+    private var lastBeat = 0
     private var lastAttempt = 0
     private var lastProbe = 0
-    private var burst = false
+    private var burst = false {
+        didSet { recorder?.setFast(actionObserved || burst) }
+    }
     private var lastGapScan = 0
     private var scanGap = 0
-    private var actionObserved = false
+    private var actionObserved = false {
+        didSet { recorder?.setFast(actionObserved || burst) }
+    }
     private var lastCapacityProbe: LossEpisode.Point?
-    private var lastPulse = 0
     private var lastWork = 0
     private var gapPending: Bool { watcher.needsScan }
     private var lastProbedEvents = 0
@@ -325,6 +327,16 @@ final class Monitor {
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
             pulses = Archive.compact(archive.pulses(), now: now)
+            let sampler = ProcessSampler()
+            recorder = CapacityRecorder(initial: pulses, consumer: queue,
+                read: { capacity(at: scanRoot) },
+                inspect: { at, free in
+                    let sample = sampler.sample(at: at, free: free)
+                    return Pulse(at: at, free: free, elapsed: sample.elapsed, writers: resolveOpenPaths(sample.writers))
+                },
+                persist: { [archive] values in try archive.save(values) },
+                updated: { [weak self] values in self?.tick(values) })
+            recorder?.start()
             probes = archive.probes()
             let settings = archive.settings()
             board.target = settings.target
@@ -334,14 +346,9 @@ final class Monitor {
             rawAdvice = archive.rawAdvice().flatMap { $0.current(for: scan?.at, at: now) && ($0.policyRevision ?? 0) == version ? $0 : nil }
             board.scanAt = scan?.at
             probeFree = scan?.free
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .milliseconds(500))
-            timer.setEventHandler { [weak self] in self?.tick() }
-            self.timer = timer
-            timer.resume()
             let budgetTimer = DispatchSource.makeTimerSource(queue:queue)
             budgetTimer.schedule(deadline:.now()+5,repeating:.seconds(5),leeway:.milliseconds(500))
-            budgetTimer.setEventHandler { [weak self] in self?.sampleBudget() }
+            budgetTimer.setEventHandler { [weak self] in self?.resumeStack(); self?.sampleBudget() }
             self.budgetTimer = budgetTimer
             budgetTimer.resume()
             buildMarks()
@@ -434,9 +441,8 @@ final class Monitor {
         simDesk.stop()
         queue.sync {
             closing = true
-            timer?.cancel()
             budgetTimer?.cancel()
-            if measurementLock >= 0 { try? archive.save(pulses) }
+            if measurementLock >= 0 { try? recorder?.stop() }
             signalSource?.cancel()
             // Exit releases the flock. Keep it until then, even if an analyst is still unwinding.
             if measurementLock >= 0 { archive.release() }
@@ -1300,14 +1306,14 @@ final class Monitor {
         shown += board.actions.filter { $0.at >= from && $0.freeAfter != nil }.map {
             TimelineMark(at: $0.at, kind: "action", note: dm("\($0.title): \(format(($0.freeAfter ?? $0.freeBefore) - $0.freeBefore, signed: true)) freier Platz"))
         }
-        board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps,
+        board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps, gapDetails: lines.details,
                                 marks: shown.sorted { $0.at < $1.at }, incidents: found.filter { $0.to >= from })
         if let picked = board.selection {
             let margin = max(900, (picked[1] - picked[0]) * 3 / 2)
             let start = picked[0] - margin
             let end = min(now, picked[1] + margin)
             let fine = series(pulses, from: start, to: end)
-            board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, marks: [], incidents: [])
+            board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, gapDetails: fine.details, marks: [], incidents: [])
         } else {
             board.zoom = nil
         }
@@ -1463,11 +1469,20 @@ final class Monitor {
         }
     }
 
-    private func tick() {
-        let at = epoch()
-        resumeStack()
-        guard burst || actionObserved || at < lastPulse || at-lastPulse >= 14 else { return }
-        lastPulse = at
+    private func tick(_ values: CapacityRecorder.Snapshot) {
+        guard !closing else { return }
+        let alreadyProcessed = values.total != nil && pulses.last?.at == values.pulses.last?.at
+        pulses = values.pulses
+        let at = values.total == nil ? epoch() : (values.pulses.last?.at ?? epoch())
+        let saveError = dm("DiskMoth konnte den Messverlauf nicht speichern.")
+        if values.saveFailed { board.error = saveError }
+        else if board.error == saveError { board.error = nil }
+        if alreadyProcessed { publish(); return }
+        if at - lastBeat >= 60 {
+            lastBeat = at
+            lifeline.beat()
+            watcher.forget(before: at - 7_200)
+        }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {
             lastWork = at
             drain()
@@ -1483,22 +1498,13 @@ final class Monitor {
             maintenance = at
             try? AgentStore(archive.folder,write:true).maintain(now:at)
         }
-        guard let reading = capacity(at: scanRoot) else {
+        guard let total = values.total, let sample = pulses.last else {
             publish()
             return
         }
+        let reading = (free: sample.free, total: total)
         board.free = reading.free
         board.total = reading.total
-        let sample = sampler.sample(at: at, free: reading.free)
-        pulses.append(Pulse(at: sample.at, free: sample.free, elapsed: sample.elapsed,
-                            writers: resolveOpenPaths(sample.writers)))
-        if at - lastSave >= 60 {
-            pulses = Archive.compact(pulses, now: at)
-            do { try archive.save(pulses) } catch { board.error = error.localizedDescription }
-            lastSave = at
-            lifeline.beat()
-            watcher.forget(before: at - 7_200)
-        }
 
         // A fast jump is examined right away, limited to the folders that reported events.
         let short = pulses.suffix(9).map(\.free).max() ?? reading.free

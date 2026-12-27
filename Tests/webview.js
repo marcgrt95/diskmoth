@@ -43,6 +43,26 @@ const diagnosis = {from,to,scanFrom:from,scanTo:to,quality:'belastbar',lost:18.4
   volumes:[{role:'VM',amount:1.4*g}],written:0,projects:rows.map(p=>({...p,amount:p.delta})),
   changes:data.map(x=>({path:x.path,amount:x.bytes,kind:'dir',insight:{typeName:x.label,step:'Belege prüfen',verdict:x.allowed?'Löschung prüfen':'Behalten',reason:x.reason,evidenceAt:now,measureID:x.id}}))};
 const selection = [from,to];
+function withGap(state) {
+  return {...state,history:{...state.history, gaps:[[from,to]],
+    points:points.filter(p=>p.at<=from||p.at>=to),
+    gapDetails:[{from,to,freeChange:points.find(p=>p.at===to).free-points.find(p=>p.at===from).free,
+      evidence:{reason:'sleep',sleepSeconds:1720}}],
+    incidents:[{...incidents[1],gap:true}]}};
+}
+async function inspectGap(page,english) {
+  const small=page.locator('.compass-spark');
+  assert.equal(await small.locator('.gap-bridge').count(),1);
+  const bridge=await small.locator('.gap-bridge').boundingBox();
+  await page.mouse.move(bridge.x+bridge.width/2,bridge.y+bridge.height/2);
+  const tip=page.locator('#tip');
+  await tip.waitFor({state:'visible'});
+  assert.match(await tip.innerText(),english?/asleep/:/Ruhezustand/);
+  assert.match(await tip.innerText(),/30 min 0 s/);
+  assert.match(await tip.innerText(),/−\d+[.,]?\d* GB/);
+  await page.mouse.move(1,1);
+  await tip.waitFor({state:'hidden'});
+}
 const state = {...base,selection,diagnosis,zoom:{from:from-900,to:to+900,points:points.filter(p=>p.at>=from-900&&p.at<=to+900),gaps:[]}};
 const scan = {at:now,entries:data.map(x=>({...x,kind:'dir'})),denied:[],files:3,directories:3,vanished:0};
 async function english(browser, name) {
@@ -81,6 +101,8 @@ async function english(browser, name) {
     .replaceAll('Der Test ist abgeschlossen.', 'Testing is complete.')
     .replaceAll('Belege prüfen', 'Check evidence')
     .replaceAll('Testbuild','Test build'));
+  await update(withGap(examples));
+  await inspectGap(page,true);
   await update(examples);
   assert.equal(await page.evaluate(()=>translateUI('Unbekannter Befehl „{0}“.','{0}')), 'Unknown command “{0}”.');
   assert.equal(await page.locator('html').getAttribute('lang'),'en');
@@ -179,6 +201,9 @@ async function run(browser, name) {
   assert.deepEqual(await last(),{action:'workspace-remove',value:folder});
   await update(base);
   await nav('measures');
+  await update(withGap(base));
+  await inspectGap(page,false);
+  await update(base);
   await page.click('.compass-spark');
   assert.deepEqual(await last(),{action:'preview',value:selection});
   // Both pages start with every row closed.
@@ -309,8 +334,19 @@ async function run(browser, name) {
   await update({...base,history:{...base.history,points:[],incidents:[]}});
   assert.match(await page.textContent('#plot'),/nach den ersten Messungen/);
   assert.equal(await page.locator('#plot').getAttribute('data-scale'),null);
-  await update({...base,history:{...base.history,gaps:[[from,to]],incidents:[{...incidents[1],gap:true}]}});
+  await update(withGap(base));
   assert.equal(await page.locator('#plot .gap').count(),1);
+  assert.equal(await page.locator('#plot .gap-bridge').count(),1);
+  const bridge = await page.locator('#plot .gap-bridge').boundingBox();
+  await page.mouse.move(bridge.x+bridge.width/2,bridge.y+bridge.height/2);
+  await page.locator('#tip').waitFor({state:'visible'});
+  assert.match(await page.innerText('#tip'),/Ruhezustand/);
+  await page.focus('#gap-label');
+  await page.keyboard.press('Enter');
+  await page.locator('#gap-rows li').waitFor({state:'visible'});
+  assert.match(await page.innerText('#gap-rows'),/30 min 0 s/);
+  await shot('messluecken');
+  await page.click('#gap-label');
   assert.equal(await page.locator('#plot .fall').count(),0);
   await nav('projects');
   await page.locator('.project-item').first().click();

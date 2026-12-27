@@ -96,10 +96,16 @@ enum LossAnalysis {
             previous = p.at
         }
         if to-previous > (to < now-86400 ? 90 : 45) { gap += to-previous }
-        for (kind,seconds,basis) in [("sample_gap",gap,dm("Ruhezustand oder fehlende Messpunkte möglich.")),
+        for (kind,seconds,basis) in [("sample_gap",gap,dm("Die Messreihe ist unterbrochen, Ursache und Zwischenwerte sind unbekannt.")),
                                     ("compacted",compacted,dm("Ältere Messpunkte auf Minuten verdichtet."))] where seconds > 0 {
             var item = note(kind,basis,"check_timeline",nil,"high",["requested"])
             item["seconds"] = seconds
+            if kind == "sample_gap", let details = d.measurementGaps {
+                item["measurementGaps"] = details.map { gap -> JSONObject in
+                    ["from":gap.from, "to":gap.to, "freeChange":gap.freeChange,
+                     "reason":gap.evidence?.reason ?? "unknown"]
+                }
+            }
             observations.append(item)
             checks.append((2,0,1,"check_timeline"))
         }
