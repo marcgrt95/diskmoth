@@ -419,7 +419,12 @@ salt.rename(bridge.BASE / "hold")
 assert check("health",days=7)["decision"]["queued"] is None
 (bridge.BASE/"hold").rename(salt)
 assert all(x["unknownOwner"]>=1 and x["ambiguous"]>=1 for x in health["clients"]),health
-assert health["decision"]["shared"]>=4 and health["decision"]["noOutput"]==2,health
+# One regular read and one read after joining an ongoing turn, for each client.
+reads = db.execute("""SELECT s.client,count(*) FROM sessions s JOIN runs r ON r.sessionID=s.id
+                      JOIN run_steps t ON t.runID=r.id WHERE t.basis='hook' AND t.coverage='no_output'
+                      GROUP BY s.client""").fetchall()
+assert {row[0]:row[1] for row in reads} == {c:2 for c in bridge.CLIENTS},reads
+assert health["decision"]["shared"]>=4 and health["decision"]["noOutput"]==2*len(bridge.CLIENTS),health
 # Upgrade a schema-3 fixture without optional extensions. A newer store must remain read-only.
 for kind in ("missing","wrong","busy","newer","interrupted","ok","schema4"):
     import fcntl
