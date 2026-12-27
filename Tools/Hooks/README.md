@@ -10,6 +10,8 @@ Die Brücke läuft lokal mit dem System-Python. Sie startet kein Modell. Ein eig
 
 Geprüft sind Codex 0.179.0 und Claude Code 2.1.310. Die Vorschau zeigt die Versionen und die Anzahl der alten und neuen Einträge. Der Installer braucht die vorhandenen Konfigurationsdateien beider Clients und das private Verzeichnis `~/.local/share/diskmoth-hooks`. Bei einem älteren Client oder einer anderen Hauptversion bricht er ab.
 
+Öffne DiskMoth vor der Einrichtung und warte auf die erste Messung. Die Hooks brauchen die Kennung des Verlaufs, damit der Start und die weiteren Schritte derselben Aufgabe zugeordnet bleiben.
+
 Erst nach Prüfung und mit installierter App 3.0 bis 5.0 die angezeigte Kennung für `apply --confirm KENNUNG` einsetzen. Die Vorschau zeigt beide Clients. Den geänderten Codex-Hooks über den vorgesehenen Dialog vertrauen. Bereits laufende Aufgaben mit dem alten Worker abschließen. Für die Rücknahme derselben Version nach Abschluss aller neuen Aufgaben `rollback --confirm KENNUNG` verwenden. Die Rücknahme ersetzt nur die eigenen Einträge. Fremde Hooks bleiben erhalten. Die Archivdaten bleiben liegen.
 
 Wer die Hooks aus Build 41 oder 42 nutzt, führt `/usr/bin/python3 -I -S Tools/Hooks/install.py preview` aus und danach `update --confirm KENNUNG` statt `apply`. Prüfe die sechs Codex-Hooks im vorgesehenen Dialog. Der Worker bleibt aktiv. Bei laufenden Aufgaben kann sich noch die vorige Version melden. Mit `undo-update --confirm KENNUNG` wechselst du zurück. Für den vollständigen Rückbau wartest du anschließend, bis alle Aufgaben beendet sind, und nutzt den vorigen Installer.

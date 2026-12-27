@@ -165,6 +165,19 @@ def install_round_trip():
             previous[c] = dict(type="command",command="/usr/bin/python3 -I -S "+str(module.BASE/("bridge-"+'a'*20+'.py'))+" "+c)
             p.write_text(json.dumps({"hooks":{"Stop":[{"hooks":[old,previous[c]]}]}}))
         sys.argv = ["install","apply","--confirm",module.DIGEST]
+        marker = module.HOME / "Library/Application Support/DiskMoth/agent.initialized"
+        marker.parent.mkdir(parents=True)
+        for state in (None, b"bad", b"a_" + b"z"*32):
+            if state is not None:
+                marker.write_bytes(state)
+            try:
+                module.main()
+            except SystemExit as error:
+                assert "DiskMoth" in str(error)
+            else:
+                raise AssertionError("fresh archive must have an identity before hook activation")
+            assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
+        marker.write_bytes(b"a_" + b"0"*32)
         module.main()
         for c,p in module.FILES.items():
             doc = json.loads(p.read_bytes())

@@ -222,6 +222,12 @@ def main():
         if (info.get("CFBundleIdentifier") != "io.github.marcgrt95.diskmoth" or snapshot.exists()
                 or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2","5.0")):
             raise SystemExit("App-Version oder Sicherung prüfen.")
+        # A first receipt can create the archive. Without a stable archive ID, the next
+        # event hashes the same turn differently and leaves the original session open.
+        marker = HOME / "Library/Application Support/DiskMoth/agent.initialized"
+        if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 34
+                or not re.fullmatch(rb"a_[0-9a-f]{32}", marker.read_bytes())):
+            raise SystemExit("DiskMoth braucht die erste Messung, um Start und Werkzeugschritte zuzuordnen. Öffne DiskMoth, warte auf die erste Messung und wiederhole den Befehl.")
         if updating:
             revisions = update_receivers(original, undo=False)
         else:
