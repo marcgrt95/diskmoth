@@ -10,5 +10,5 @@ for f in Sources/*.swift; do
     if [[ "$f" != Sources/main.swift ]]; then sources+=("$f"); fi
 done
 xcrun swiftc -j 4 -module-cache-path "$work/cache" -import-objc-header Sources/System.h \
-    "${sources[@]}" Tests/HealthProbeTests.swift Tests/HealthTests.swift -o "$work/check"
+    "${sources[@]}" Tests/HealthFixture.swift Tests/HealthProbeTests.swift Tests/HealthTests.swift -o "$work/check"
 "$work/check"

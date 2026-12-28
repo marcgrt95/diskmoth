@@ -143,10 +143,16 @@ def hooks():
         assert state["claude"]["diagnosis"]=="silent" and state["claude"]["tasks"]==0,state["claude"]
         assert "ihre Schritte nicht" in call("health","--days",7)["decision"]["summary"]
         db = sqlite3.connect(home/"agent/state.sqlite",timeout=10)
+        log = home/"hooks-v3"
+        log.mkdir(mode=0o700,exist_ok=True)
+        (log/"salt").write_text(json.dumps("a"*32))
+        (log/"salt").chmod(0o600)
         fields = [c[1] for c in db.execute("PRAGMA table_info(hook_events)")]
         now = int(time.time())
         def event(client,phase,n,state="acknowledged",code=""):
             row = dict(eventID=f"e_{client}_{phase}_{n}",client=client,phase=phase,state=state,code=code,attempts=1,
+                       turnKey=f"t_{client}_{n}",rootKey="root",toolKey="tool" if phase.startswith("step") else None,
+                       seq=("begin","step_begin","step_end","end").index(phase)+1,
                        occurredAt=now,updatedAt=now,clientVersion="3.0",sessionID=f"s_{client}_{n}",receivedAt=now,revision=1)
             known = {k:v for k,v in row.items() if k in fields}
             need = [c for c in db.execute("PRAGMA table_info(hook_events)") if c[3] and c[4] is None and c[1] not in known]
@@ -154,6 +160,9 @@ def hooks():
             db.execute(f"INSERT INTO hook_events({','.join(known)}) VALUES({','.join('?'*len(known))})",list(known.values())); db.commit()
         # The same open task started before the first step event: it began before the update.
         db.execute("UPDATE sessions SET startedAt=?",[now-600]); db.commit()
+        db.execute("INSERT INTO sessions(id,client,state,startedAt,heartbeatAt,endedAt,ownerDigest,revision) VALUES('s_codex_1','codex','succeeded',?,?,?,'test',1)",[now]*3)
+        db.execute("INSERT INTO runs(id,sessionID,startedAt,endedAt) VALUES('r','s_codex_1',?,?)",[now]*2)
+        db.execute("INSERT INTO run_steps(stepID,runID,toolKey,basis,startedAt,endedAt,coverage) VALUES('pair','r','tool','hook',?,?,'unknown')",[now]*2)
         for phase in ("begin","step_begin","step_end","end"): event("codex",phase,1)
         assert clients()["codex"]["diagnosis"]=="older_tasks" and clients()["codex"]["olderTasks"]==1,clients()["codex"]
         db.execute("UPDATE sessions SET endedAt=?",[now]); db.commit()

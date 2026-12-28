@@ -44,6 +44,71 @@ enum HealthProbeTests {
         try processes(root,peer)
         directories(root)
         try registry(root)
+        try pairedCoverage(Archive())
+    }
+
+    private static func pairedCoverage(_ archive: Archive) throws {
+        let now = 1_800_000_000, db = try AgentStore(archive.folder,write:true)
+        try HealthFixture.populate(db,now:now,tasks:3)
+        let reader = try AgentStore(archive.folder)
+        func rows(_ health: JSONObject) -> [JSONObject] { (health["sinceUpdate"] as! JSONObject)["clients"] as! [JSONObject] }
+        let good = try reader.health(days:7,now:now)
+        precondition(rows(good).allSatisfy { $0["state"] as? String == "ok" })
+        try db.run("DELETE FROM hook_events WHERE eventID IN ('codex_0_2','codex_1_1','claude_0_2','claude_1_1')")
+        try db.run("UPDATE hook_events SET toolKey='T_codex_0' WHERE eventID='codex_1_2'")
+        try db.run("UPDATE hook_events SET toolKey='T_claude_0' WHERE eventID='claude_1_2'")
+        let mixed = try reader.health(days:7,now:now)
+        precondition(rows(mixed).allSatisfy { $0["allPhases"] as? Bool == true && $0["state"] as? String == "partial" })
+        for client in ["codex","claude"] {
+            let counts = try HookCoverage.read(reader,client:client,since:now-180,through:now)
+            precondition(counts.brokenTurns == 2 && counts.completeTurns == 1)
+        }
+        try db.run("DELETE FROM hook_events WHERE eventID NOT LIKE '%_2__'")
+        func codex() throws -> JSONObject { rows(try reader.health(days:7,now:now))[0] }
+        func expect(_ state: String) throws {
+            let c = try codex()
+            precondition(c["state"] as? String == state)
+        }
+        try expect("ok")
+        for (change,undo) in [
+            ("UPDATE hook_events SET seq=2 WHERE eventID='codex_2_2'","UPDATE hook_events SET seq=3 WHERE eventID='codex_2_2'"),
+            ("UPDATE hook_events SET rootKey='other' WHERE eventID='codex_2_2'","UPDATE hook_events SET rootKey='root_codex' WHERE eventID='codex_2_2'"),
+            ("UPDATE hook_events SET toolKey=NULL WHERE eventID='codex_2_2'","UPDATE hook_events SET toolKey='T_codex_2' WHERE eventID='codex_2_2'"),
+            ("UPDATE run_steps SET coverage='baseline_missing' WHERE stepID='codex_2'","UPDATE run_steps SET coverage='unknown' WHERE stepID='codex_2'"),
+            ("UPDATE run_steps SET startedAt=0 WHERE stepID='codex_2'","UPDATE run_steps SET startedAt=1799999881 WHERE stepID='codex_2'"),
+            ("INSERT INTO run_steps(stepID,runID,toolKey,basis) VALUES('extra','R_codex_2','extra','hook')","DELETE FROM run_steps WHERE stepID='extra'")
+        ] {
+            try db.run(change)
+            try expect("partial")
+            try db.run(undo)
+            try expect("ok")
+        }
+        let edge = try HookCoverage.read(reader,client:"codex",since:now-119,through:now)
+        precondition(edge.neutralTurns == 1 && edge.brokenTurns == 0 && !edge.consistent)
+        try db.run("UPDATE hook_events SET turnKey='other' WHERE eventID='codex_2_0'")
+        let orphan = try HookCoverage.read(reader,client:"codex",since:now-119,through:now)
+        precondition(orphan.brokenTurns == 1 && !orphan.consistent)
+        try db.run("UPDATE hook_events SET turnKey='codex_2' WHERE eventID='codex_2_0'")
+        try db.run("UPDATE hook_events SET clientVersion='3.0.r48' WHERE eventID='codex_2_1'")
+        let legacy = try reader.health(days:7,now:now)
+        precondition(rows(legacy)[0]["receiver"] as? String == "mixed" && rows(legacy)[0]["state"] as? String == "partial")
+        precondition((legacy["clients"] as! [JSONObject])[0]["state"] as? String == "ok")
+        try db.run("UPDATE hook_events SET clientVersion='3.0.r51',code='baseline_missing' WHERE client='codex' AND phase LIKE 'step%'")
+        let missing = try codex()
+        precondition(missing["baselineMissing"] as? Int == 2 && missing["errors"] as? Int == 0)
+        try db.run("UPDATE hook_events SET code=NULL")
+        try HealthFixture.add(db,client:"codex",index:3,phase:0,at:now-30)
+        try HealthFixture.add(db,client:"codex",index:3,phase:1,at:now-29)
+        try expect("ok")
+        try db.run("UPDATE sessions SET heartbeatAt=? WHERE id='S_codex_3'",[String(now-300)])
+        try expect("partial")
+        try db.run("UPDATE sessions SET heartbeatAt=? WHERE id='S_codex_3'",[String(now-299)])
+        try expect("ok")
+        let open = try HookCoverage.read(reader,client:"codex",since:now-60,through:now)
+        precondition(!open.consistent && open.openTurns == 1)
+        try HealthFixture.add(db,client:"codex",index:3,phase:2,at:now-28)
+        try HealthFixture.add(db,client:"codex",index:3,phase:3,at:now-27)
+        try expect("ok")
     }
 
     private static func host() {
