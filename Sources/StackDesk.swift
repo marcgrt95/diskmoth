@@ -942,6 +942,8 @@ final class StackDesk {
             state.progress = .init(phase:.checking,done:0,total:1,bytes:0)
             changed(state)
             do {
+                // Direct requests can precede the first window refresh.
+                if index == nil { adopt(archive.stacks()) }
                 guard let index, StackEvidence.current(index,in:archive),
                       indexStamp == StackEvidence.indexStamp(archive),
                       let stack = index.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
