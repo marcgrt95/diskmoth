@@ -6,6 +6,31 @@ struct HealthTests {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
         let archive = try Archive(folder)
+        // Missed timers must not cause a simultaneous burst. A manual
+        // comparison pre-empts only its own slot. Shutdown drops the rest.
+        var startup = StartupWork()
+        precondition(startup.next == .panel && startup.pending(.advice))
+        startup.complete(.twins)
+        var elapsed = 0.0
+        for expected in [StartupWork.Stage.panel,.advice,.stacks,.simulators,.maintenance] {
+            precondition(startup.next == expected && expected.delay >= 2)
+            elapsed += expected.delay
+            startup.complete(expected)
+        }
+        precondition(elapsed >= 16 && startup.next == nil)
+        startup = StartupWork()
+        precondition(startup.release(.panel,scanning:true))
+        for stage in [StartupWork.Stage.advice,.stacks,.twins,.simulators] {
+            precondition(!startup.release(stage,scanning:true) && startup.pending(stage))
+        }
+        precondition(startup.next == .maintenance && startup.release(.maintenance,scanning:true))
+        precondition(startup.next == .advice && startup.release(.advice,scanning:false))
+        precondition(!startup.release(.advice,scanning:false))
+        startup.finish()
+        precondition(startup.next == nil)
+        let warming = BackgroundReads(start:100)
+        precondition(warming.rate(at:100) == 8 && warming.rate(at:120) == 16 && warming.rate(at:145) == 32)
+        precondition(warming.reserve(1<<20,now:100) == 0 && warming.reserve(1<<20,now:100) == 0.125)
         try backgroundReads()
         try rules(archive)
         try diskAccess(archive)

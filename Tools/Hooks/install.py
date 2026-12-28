@@ -17,6 +17,7 @@ SOURCE = Path(__file__).with_name("bridge.py").read_bytes()
 # Build 41 worker. Keep its process, original snapshot and in-memory proofs alive.
 WORKER_SHA = "34840e463c48794374d572fc36d89436fc678a45f0479cc436e785251eed8fa3"
 BUILD42_SHA = "9652fca6c731843b17da8aaf78c2872a932f9839ff28c47b5de1d9771746c461"
+BUILD45_SHA = "9743274068eebda0c1268e96ada6da0e64b463838b840b28127fb2025e63c68d"
 DIGEST = hashlib.sha256(SOURCE).hexdigest()[:20]
 TARGET = BASE / ("bridge-" + DIGEST + ".py")
 LABEL = "io.github.marcgrt95.diskmoth.tasks3"
@@ -110,7 +111,7 @@ def checked_bridge(path, sha):
 def update_receivers(original, undo):
     # Build 42 could be a clean install or a receiver update on a build 41 worker.
     # Pin both scripts independently and never replace the resident worker or its plist.
-    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA)}
+    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA)}
     if PLIST.resolve() != PLIST:
         raise ValueError("Worker wurde geändert.")
     job = plistlib.loads(PLIST.read_bytes())
@@ -125,7 +126,7 @@ def update_receivers(original, undo):
 
     def worker_code(blob):
         # Exclude only the receiver helpers, enqueue and stdin branch.
-        prefix = blob.split(b"\n# Receiver-only code.",1)[0].split(b"\ndef receive(",1)[0]
+        prefix = blob.split(b"\ndef index(",1)[0]
         locks = blob.split(b"\n@contextmanager\ndef locked(",1)[1].split(b"\ndef enqueue(",1)[0]
         serve, tail = blob.split(b"\ndef receipt(",1)[1].split(b'\n\nif __name__ == "__main__":',1)
         return prefix.rstrip(), locks, serve.rsplit(b"\n    else:\n",1)[0], tail
@@ -220,6 +221,7 @@ def main():
         binary = HOME/"Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
         info = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())
         if (info.get("CFBundleIdentifier") != "io.github.marcgrt95.diskmoth" or snapshot.exists()
+                or not str(info.get("CFBundleVersion","")).isdecimal() or int(info["CFBundleVersion"]) < 46
                 or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2","5.0")):
             raise SystemExit("App-Version oder Sicherung prüfen.")
         # A first receipt can create the archive. Without a stable archive ID, the next

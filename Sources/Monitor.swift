@@ -301,8 +301,8 @@ final class Monitor {
         queue.async { [self] in
             watching = visible
             updateSampling()
-            if visible { panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing { stackDesk.refresh() } }
-            if visible, let scan, board.advice?.scanAt != scan.at, !board.advising { refreshAdvice(scan) }
+            if visible { panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing, !startup.pending(.stacks) { stackDesk.refresh() } }
+            if visible, !startup.pending(.advice), let scan, board.advice?.scanAt != scan.at, !board.advising { refreshAdvice(scan) }
         }
     }
 
@@ -326,7 +326,8 @@ final class Monitor {
         }
         measurementLock = fd
         // Before anything that could go wrong a second time.
-        let outage = lifeline.begin(lastPulse:archive.pulses().last?.at,abandoned:archive.abandoned)
+        let restoredPulses = archive.pulses()
+        let outage = lifeline.begin(lastPulse:restoredPulses.last?.at,abandoned:archive.abandoned)
         board.outage = outage; board.restarts = lifeline.restarts
         // The number has to stand before the long part of the start. A second app would not know whom to yield to.
         archive.claim()
@@ -359,7 +360,7 @@ final class Monitor {
             scan = archive.latest()
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
-            pulses = Archive.compact(archive.pulses(), now: now)
+            pulses = Archive.compact(restoredPulses, now: now)
             let sampler = HealthProbe(folder:archive.folder)
             let timeline = HealthTimeline(folder:archive.folder) { [weak self] frames, failed in
                 self?.onHealth?(frames,failed)
@@ -394,8 +395,39 @@ final class Monitor {
             if let scan {
                 if scan.residueID == nil || (scan.residue != nil && (scan.residue?.samplesIncluded != true || scan.residue?.supplements != ResidueIndex.supplementVersion)) || archive.stacks()?.rules != StackIndex.rules { beginScan(background:true) }
                 else if scan.residue == nil { board.error = dm("Die Übersicht der Projektdateien fehlt. Starte eine neue Messung.") }
-                if claim >= 0, !board.scanning { desk.compare(scan); stackDesk.check(); simDesk.refresh(measure:true) }
-                if rawAdvice == nil { refreshAdvice(scan) }
+            }
+            stageStartup()
+        }
+    }
+
+    private var startup = StartupWork()
+    private let chartPacing = ScanPacing()
+    private func stageStartup() {
+        guard !closing, let next = startup.next else { return }
+        let hot = ProcessInfo.processInfo.thermalState
+        let factor = hot == .serious || hot == .critical ? 2.0 : 1.0
+        queue.asyncAfter(deadline:.now()+next.delay*factor) { [weak self] in
+            guard let self, !self.closing else { return }
+            defer { self.stageStartup() }
+            // A manual action or a new inventory may have overtaken this slot.
+            guard self.claim >= 0, !self.executing, self.wanted == nil,
+                  self.startup.release(next,scanning:self.board.scanning) else { return }
+            switch next {
+            case .panel: self.schedulePanel()
+            case .advice:
+                if let scan = self.scan, !self.board.scanning,
+                   self.rawAdvice?.current(for:scan.at,at:epoch()) != true {
+                    self.refreshAdvice(scan)
+                }
+            case .stacks:
+                if let scan = self.scan, !self.board.scanning { self.stackDesk.check(scan) }
+            case .twins:
+                if let scan = self.scan, !self.board.scanning { self.desk.compare(scan) }
+            case .simulators:
+                if self.scan != nil, !self.board.scanning { self.simDesk.refresh(measure:true) }
+            case .maintenance:
+                self.observeOutcomes()
+                self.resumeGit()
             }
         }
     }
@@ -409,7 +441,7 @@ final class Monitor {
             guard let self, !self.closing else { return }
             self.signalPending = false
             self.drain()
-            if !self.executing { self.stackDesk.wake(); self.stackDesk.refresh() }
+            if !self.executing, !self.startup.pending(.stacks) { self.stackDesk.wake(); self.stackDesk.refresh() }
             self.panelRevision &+= 1
             self.publish()
         }
@@ -468,13 +500,15 @@ final class Monitor {
         catch { detached(error); publish(); return }
         claimTries = 0
         settled(Self.storeTaken,Self.storeLocked)
-        // Everything the start left out without the store.
+        // The outstanding startup slots resume now that we own the store.
+        // If a manual scan already superseded them, catch up here instead.
         lastWork = 0
         panelRevision &+= 1
         publish()
+        guard startup.next == nil else { return }
         if let scan {
             if !board.scanning { desk.compare(scan); stackDesk.check(); simDesk.refresh(measure:true) }
-            if rawAdvice == nil { refreshAdvice(scan) }
+            if rawAdvice?.current(for:scan.at,at:epoch()) != true { refreshAdvice(scan) }
         }
         if watching { refreshMerge(true); stackDesk.refresh() }
     }
@@ -491,6 +525,8 @@ final class Monitor {
         simDesk.stop()
         queue.sync {
             closing = true
+            chartPacing.expedite()
+            startup.finish()
             budgetTimer?.cancel()
             if measurementLock >= 0 { try? recorder?.stop(); health?.stop() }
             signalSource?.cancel()
@@ -547,9 +583,12 @@ final class Monitor {
         }
     }
 
-    func stopMerge() { desk.stop() }
+    func stopMerge() {
+        desk.stop()
+        queue.async { self.startup.complete(.twins) }
+    }
     /// Goes on after a person stopped the comparison.
-    func compareTwins() { queue.async { [self] in if claim >= 0, !executing, let scan { desk.compare(scan,automatic:false) } } }
+    func compareTwins() { queue.async { [self] in if claim >= 0, !executing, let scan { startup.complete(.twins); desk.compare(scan,automatic:false) } } }
 
     // MARK: Stacks
 
@@ -661,7 +700,10 @@ final class Monitor {
         }
     }
 
-    func stopStack() { stackDesk.stop() }
+    func stopStack() {
+        stackDesk.stop()
+        queue.async { self.startup.complete(.stacks) }
+    }
     func clearStackNotes() { stackDesk.clearNotes() }
     func restartStackRules() { stackDesk.restartRules() }
     func retryStack() {
@@ -682,8 +724,8 @@ final class Monitor {
         let now = epoch()
         guard claim >= 0, !executing, force || watching && now-lastMerge >= 60 else { return }
         lastMerge = now
-        desk.refresh(force:force)
-        simDesk.refresh()
+        if !startup.pending(.twins) { desk.refresh(force:force) }
+        if !startup.pending(.simulators) { simDesk.refresh() }
     }
 
     func decision(_ input: JSONObject) {
@@ -732,7 +774,7 @@ final class Monitor {
         }
     }
 
-    func scanNow() { queue.async { self.scanPacing?.expedite(); self.beginScan() } }
+    func scanNow() { queue.async { self.chartPacing.expedite(); self.scanPacing?.expedite(); self.beginScan() } }
     func currentScan(_ body: @escaping (Scan?) -> Void) { queue.async { body(self.scan) } }
 
     func setRange(_ seconds: Int) {
@@ -1120,7 +1162,7 @@ final class Monitor {
         do {
             let store = try AgentStore(archive.folder,write:true)
             settled(Self.storeAway)
-            if let scan, !refreshing, try store.scalar("SELECT id FROM sessions WHERE recheckAt<=? LIMIT 1",[String(epoch())]) != nil {
+            if !startup.pending(.advice), let scan, !refreshing, try store.scalar("SELECT id FROM sessions WHERE recheckAt<=? LIMIT 1",[String(epoch())]) != nil {
                 refreshAdvice(scan)
                 return
             }
@@ -1237,7 +1279,7 @@ final class Monitor {
     // Coalesce bursts of session signals. Directory walks never run on the pulse
     // or session maintenance queues. Publish only the latest requested projection.
     private func schedulePanel() {
-        guard watching, claim >= 0, !panelPending else { return }
+        guard watching, !startup.pending(.panel), claim >= 0, !panelPending else { return }
         panelPending = true
         queue.asyncAfter(deadline:.now()+0.18) { [self] in
             guard watching else { panelPending = false; return }
@@ -1349,7 +1391,7 @@ final class Monitor {
                 catch { board.error = dm("Verlauf der Selbstkontrolle konnte nicht gespeichert werden.") }
             }
         }
-        if claim >= 0, let scan, auditScan != scan.at, !auditPending, !executing, !board.advising,
+        if claim >= 0, !startup.pending(.maintenance), let scan, auditScan != scan.at, !auditPending, !executing, !board.advising,
            let plan = board.cleanup, !plan.options.isEmpty {
             sampleDialog(scan,revision:revision,plan:plan)
         }
@@ -1545,11 +1587,15 @@ final class Monitor {
             lastWork = at
             drain()
             checkSessions(at)
-            observeOutcomes()
-            resumeGit()
+            if !startup.pending(.maintenance) {
+                observeOutcomes()
+                resumeGit()
+            }
             refreshMerge()
-            if !executing { stackDesk.wake() }
-            if watching { stackDesk.freshen() }
+            if !startup.pending(.stacks) {
+                if !executing { stackDesk.wake() }
+                if watching { stackDesk.freshen() }
+            }
             if (board.merge?.unresolved ?? 0) > 0, !executing, at-lastMergeRetry >= 300 { lastMergeRetry = at; desk.retry() }
         }
         if claim >= 0 && at - maintenance >= 3600 {
@@ -1767,9 +1813,14 @@ final class Monitor {
                     projects.append(ProjectSample(result))
                     refreshProjects()
                     note(result, after: previous)
-                    if claim >= 0, !executing { desk.compare(result); stackDesk.check(result); simDesk.refresh(measure:true) }
+                    if !background { startup.finish() }
+                    if claim >= 0, !executing {
+                        if !startup.pending(.twins) { desk.compare(result) }
+                        if !startup.pending(.stacks) { stackDesk.check(result) }
+                        if !startup.pending(.simulators) { simDesk.refresh(measure:true) }
+                    }
                     // Scope activity must belong to this inventory, even with the window closed.
-                    if watching || result.residue != nil || epoch() - (rawAdvice?.at ?? 0) >= 1_800 { refreshAdvice(result) }
+                    if !startup.pending(.advice), watching || result.residue != nil || epoch() - (rawAdvice?.at ?? 0) >= 1_800 { refreshAdvice(result) }
                     if board.selection != nil { runDiagnosis() }
                     DispatchQueue.main.async { self.onScan?(result) }
                 case .failure(let error):
@@ -1879,7 +1930,7 @@ final class Monitor {
             var previous: Scan?
             var built: [Int: TimelineMark] = [:]
             var samples: [ProjectSample] = []
-            let scope = digest([AgentStore.build,Locale.current.identifier,Locale.preferredLanguages.first ?? "",ProjectRoot.home] +
+            let scope = digest([StartupWork.chartSchema,Locale.current.identifier,Locale.preferredLanguages.first ?? "",ProjectRoot.home] +
                                ProjectFolders.shared.active.map { $0.prefix + String($0.single) })
             let cached = archive.chartCache()
             var retained = [Int:ChartEntry]()
@@ -1894,6 +1945,7 @@ final class Monitor {
                     prior = at; priorVersion = version; previous = nil
                     continue
                 }
+                chartPacing.pause()
                 guard let scan = archive.scan(at) else { continue }
                 if previous == nil, let prior { previous = archive.scan(prior) }
                 prior = at; priorVersion = version

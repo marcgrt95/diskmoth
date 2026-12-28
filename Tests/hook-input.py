@@ -94,6 +94,44 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
+    def test_large_review(self):
+        # The old JSON stopped at ~370 objects. A large review must retain the
+        # whole baseline on both sides, including file identities and lengths.
+        self.client="codex"
+        review=self.root/"review"/"session"/"überblick"
+        review.mkdir(parents=True)
+        for i in range(1480):
+            group=review/("take-%02d"%(i%12))
+            group.mkdir(exist_ok=True)
+            out=group/("frame-%04d-%s.txt"%(i,["light","dusk","rain"][i%3]))
+            if i%11 == 0:
+                out.write_bytes(b"m"*(1+(i%17)*2048))
+            else:
+                out.touch()
+        (review/"private.mov").touch()
+        self.send("UserPromptSubmit",turn_id="one")
+        for event in ("PreToolUse","PostToolUse"):
+            row=self.send(event,turn_id="one",call_id="secret-a")
+            self.assertFalse(row["partial"])
+            self.assertLessEqual(len(b.encode(row)),64000)
+            self.assertEqual(row["objects"]["count"],1480)
+        # Exceed the visit budget. Dropped observations must remain explicit.
+        for i in range(600):
+            (review/("extra-%04d.txt"%i)).touch()
+        row=self.send("PreToolUse",turn_id="one",call_id="secret-b")
+        self.assertTrue(row["partial"])
+        self.assertLessEqual(len(b.encode(row)),64000)
+
+    def test_uncompressible_paths(self):
+        # If arbitrary names alone exhaust the budget, keep the genuine
+        # prefix only. Never describe a truncated set as complete.
+        rows = [dict(path="review/"+b.hashed(str(i))+".txt",object=b.hashed(i)[:24],
+                     generation=b.hashed(i,1)[:24],bytes=i*512,declared=False) for i in range(1480)]
+        result,partial = b.wire_objects(rows,False)
+        self.assertTrue(partial and 0 < len(result) < len(rows))
+        self.assertEqual(result,rows[:len(result)])
+        self.assertLessEqual(len(b.encode(result)),55000)
+
     def test_large_codex(self):
         self.client = "codex"
         begin = self.send("UserPromptSubmit",prompt="a"*2000000,turn_id="turn")
