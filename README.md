@@ -77,6 +77,8 @@ Codex und Claude können optional über die [lokalen Hooks](Tools/Hooks/README.m
 
 **Löschprüfung für Agenten.** `loeschpruefung --json`, `agent check` und `storage_check` unterscheiden mit `dialogStatus` zwischen Schutz und fehlender Unterstützung. Bei `policy_unresolved` lässt sich eine Projekt- oder Kategorieregel noch nicht ausschließen. Der Pfad bleibt stehen. `protected`, `private_or_unreadable` und `path_unverified` bedeuten stehen lassen. Bei `not_indexed` fehlt ein eigener Scan-Eintrag, bei `no_rule` die passende Regel und bei `file_only` handelt es sich um eine Einzeldatei. Daraus folgt keine Löschfreigabe. Die Projektsitzung kann ihre eigenen Ausgaben mit Build-Beleg, unveränderter Dateiidentität und aktueller Nutzung gesondert beurteilen. Fremde Arbeit, Originale, Berichte und Rückfallkopien bleiben geschützt. Nur `eligibleForDialog=true` erlaubt die Auswahl im Dialog.
 
+**Build 50** schreibt den Verlauf in Blöcken von bis zu 256 Messpunkten in eine einzige komprimierte Datei. Die bisherigen Versionen können sie weiterhin lesen. Vor dem Kürzen am bisherigen Limit von 12 MiB prüft DiskMoth im Zweifel noch einmal mit dem alten Verfahren. Beim Dateivergleich speichert die App die 32 Bytes jeder Prüfsumme direkt im Index und sortiert Einzelstücke vor der Git-Prüfung aus. Messabstände, Aufbewahrung und Schutzregeln bleiben gleich.
+
 **Build 49** prüft bei Dateien ab 1 MiB in der automatischen Stapelvorschau zuerst Anfang und Ende. Bei einem Unterschied spart DiskMoth sich den Rest. Stimmen beide überein, liest es auch die Mitte vollständig. Nur innerhalb derselben Vorschau merkt es sich das Ergebnis für bis zu 4.096 unveränderte Dateipaare. Vor dem Löschen prüft DiskMoth erneut.
 
 Beim Dublettenvergleich schließt DiskMoth einzelne neue Dateien aus, wenn ihre drei Stichproben zu keiner bekannten Datei dieser Größe passen. Fehlt eine Stichprobe zu einer gespeicherten Prüfsumme, holt DiskMoth pro Durchgang höchstens acht nach. Bei Unsicherheit vergleicht es die vollständigen Prüfsummen. Eine Stichprobe allein belegt nie eine Kopie.
@@ -186,6 +188,8 @@ For Apple silicon and Intel, run `./build.sh .build/universal --universal`. Use 
 [MIT-Lizenz](LICENSE)
 
 Use `dialogStatus` with `agent check` or MCP `storage_check`. A missing scan entry (`not_indexed`), unsupported rule (`no_rule`) or single file (`file_only`) is neither an explicit hold nor permission to delete. Confirm provenance and current use independently. Keep protected or unverified paths untouched.
+
+Build 50 writes history in batches of up to 256 samples to a single file that earlier versions can still read. The duplicate index stores each 32-byte digest inline. Sampling, retention and safeguards stay the same.
 
 Build 49 checks both ends of large files first during automatic stack previews. Only a mismatch can end the comparison early. Each preview can reuse up to 4,096 results for unchanged file pairs. Duplicate detection uses samples to rule out candidates. Final checks still verify the content independently.
 

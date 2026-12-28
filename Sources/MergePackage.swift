@@ -49,8 +49,14 @@ struct MergeGate {
 
     mutating func observe(_ paths: [String]) {
         // Nobody registers a task in an open folder. There every process anywhere inside counts.
-        let open = Set(paths.compactMap { TwinRoot($0) }.filter(\.open).map(\.path))
-        let seen = Activity.capture(under:Array(Set(paths.map(Self.unit)).union(open)),objects:true)
+        var roots = Set<String>()
+        for path in paths {
+            autoreleasepool {
+                if let root = TwinRoot(path), root.open { roots.insert(root.path) }
+                roots.insert(Self.unit(path))
+            }
+        }
+        let seen = Activity.capture(under:Array(roots),objects:true)
         activity = seen
         var used = Set<String>()
         func climb(_ path: String) {
@@ -194,7 +200,7 @@ struct MergePackage {
             var ready = [(file: TwinIndex.File,bytes: Int64)](), blocked = [(file: TwinIndex.File,bytes: Int64,hold: MergeGate.Hold)]()
             for file in files {
                 let bytes = own(file.path)
-                let hold = gate.hold(file) ?? (bytes < 0 || !plain(file) ? .init(code:"attributes"):nil)
+                let hold = autoreleasepool { gate.hold(file) } ?? (bytes < 0 || !plain(file) ? .init(code:"attributes"):nil)
                 if let hold { blocked.append((file,max(0,bytes),hold)) } else { ready.append((file,bytes)) }
             }
             // Keep the copy that already shares the most, so every target is a full gain.

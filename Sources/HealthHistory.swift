@@ -95,8 +95,11 @@ final class HealthHistory {
     private func read(_ query: OpaquePointer) throws -> HealthFrame {
         let length = Int(sqlite3_column_bytes(query,0))
         guard length > 0, length <= 1_048_576, let bytes = sqlite3_column_blob(query,0) else { throw AgentError.store }
-        let body = try NSData(bytes:bytes,length:length).decompressed(using:.lzfse)
-        return try JSONDecoder().decode(HealthFrame.self,from:body as Data)
+        // The chart can restore hundreds of frames on the same queue turn.
+        return try autoreleasepool {
+            let body = try NSData(bytes:bytes,length:length).decompressed(using:.lzfse)
+            return try JSONDecoder().decode(HealthFrame.self,from:body as Data)
+        }
     }
 
     func lookup(at requested: Int?, now: Int) throws -> HealthFrame? {

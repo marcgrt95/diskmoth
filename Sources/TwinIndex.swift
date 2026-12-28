@@ -90,7 +90,7 @@ enum TwinRules {
             return hit
         }
         for (root,all) in Dictionary(grouping:paths,by:{ TwinRoot($0)?.path ?? "" }) where !root.isEmpty && running() {
-            let files = all.filter { !stored(($0 as NSString).deletingLastPathComponent,root) }
+            let files = all.filter { path in autoreleasepool { !stored((path as NSString).deletingLastPathComponent,root) } }
             if TwinRoot(root)?.open == true, !repository(root) { result.formUnion(loose(files,root)); continue }
             // One question for the whole folder. Without a readable repository there is no answer for any file in it.
             guard !files.isEmpty, Workspace.git(root,["rev-parse","--is-inside-work-tree"]) == "true" else { continue }
@@ -146,7 +146,7 @@ enum TwinRules {
             known[folder] = hit
             return hit
         }
-        return files.filter { free(($0 as NSString).deletingLastPathComponent) }
+        return files.filter { path in autoreleasepool { free((path as NSString).deletingLastPathComponent) } }
     }
 
     /// Small files only pay off when all of their blocks are their own. From one MiB on an own part of that size does.
@@ -194,7 +194,7 @@ final class TwinIndexer {
         return running() && !late
     }
 
-    private func collect(_ root: String,volume: dev_t,into files: inout [TwinIndex.File]) {
+    private func collect(_ root: String,volume: dev_t,into files: inout [Int64:[TwinIndex.File]]) {
         guard running(), let name = strdup(root) else { return }
         defer { Darwin.free(name) }
         var arguments: [UnsafeMutablePointer<CChar>?] = [name,nil]
@@ -223,7 +223,7 @@ final class TwinIndexer {
                       st.st_flags == 0, st.st_mode & 0o7133 == 0 else { continue }
                 let path = String(cString:raw)
                 guard autoreleasepool(invoking:{ TwinRules.excluded(path) == nil }) else { continue }
-                files.append(TwinIndex.File(path,st))
+                files[st.st_size,default:[]].append(TwinIndex.File(path,st))
             default: continue
             }
         }
@@ -279,15 +279,23 @@ final class TwinIndexer {
     /// Files that have a partner of equal size and belong to nobody. Large possible gains come first.
     private func collected() throws -> [[TwinIndex.File]] {
         if let candidates { return candidates }
-        var volume = stat(), files = [TwinIndex.File]()
+        var volume = stat(), files = [Int64:[TwinIndex.File]]()
         guard stat(scanRoot,&volume) == 0 else { throw AgentError.store }
         for root in TwinRoot.all() where running() { collect(root,volume:volume.st_dev,into:&files) }
-        let sizes = Dictionary(grouping:files,by:\.size).values.filter { $0.count > 1 }
+        // Discard singletons and release their paths before asking Git. Reuse
+        // the size buckets rather than retaining a flat list alongside them.
         guard running() else { return [] }
-        let known = TwinRules.ignored(sizes.flatMap { $0.map(\.path) },running:running)
-        let groups = sizes.map { $0.filter { known.contains($0.path) }.sorted { $0.path < $1.path } }.filter { $0.count > 1 }
+        var list = files.values.filter { $0.count > 1 }
+        files.removeAll()
+        let known = TwinRules.ignored(list.flatMap { $0.map(\.path) },running:running)
+        guard running() else { return [] }
+        for i in list.indices {
+            list[i].removeAll { !known.contains($0.path) }
+            list[i].sort { $0.path < $1.path }
+        }
+        list.removeAll { $0.count < 2 }
         func gain(_ g: [TwinIndex.File]) -> Int64 { g[0].size*Int64(g.count-1) }
-        let list = groups.sorted { gain($0) == gain($1) ? $0[0].path < $1[0].path:gain($0) > gain($1) }
+        list.sort { gain($0) == gain($1) ? $0[0].path < $1[0].path:gain($0) > gain($1) }
         guard running() else { return [] }
         candidates = list
         return list
@@ -358,7 +366,7 @@ final class TwinIndexer {
             if !open { done += group[0].size*Int64(group.count); progress(done,total) }
         }
         let partial = stopped ? "cancelled":open ? "time_limit":nil
-        if partial == nil { book.keep(sizes.flatMap { $0 }) } else { book.save() }
+        if partial == nil { book.keep(sizes.joined()) } else { book.save() }
         return TwinIndex(version:TwinIndex.version,at:epoch(),scanAt:scanAt,groups:groups.sorted {
             let a = $0.files[0], b = $1.files[0]
             return a.size == b.size ? a.path < b.path:a.size > b.size

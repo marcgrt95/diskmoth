@@ -1,4 +1,5 @@
 import Foundation
+import Compression
 
 struct Settings: Codable {
     // Zero disables the personal reserve. It never means "target reached".
@@ -160,19 +161,25 @@ final class Archive {
     private func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
 
     private func load<T: Decodable>(_ type: T.Type, _ name: String, compressed: Bool = true) -> T? {
-        guard let data = try? Data(contentsOf: file(name)) else { return nil }
-        if !compressed { return try? decoder.decode(type, from: data) }
-        guard let body = try? (data as NSData).decompressed(using: .lzfse) as Data else { return nil }
-        return try? decoder.decode(type, from: body)
+        // A monitor turn can read many archives. Release Foundation's compressed
+        // and expanded buffers as soon as the decoded value has its own storage.
+        autoreleasepool {
+            guard let data = try? Data(contentsOf: file(name)) else { return nil }
+            if !compressed { return try? decoder.decode(type, from: data) }
+            guard let body = try? (data as NSData).decompressed(using: .lzfse) as Data else { return nil }
+            return try? decoder.decode(type, from: body)
+        }
     }
 
     private func write<T: Encodable>(_ value: T, _ name: String, compressed: Bool = true) throws {
-        var data = try encoder.encode(value)
-        if compressed { data = try (data as NSData).compressed(using: .lzfse) as Data }
-        // These files also identify published revisions. Keep their generation on identical writes.
-        if (name.hasSuffix(".scan") || ["empfehlungen.lzfse","nachmessungen.lzfse","massnahmen.json"].contains(name)),
-           (try? Data(contentsOf:file(name))) == data { return }
-        try data.write(to: file(name), options: .atomic)
+        try autoreleasepool {
+            var data = try encoder.encode(value)
+            if compressed { data = try (data as NSData).compressed(using: .lzfse) as Data }
+            // These files also identify published revisions. Keep their generation on identical writes.
+            if (name.hasSuffix(".scan") || ["empfehlungen.lzfse","nachmessungen.lzfse","massnahmen.json"].contains(name)),
+               (try? Data(contentsOf:file(name))) == data { return }
+            try data.write(to: file(name), options: .atomic)
+        }
     }
 
     // MARK: Scans
@@ -300,15 +307,49 @@ final class Archive {
         return result
     }
 
+    // A single LZFSE stream containing the same JSON array as the original
+    // writer. Only the brackets of each encoded batch are replaced. Never
+    // split a string or parse a path looking for JSON separators.
+    static func streamTimeline(_ part: ArraySlice<Pulse>) throws -> Data {
+        var result = Data()
+        let stream = try OutputFilter(.compress, using:.lzfse) { block in
+            if let block { result.append(block) }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try stream.write(Data([0x5b]))
+        var rest = part
+        while !rest.isEmpty {
+            let batch = rest.prefix(256)
+            try autoreleasepool {
+                let data = try encoder.encode(Array(batch))
+                guard data.first == 0x5b, data.last == 0x5d, data.count > 2 else { throw AgentError.store }
+                if rest.startIndex != part.startIndex { try stream.write(Data([0x2c])) }
+                try stream.write(data.dropFirst().dropLast())
+            }
+            rest = rest.dropFirst(batch.count)
+        }
+        try stream.write(Data([0x5d]))
+        try stream.finalize()
+        return result
+    }
+
     func save(_ pulses: [Pulse]) throws {
+        let limit = 12 * Int(mib)
         var part = pulses[...]
         while true {
-            // Timeline compression has a dedicated writer, independent of other records.
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(Array(part))
-            let compressed = try (data as NSData).compressed(using: .lzfse) as Data
-            if compressed.count <= 12 * Int(mib) {
+            let compressed = try autoreleasepool { () throws -> Data in
+                if part.count > 256, let data = try? Self.streamTimeline(part), data.count <= limit {
+                    return data
+                }
+                // A different compression ratio must never shorten the history.
+                // Recheck with the old encoder before applying the existing cap.
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                let data = try encoder.encode(Array(part))
+                return try (data as NSData).compressed(using: .lzfse) as Data
+            }
+            if compressed.count <= limit {
                 try compressed.write(to: file("timeline.lzfse"), options: .atomic)
                 return
             }
