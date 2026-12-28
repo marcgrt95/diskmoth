@@ -34,6 +34,13 @@ struct StartupWork {
         }
         return true
     }
+    // A fresh inventory invalidates each derived preview once. Preserve
+    // pending ownership-independent work and coalesce repeated scans.
+    mutating func afterInventory() {
+        let derived: [Stage] = [.stacks, .twins, .simulators]
+        remaining.removeAll { derived.contains($0) }
+        remaining.append(contentsOf:derived)
+    }
     mutating func finish() { remaining.removeAll() }
 
     // Cold caches must not monopolize the scan queue. A version bump that

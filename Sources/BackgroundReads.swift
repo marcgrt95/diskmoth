@@ -9,7 +9,7 @@ final class BackgroundReads: @unchecked Sendable {
 
     func rate(at now: Double) -> Int {
         guard let start else { return 32 }
-        return now-start < 20 ? 8 : now-start < 45 ? 16 : 32
+        return now-start < 45 ? 8 : 16
     }
     static let block = 1 << 20
     private let lock = NSLock()
@@ -26,7 +26,50 @@ final class BackgroundReads: @unchecked Sendable {
         return start-now
     }
 
+    // Include physical reads from directory walks, APFS and read-ahead.
+    // Sample at most ten times per second per process. Never sleep under lock.
+    struct Feedback {
+        var time: Double?, bytes: UInt64 = 0, until = 0.0
+        mutating func update(now: Double, read: UInt64) {
+            defer { time = now; bytes = read }
+            guard let last = time, now > last, read >= bytes else {
+                until = now
+                return
+            }
+            until = max(now, max(last,until) + Double(read-bytes)/Double(32 * BackgroundReads.block))
+        }
+    }
+    private var feedback = Feedback()
+    private var footprint: UInt64 = 0
+    final class Allowance {
+        private var ceiling: UInt64?
+        private(set) var exceeded = false
+        func permits(_ bytes: UInt64) -> Bool {
+            if ceiling == nil { ceiling = max(512 << 20, min(bytes, 768 << 20) + (192 << 20)) }
+            if bytes >= (ceiling ?? 0) { exceeded = true }
+            return !exceeded
+        }
+    }
+
+    @discardableResult func checkpoint(_ allowance: Allowance? = nil) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        if now - (feedback.time ?? -1) >= 0.1 {
+            var usage = rusage_info_v2()
+            if read_process_usage(getpid(),&usage) == 0 {
+                feedback.update(now:now,read:usage.ri_diskio_bytesread)
+                footprint = usage.ri_phys_footprint
+            }
+        }
+        let wait = feedback.until-now
+        let room = allowance?.permits(footprint) ?? true
+        lock.unlock()
+        if wait > 0 { Thread.sleep(forTimeInterval:min(0.5,wait)) }
+        return room
+    }
+
     func pace(_ bytes: Int) {
+        checkpoint()
         let delay = reserve(bytes,now:ProcessInfo.processInfo.systemUptime)
         if delay > 0 { Thread.sleep(forTimeInterval:delay) }
     }

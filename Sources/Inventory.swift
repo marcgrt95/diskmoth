@@ -73,7 +73,7 @@ final class ScanPacing {
     func expedite() { lock.lock(); requested = true; lock.unlock() }
     func pause() {
         lock.lock(); let needed = !requested; lock.unlock()
-        if needed { Thread.sleep(forTimeInterval:0.035) }
+        if needed { BackgroundReads.shared.checkpoint(); Thread.sleep(forTimeInterval:0.035) }
     }
 }
 
@@ -489,26 +489,30 @@ private final class Walker {
                 pacing.pause()
                 slice = .now()
             }
-            lock.lock()
-            guard generation == mine, let target = next() else {
-                let stop = finished && generation == mine
+            let keepGoing = autoreleasepool { () -> Bool in
+                lock.lock()
+                guard generation == mine, let target = next() else {
+                    let stop = finished && generation == mine
+                    lock.unlock()
+                    if stop { done.signal() }
+                    return false
+                }
+                current = (target.path, target.visible, .now())
+                let capture = stack.last?.scope != nil ? ResidueCollector.Capture.known : collector?.capture(target.visible) ?? .none
                 lock.unlock()
-                if stop { done.signal() }
-                return
-            }
-            current = (target.path, target.visible, .now())
-            let capture = stack.last?.scope != nil ? ResidueCollector.Capture.known : collector?.capture(target.visible) ?? .none
-            lock.unlock()
-            let listing = list(target.path,capture:capture)
-            lock.lock()
-            // A stalled listing that returns late belongs to an abandoned generation.
-            guard generation == mine else {
+                let listing = list(target.path,capture:capture)
+                lock.lock()
+                // A stalled listing that returns late belongs to an abandoned generation.
+                guard generation == mine else {
+                    lock.unlock()
+                    return false
+                }
+                current = nil
+                integrate(listing, path: target.path, visible: target.visible)
                 lock.unlock()
-                return
+                return true
             }
-            current = nil
-            integrate(listing, path: target.path, visible: target.visible)
-            lock.unlock()
+            if !keepGoing { return }
         }
     }
 

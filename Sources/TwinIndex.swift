@@ -204,11 +204,14 @@ final class TwinIndexer {
         let skip = skip.filter { isUnder($0,root) || isUnder(root,$0) }
         while let entry = fts_read(walk) {
             visited += 1
-            if visited % 512 == 0, !running() { return }
+            if visited % 512 == 0 {
+                if !running() { return }
+                if automatic { BackgroundReads.shared.checkpoint() }
+            }
             guard let st = entry.pointee.fts_statp?.pointee, let raw = entry.pointee.fts_path else { continue }
             switch Int32(entry.pointee.fts_info) {
             case FTS_D:
-                let path = String(cString:raw), last = (path as NSString).lastPathComponent.lowercased()
+                let path = String(cString:raw), last = autoreleasepool { (path as NSString).lastPathComponent.lowercased() }
                 var info = st
                 // A nested repository answers for its own files.
                 if entry.pointee.fts_level > 0 && (TwinRules.stores.contains(last) || access(path+"/.git",F_OK) == 0) ||

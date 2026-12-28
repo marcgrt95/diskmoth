@@ -402,12 +402,15 @@ final class Monitor {
 
     private var startup = StartupWork()
     private let chartPacing = ScanPacing()
+    private var stageGeneration: UInt64 = 0
     private func stageStartup() {
         guard !closing, let next = startup.next else { return }
+        stageGeneration &+= 1
+        let generation = stageGeneration
         let hot = ProcessInfo.processInfo.thermalState
         let factor = hot == .serious || hot == .critical ? 2.0 : 1.0
         queue.asyncAfter(deadline:.now()+next.delay*factor) { [weak self] in
-            guard let self, !self.closing else { return }
+            guard let self, !self.closing, self.stageGeneration == generation else { return }
             defer { self.stageStartup() }
             // A manual action or a new inventory may have overtaken this slot.
             guard self.claim >= 0, !self.executing, self.wanted == nil,
@@ -1640,7 +1643,7 @@ final class Monitor {
         let moved = abs((scan?.free ?? reading.free) - reading.free)
         // Preserve the cheap capacity clock and targeted probes even under constant churn.
         let cooldown = scan.map { Self.scanDelay(duration:$0.at-$0.from) } ?? 120
-        if !board.scanning && wanted == nil && at - lastAttempt >= 120
+        if !board.scanning && !board.probing && wanted == nil && at - lastAttempt >= 120
             && (scan == nil || age >= cooldown || age < 0)
             && ((gapPending && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump || age < 0) {
             beginScan(background:true)
@@ -1813,7 +1816,10 @@ final class Monitor {
                     projects.append(ProjectSample(result))
                     refreshProjects()
                     note(result, after: previous)
-                    if !background { startup.finish() }
+                    if background {
+                        startup.afterInventory()
+                        stageStartup()
+                    } else { startup.finish() }
                     if claim >= 0, !executing {
                         if !startup.pending(.twins) { desk.compare(result) }
                         if !startup.pending(.stacks) { stackDesk.check(result) }

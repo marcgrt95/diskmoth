@@ -107,7 +107,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="47"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="48"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -308,9 +308,11 @@ for c in bridge.CLIENTS:
         for i in range(1480):
             (Path(large)/("probe-%04d.txt"%i)).touch()
         (Path(large)/"private.mov").touch()
+        (Path(large)/"link").symlink_to(root)
         submit("PreToolUse",tool="a",drain=False)
         queued, = bridge.BASE.glob("*.json")
         payload = bridge.read(queued)
+        assert payload["excludedLinks"] == 1 and payload["receiver"] == 48
         assert not payload["partial"] and payload["objects"]["count"] >= 1481
         for change in ({"count":2001},{"length":393217},{"checksum":"AA=="},
                        {"fields":"AAAA"},{"ids":""},{"version":2}):
@@ -327,8 +329,11 @@ for c in bridge.CLIENTS:
             ON s.stepID=t.stepID WHERE s.endedAt IS NULL AND t.change='baseline'
             AND t.relativePath LIKE ?""",("review/"+Path(large).name+"/%",)).fetchone()[0]
         assert baseline == 1480, baseline
+        (Path(large)/"probe-0000.txt").unlink()
+        (Path(large)/"probe-0000.txt").symlink_to(root)
         file.write_bytes(b"new"*10000)
         submit("PostToolUse",tool="a")
+        assert db.execute("SELECT coverage FROM run_steps WHERE toolKey=?", [payload["toolKey"]]).fetchone()[0] == "partial"
         assert not db.execute("SELECT 1 FROM hook_events WHERE turnKey=? AND code='baseline_missing'",
                               [payload["turnKey"]]).fetchall()
     submit("PreToolUse",tool="b",read=True)
@@ -445,6 +450,20 @@ for c in bridge.CLIENTS:
     stale = next(s for s in call("sessions",project="demo",limit=50)["items"] if s["sessionID"]==old)
     assert stale["tracking"]["capture"]=="heartbeat_only" and stale["tracking"]["steps"]==0
     bridge.execute(["session","finish","--id",old,"--outcome","cancelled"],proof)
+    # A removed checkout retires the receipt, never the protection.
+    submit("UserPromptSubmit",turn="vanished")
+    lost = next(iter(worker.live.values()))["session"]
+    moved = root.with_name("temporarily-away")
+    submit("Stop",turn="vanished",drain=False)
+    root.rename(moved)
+    try:
+        worker.drain()
+        assert not list(bridge.BASE.glob("*.json")),worker.retry
+        assert db.execute("SELECT state,code FROM hook_events WHERE sessionID=? AND phase='end'",(lost,)).fetchone() == ("ambiguous","root_missing")
+        assert db.execute("SELECT endedAt FROM sessions WHERE id=?",(lost,)).fetchone() == (None,)
+    finally:
+        moved.rename(root)
+    worker.live.clear()
     submit("UserPromptSubmit",turn="orphan")
     worker.live.clear()
     submit("PreToolUse",turn="orphan",tool="lost")

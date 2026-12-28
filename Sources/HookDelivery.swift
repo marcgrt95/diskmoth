@@ -7,6 +7,15 @@ struct HookDelivery: Codable {
     let seq, occurredAt: Int
     let partial, ambiguous: Bool
     @HookObjects var objects: [TraceObject]
+    var excludedLinks: Int?
+    var receiver: Int?
+    var gap: String?
+
+    private var revision: String {
+        guard receiver == 48 else { return hookVersion }
+        let reason = partial && ["input","identity","index","transport"].contains(gap ?? "") ? "." + gap! : ""
+        return "3.0.r48" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
+    }
 
     var requestID: String { "h_" + String(turnKey.prefix(62)) }
 
@@ -43,9 +52,11 @@ struct HookDelivery: Codable {
               ["unknown","debug","release","macos-debug","macos-release"].contains(variant),
               ["open","failed","cancelled","succeeded","unknown"].contains(outcome),
               hookVersion == "3.0", validAgentPath(root), seq >= 0, occurredAt >= 0, occurredAt <= now+300,
-              objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
+              (0...2000).contains(excludedLinks ?? 0), objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
         let content = try encoded(objects.sorted { $0.path < $1.path })
-        let fingerprint = digest([client,turnKey,phase,toolKey ?? "",root,task,variant,outcome,content,String(partial)])
+        var fields = [client,turnKey,phase,toolKey ?? "",root,task,variant,outcome,content,String(partial)]
+        if receiver != nil || excludedLinks != nil { fields += [revision,String(excludedLinks ?? 0)] }
+        let fingerprint = digest(fields)
         return try db.transaction {
             let previous = try db.rows("SELECT state,payloadDigest,code FROM hook_events WHERE eventID=?",[eventID]).first
             if let old = previous {
@@ -53,7 +64,7 @@ struct HookDelivery: Codable {
                     try db.run("""
                       INSERT OR IGNORE INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
                         payloadDigest,state,code,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'ambiguous','event_conflict',0,?)
-                      """,[digest([eventID,fingerprint]),client,hookVersion,turnKey,toolKey,phase,String(seq),String(occurredAt),
+                      """,[digest([eventID,fingerprint]),client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),
                            String(now),digest([db.archiveID,root]),fingerprint,String(now)])
                     return "event_conflict"
                 }
@@ -63,7 +74,7 @@ struct HookDelivery: Codable {
                 try db.run("""
                     INSERT INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
                       payloadDigest,state,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'received',0,?)
-                    """,[eventID,client,hookVersion,turnKey,toolKey,phase,String(seq),String(occurredAt),String(now),
+                    """,[eventID,client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),String(now),
                          digest([db.archiveID,root]),fingerprint,String(now)])
             }
             func mark(_ state: String, _ code: String? = nil, session: String? = nil) throws -> String {
@@ -90,6 +101,14 @@ struct HookDelivery: Codable {
                     }
                     guard let proof, (try? db.session(owner,proof:proof)) != nil else {
                         return try mark("failed","owner_lost",session:owner)
+                    }
+                    // A removed checkout cannot provide a closing measurement. Retire only
+                    // the authenticated receipt. Keep the session and all its holds intact.
+                    if phase == "end", root == s.root, client == s.client {
+                        var info = stat()
+                        if lstat(root,&info) != 0 && errno == ENOENT {
+                            return try mark("ambiguous","root_missing",session:owner)
+                        }
                     }
                     if previous?.first == "recorded" { return "recorded" }
                 } else if phase == "end" { return try mark("ambiguous","missing_begin") }

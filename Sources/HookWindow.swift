@@ -42,17 +42,27 @@ struct HookWindow: Codable {
         var clients = [JSONObject]()
         for client in ["codex","claude"] {
             let rows = try db.rows("""
-                SELECT state,phase,code,count(*) FROM hook_events
-                WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code
+                SELECT state,phase,code,count(*),clientVersion FROM hook_events
+                WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code,clientVersion
                 """,[client,String(since),String(now)])
             var errors = 0, ack = 0, total = 0, pending = 0, partial = 0, baselineMissing = 0
             var phases = Set<String>()
+            var current = 0, legacy = 0, withLinks = 0, reasons = [String:Int]()
             for f in faults where f.client == client {
                 errors += max(0,f.count - (counts[f.bucket] ?? 0))
             }
             for row in rows {
                 let n = Int(row[3]) ?? 0
                 total += n
+                if row[1].hasPrefix("step_") {
+                    let modern = row[4] == "3.0.r48" || row[4].hasPrefix("3.0.r48.")
+                    if row[4].contains(".links") { withLinks += n }
+                    if modern { current += n } else { legacy += n }
+                    if row[2] == "baseline_missing" {
+                        let reason = modern ? String(row[4].split(separator:".").last ?? "unknown") : "legacy"
+                        reasons[["input","index","identity","transport"].contains(reason) ? reason:"unknown",default:0] += n
+                    }
+                }
                 switch row[0] {
                 case "acknowledged":
                     ack += n
@@ -75,9 +85,11 @@ struct HookWindow: Codable {
                   AND s.heartbeatAt BETWEEN ? AND ? AND NOT EXISTS
                   (SELECT 1 FROM run_steps t WHERE t.runID=r.id AND basis='hook')
                 """,[client,String(max(since,now-299)),String(now)])
+            let receiver = legacy > 0 ? (current > 0 ? "mixed":"legacy") : current > 0 ? "current":"unobserved"
             let state = errors > 0 ? "failing" : (!valid || unknown > 0) ? "unknown" : pending > 0 ? "pending" :
-                total == 0 ? "silent" : phases.count == 4 && partial == 0 ? "ok" : "partial"
+                total == 0 ? "silent" : phases.count == 4 && partial == 0 && legacy == 0 && missing == "0" ? "ok" : "partial"
             clients.append(["client":client,"state":state,"received":total,"acknowledged":ack,
+                            "receiver":receiver,"signalsExcludingLinks":withLinks,"legacySignals":legacy,"currentSignals":current,"baselineReasons":reasons,
                             "errors":errors,"pending":pending,"partial":partial,"baselineMissing":baselineMissing,
                             "allPhases":phases.isSuperset(of:["begin","step_begin","step_end","end"]),
                             "withoutSteps":Int(missing ?? "") ?? 0])

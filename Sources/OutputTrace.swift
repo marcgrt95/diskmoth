@@ -70,10 +70,13 @@ extension AgentStore {
                       !opening && stampOnly ? "directory_stamp":change,o.declared && !stampOnly)
         }
         if opening { return }
-        if !unknown {
+        // A link may now occupy a previously sampled path. Never infer a
+        // removal from that absence. Other observed files remain comparable.
+        if !unknown && (e.excludedLinks ?? 0) == 0 {
             for (_,r) in byPath where !r[3].isEmpty { try trace(r[4],r[0],r[1],r[2],r[3],"0","removed",false) }
         }
-        let coverage = conflict ? "shared":unknown ? "baseline_missing":exact ? "exact":
+        let uncertainAbsence = (e.excludedLinks ?? 0) > 0 && byPath.values.contains { !$0[3].isEmpty }
+        let coverage = conflict ? "shared":unknown ? "baseline_missing":uncertainAbsence ? "partial":exact ? "exact":
             !changed && e.task == "read" ? "no_output":"unknown"
         try run("UPDATE run_steps SET endedAt=?,outcome=?,coverage=?,updatedAt=?,revision=revision+1 WHERE stepID=?",
                 [at,e.outcome,coverage,at,step])

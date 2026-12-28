@@ -114,13 +114,27 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
+            self.assertEqual(row["receiver"],48)
+            self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
         # Exceed the visit budget. Dropped observations must remain explicit.
         for i in range(600):
             (review/("extra-%04d.txt"%i)).touch()
         row=self.send("PreToolUse",turn_id="one",call_id="secret-b")
         self.assertTrue(row["partial"])
+        self.assertEqual(row["gap"],"index")
         self.assertLessEqual(len(b.encode(row)),64000)
+
+    def test_link_does_not_authorize_an_observation(self):
+        tree = self.root/"review"
+        tree.mkdir()
+        (tree/"linked").symlink_to(self.root)
+        (tree/"sample").touch()
+        self.send("UserPromptSubmit")
+        row = self.send("PreToolUse",tool_use_id="id")
+        self.assertFalse(row["partial"])
+        self.assertEqual(row["excludedLinks"],1)
+        self.assertEqual([o["path"] for o in row["objects"]],["review/sample"])
 
     def test_uncompressible_paths(self):
         # If arbitrary names alone exhaust the budget, keep the genuine
