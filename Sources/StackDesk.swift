@@ -513,9 +513,12 @@ final class StackDesk {
             if let scan {
                 guard let expectedStamp, archive.scans().last == scan.at, StackEvidence.scanStamp(archive,at:scan.at) == expectedStamp else { return }
             }
+            // The archive omits arrivals. A queued dialog may interrupt the proof,
+            // but must let this scan publish its index before the dialog runs.
+            let keepIndexing = { [self] in read { !stopCheck || !stopRun } }
             if let scan, scan.arrivals != nil, previous.map({ !StackEvidence.matches($0,latest:scan.at,stamp:expectedStamp) }) ?? true,
-               let fresh = StackIndex.build(scan,archive:archive,previous:previous,expectedStamp:expectedStamp,running:{ self.read { !self.stopCheck } }),
-               read({ !stopCheck }), StackEvidence.current(fresh,in:archive) {
+               let fresh = StackIndex.build(scan,archive:archive,previous:previous,expectedStamp:expectedStamp,running:keepIndexing),
+               keepIndexing(), StackEvidence.current(fresh,in:archive) {
                 do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = dm("Die Stapel konnten nicht gespeichert werden.") }
             }
             attempts.removeAll()
@@ -939,7 +942,9 @@ final class StackDesk {
             state.progress = .init(phase:.checking,done:0,total:1,bytes:0)
             changed(state)
             do {
-                guard let stack = archive.stacks()?.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
+                guard let index, StackEvidence.current(index,in:archive),
+                      indexStamp == StackEvidence.indexStamp(archive),
+                      let stack = index.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
                     throw AgentError("stale",dm("Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert."),4)
                 }
                 let keep = StackRules.read(archive).amount(id)
@@ -954,8 +959,12 @@ final class StackDesk {
                     return
                 }
                 // The card tells the same as the dialog, also after a cancel.
+                // A scan may have yielded to this click before creating the
+                // checkpoint rows. These carry no offer or automatic approval.
+                checks[id] = try Self.judge(stack,archive:archive)
                 for keep in (checks[id] ?? [:]).keys { checks[id]![keep]!.steps = StackSteps(finding) }
-                if let index = index ?? archive.stacks() { store(index) }
+                validate(stack)
+                store(index)
                 report = try StackCheckpoint.perform(db,service:service,finding:finding,confirm:{ f in self.shown { confirm(f) } && !self.vetoed(id,keep) },cancelled:stopped) { [self] step in
                     state.progress = step; state.stopping = step.phase != .removing && read { stopRun }; changed(state)
                 }
