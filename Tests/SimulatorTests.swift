@@ -41,7 +41,7 @@ import Foundation
         let a = device("Probe A"), b = device("Probe B")
         install(a,"Pendel"); install(a,"Orbit"); install(b,"Nachbar")
         let one = SimDevice.read(set+"/"+a)!
-        check(one.apps.map(\.name) == ["Pendel","Orbit"] && one.off && one.name == "Probe A","Karte: \(one)")
+        check(one.apps.map(\.name) == ["Orbit","Pendel"] && one.off && one.name == "Probe A","Karte: \(one)")
         check(SimReset.arguments(["erase",a],one) == ["simctl","--set",set,"erase",a],"genau eine UDID")
         let foreign = SimDevice(udid:a,name:"x",runtime:"",path:"/private/tmp/anderswo/"+a,off:true,apps:[],changed:0,data:1)
         check(SimReset.arguments(["erase",a],foreign) == nil,"außerhalb der Testwurzel kein Befehl")
@@ -67,7 +67,7 @@ import Foundation
         // A new app arrives while the dialog is open: the person did not agree to lose that one.
         install(a,"Pendel",8)
         report = reset(a,tool:watched) { _ in install(a,"Neuling",4); return true }
-        check(report.outcome == .changed && apps(a) == ["Pendel","Neuling"],"neue App im Dialog: \(report)")
+        check(report.outcome == .changed && apps(a) == ["Neuling","Pendel"],"neue App im Dialog: \(report)")
         // A program starts to use the device meanwhile.
         var looks = 0
         report = reset(a,activity:{ d in
@@ -121,6 +121,22 @@ import Foundation
         check(rows.count == 2 && rows.allSatisfy { $0["ownBytes"] is Int64 } && ((try? jsonBytes(answer))?.count ?? 9999) < 4096,"Antwort für Agenten")
         check((answer["decision"] as? JSONObject)?["confirm"] as? String == "app","nur die App bestätigt")
         check(!ToolRegistry.tools.contains { ($0["name"] as? String ?? "").contains("erase") || ($0["name"] as? String ?? "").contains("reset") },"kein Werkzeug zum Zurücksetzen")
+        // A new desk may restore a size for the idle neighbour. It must
+        // discard even an apparently valid hold from the previous process.
+        var saved = items
+        if let i = saved.firstIndex(where:{ $0.device.udid == b }) {
+            saved[i].device.own = 1234567
+            saved[i].device.measuredAt = epoch()
+            saved[i].device.ownPartial = false
+            saved[i].hold = "old-decision"
+            archive.keep(saved,SimDesk.name)
+            var first: SimDesk.State?
+            let again = SimDesk(archive) { value in if first == nil { first = value } }
+            again.refresh(measure:true)
+            again.complete() // drain the private queue before reading the first preview
+            let neighbour = first?.items.first { $0.device.udid == b }
+            check(neighbour?.device.own == 1234567 && neighbour?.hold != "old-decision","Größe übernehmen und Schutz neu prüfen")
+        }
         print(failed == 0 ? "Simulatoren im eigenen Gerätesatz OK":"\(failed) Fehler")
         if failed > 0 { for id in made { _ = simctl("shutdown",id); _ = simctl("delete",id) }; exit(1) }
     }
