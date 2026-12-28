@@ -41,6 +41,13 @@ invalid vergleich ''
 invalid messen --pfad '' -- /usr/bin/touch "$work/unerwartet"
 test ! -e "$work/unerwartet"
 test ! -e "$DISKMOTH_HOME"
+"$binary" diagnose --von "13.01. 12:45" --bis "13.01. 13:15" --json > "$work/minute.json"
+python3 -B - "$work/minute.json" <<'PYTIME'
+import datetime, json, sys
+interval = json.load(open(sys.argv[1]))
+assert interval["to"] - interval["from"] == 1800
+assert datetime.datetime.fromtimestamp(interval["from"]).time() == datetime.time(12,45), interval["from"]
+PYTIME
 status=0
 "$binary" messen --pfad "$root" -- /bin/sh -c 'printf "%s\n" "$@" > "$0"; exit 7' \
     "$work/kind.txt" --json --pfad 'Pfad mit Leerzeichen' '' -- > "$work/messen.txt" || status=$?

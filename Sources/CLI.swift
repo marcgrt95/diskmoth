@@ -44,7 +44,7 @@ private func parseTime(_ text: String, now: Int) -> Int? {
     let shortDates = text.contains("/") ? ["MM/dd HH:mm"] : ["dd.MM. HH:mm"]
     for pattern in ["yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm"] + shortDates {
         formatter.dateFormat = pattern
-        formatter.defaultDate = Date(timeIntervalSince1970: TimeInterval(now))
+        formatter.defaultDate = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(now)))
         if let date = formatter.date(from: text) { return epoch(date) }
     }
     formatter.dateFormat = "HH:mm"
