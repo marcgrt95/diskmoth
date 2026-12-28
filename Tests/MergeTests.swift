@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 /// One scenario per process and fixture. Files are invented, the engine and the disk are real.
@@ -130,6 +131,38 @@ struct MergeTests {
 
     static let kib = 1024
 
+    // A real legacy row, not a round trip through the new serializer. Verify
+    // every byte, separate sample keys, last writer wins and torn tails.
+    static func compactBook(_ probe: TwinIndex.File,raw: URL) throws {
+        let local = try Archive(archive.folder.appendingPathComponent("compact"))
+        let url = local.folder.appendingPathComponent(raw.lastPathComponent)
+        var st = look(probe.path)
+        st.st_size = 512*1024
+        let file = TwinIndex.File(probe.path,st)
+        let key = file.key.joined(separator:"|")
+        let full = Data(SHA256.hash(data:Data(key.utf8)).prefix(16))
+        let sample = Data(SHA256.hash(data:Data(("three-64KiB-v1|"+key).utf8)).prefix(16))
+        let a = Data(0...31), b = Data(224...255)
+        let expected = full+a+sample+b
+        var rows = Data(repeating:0,count:48*10004)
+        rows += full+b+expected
+        rows.append(Data(repeating:0xff,count:47))
+        try rows.write(to:url)
+        let original = HashBook(local)
+        expect(original.digest(file) == digestHex(a))
+        expect(original.digest(file,sample:true) == digestHex(b))
+        original.keep([file])
+        try expect(try Data(contentsOf:url) == expected)
+        let next = HashBook(local)
+        next.note(file,digestHex(b).uppercased())
+        next.note(file,String(repeating:"0",count:63))
+        next.note(file,String(repeating:"z",count:64))
+        expect(next.digest(file) == digestHex(b))
+        next.save()
+        expect(HashBook(local).digest(file) == digestHex(b))
+        expect(HashBook(local).digest(file,sample:true) == digestHex(b))
+    }
+
     // Small files follow the same way. Only a file whose blocks are all its own is worth it.
     static func small() throws {
         var pairs = [(String,Data)]()
@@ -166,6 +199,7 @@ struct MergeTests {
         let book = HashBook(archive), probe = TwinIndex.File.read(pairs[0].0)!
         book.note(probe,String(repeating:"ab",count:32)); book.save()
         expect(HashBook(archive).digest(probe) == String(repeating:"ab",count:32),"nach einem abgeschnittenen Eintrag")
+        try compactBook(probe,raw:file)
         // A wrong checksum in the book is only a wrong lead. The bytes decide.
         let x = noise(213,80*kib), y = noise(214,80*kib)
         let fx = try put(alpha+"/build/x.bin",x), fy = try put(beta+"/build/y.bin",y)

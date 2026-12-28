@@ -40,7 +40,7 @@ final class MergeDesk {
 
     private let archive: Archive
     private let changed: (State) -> Void
-    private let queue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.merge",qos:.utility)
+    private let queue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.merge",qos:.utility, autoreleaseFrequency: .workItem)
     private let lock = NSLock()
     private var stopIndex = false, stopRun = false, pending = false
     private var round = 0
@@ -61,8 +61,9 @@ final class MergeDesk {
         queue.async(qos:automatic ? .utility : .userInitiated,flags:.enforceQoS) { [self, mine] in
             state.paused = false
             guard read({ !stopIndex && round == mine }) else { return }
-            let previous = archive.twins()
-            guard previous?.scanAt != scan.at || previous?.partial != nil,
+            // Do not retain the old file list while building its replacement.
+            let upToDate = archive.twins().map { $0.scanAt == scan.at && $0.partial == nil } ?? false
+            guard !upToDate,
                   let db = try? AgentStore(archive.folder,write:true) else { return refreshNow() }
             state.comparing = true; state.compared = 0; state.toCompare = 0
             changed(state)

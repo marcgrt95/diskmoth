@@ -227,20 +227,20 @@ final class StackDesk {
     private let output: (State) -> Void
     /// The work on `queue` takes minutes. A card a person opens must not wait for it, so its details come from the
     /// stored files on a queue of their own and are laid over the last state. `front` guards everything in this block.
-    private let side = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.details",qos:.userInitiated)
+    private let side = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.details",qos:.userInitiated, autoreleaseFrequency: .workItem)
     /// Looking into folders takes seconds, so no list waits behind it.
-    private let deep = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.contents",qos:.userInitiated)
+    private let deep = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.contents",qos:.userInitiated, autoreleaseFrequency: .workItem)
     private let front = NSLock()
     private var last = State(), looking = Set<String>(), details = [String:Details](), worths = [String:Worth](), round = 0
     /// A comparison of contents can take a minute. The next choice ends it, a deletion interrupts it: a file the app
     /// itself holds open would look like one in use.
-    private let scale = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.loss",qos:.userInitiated)
+    private let scale = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.loss",qos:.userInitiated, autoreleaseFrequency: .workItem)
     private struct Question: Equatable { let id: String; let paths: [String]; let number: Int }
     private var question: Question?, loss: (id: String,value: StackLoss)?, gone: (id: String,path: String)?, asked = 0, holds = 0
     private var weighed: TimeInterval = 0
     struct Details { let bars: [State.Bar]; let unit: String; let beyond: Int; let picks: [State.Pick] }
     private struct Worth { let mark: String; let at: TimeInterval; let value: StackWorth }
-    private let queue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack",qos:.utility)
+    private let queue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack",qos:.utility, autoreleaseFrequency: .workItem)
     private let lock = NSLock()
     private var stopCheck = false, stopRun = false, working: String?
     private var state = State()

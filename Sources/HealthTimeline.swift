@@ -2,7 +2,7 @@ import Foundation
 
 /// Runs off the capacity clock, UI and database used for job protection.
 final class HealthTimeline {
-    private let queue = DispatchQueue(label:"diskmoth.load",qos:.utility)
+    private let queue = DispatchQueue(label:"diskmoth.load",qos:.utility, autoreleaseFrequency: .workItem)
     private let folder: URL
     private var history: HealthHistory?
     private var samples = [HealthFrame]()

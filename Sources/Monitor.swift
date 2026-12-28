@@ -152,11 +152,13 @@ func measure(paths: [String], budget: TimeInterval = 30) -> [MarkRoot] {
 }
 
 final class Monitor {
-    private let queue = DispatchQueue(label: "io.github.marcgrt95.diskmoth.monitor", qos: .utility)
-    private let scanner = DispatchQueue(label: "io.github.marcgrt95.diskmoth.scan", qos: .utility)
-    private let prober = DispatchQueue(label: "io.github.marcgrt95.diskmoth.nachmessung", qos: .utility)
-    private let analyst = DispatchQueue(label: "io.github.marcgrt95.diskmoth.auswertung", qos: .userInitiated)
-    private let diagnostician = DispatchQueue(label: "io.github.marcgrt95.diskmoth.diagnose", qos: .userInitiated)
+    // Foundation temporaries from a scan or panel refresh must not wait for
+    // the underlying GCD worker to go idle when new work keeps arriving.
+    private let queue = DispatchQueue(label: "io.github.marcgrt95.diskmoth.monitor", qos: .utility, autoreleaseFrequency: .workItem)
+    private let scanner = DispatchQueue(label: "io.github.marcgrt95.diskmoth.scan", qos: .utility, autoreleaseFrequency: .workItem)
+    private let prober = DispatchQueue(label: "io.github.marcgrt95.diskmoth.nachmessung", qos: .utility, autoreleaseFrequency: .workItem)
+    private let analyst = DispatchQueue(label: "io.github.marcgrt95.diskmoth.auswertung", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let diagnostician = DispatchQueue(label: "io.github.marcgrt95.diskmoth.diagnose", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var measurementLock: Int32 = -1
     private var claim: Int32 = -1
     private var wanted: (at: Int,go: () -> Void)?
@@ -171,7 +173,7 @@ final class Monitor {
     private var refreshJob: String?
     private var interruptedID: String?
     private var maintenance = 0
-    private let revisions = DispatchQueue(label:"io.github.marcgrt95.diskmoth.revisions", qos:.utility)
+    private let revisions = DispatchQueue(label:"io.github.marcgrt95.diskmoth.revisions", qos:.utility, autoreleaseFrequency: .workItem)
     private var recorder: CapacityRecorder?
     private var health: HealthTimeline?
     var onHealth: (([HealthFrame], Bool) -> Void)?
@@ -188,7 +190,7 @@ final class Monitor {
         recorder?.setFast(actionObserved || burst || (watching && healthVisible))
     }
     private var live: Mission.Live?
-    private let panelQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.panel",qos:.utility)
+    private let panelQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.panel",qos:.utility, autoreleaseFrequency: .workItem)
     private var panelPending = false
     private var panelRevision = 0
     private var lastInbox = "", lastMission = "", lastReserve = ""
@@ -1080,7 +1082,7 @@ final class Monitor {
 
     private var analyzing = false
     private var searchWake: Int?
-    private let analyzer = DispatchQueue(label:"io.github.marcgrt95.diskmoth.analysis",qos:.utility)
+    private let analyzer = DispatchQueue(label:"io.github.marcgrt95.diskmoth.analysis",qos:.utility, autoreleaseFrequency: .workItem)
 
     private func startAnalysis(_ db: AgentStore) throws {
         guard !analyzing, let row = try db.rows("""
@@ -1434,7 +1436,7 @@ final class Monitor {
     private var lastObservation = 0
     private var watchBegan = ProcessInfo.processInfo.systemUptime
     private var lastWatchTick = (epoch(),ProcessInfo.processInfo.systemUptime)
-    private let sessionQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.sessions",qos:.utility)
+    private let sessionQueue = DispatchQueue(label:"io.github.marcgrt95.diskmoth.sessions",qos:.utility, autoreleaseFrequency: .workItem)
 
     private func checkSessions(_ at: Int) {
         let uptime = ProcessInfo.processInfo.systemUptime

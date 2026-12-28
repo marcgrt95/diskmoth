@@ -6,6 +6,7 @@ struct HealthTests {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
         let archive = try Archive(folder)
+        try timelineBatches(Archive(folder.appendingPathComponent("batches")))
         // Missed timers must not cause a simultaneous burst. A manual
         // comparison pre-empts only its own slot. Shutdown drops the rest.
         var startup = StartupWork()
@@ -66,6 +67,30 @@ struct HealthTests {
         alerts()
         try history(archive.folder)
         print("Health checks passed")
+    }
+
+    // One missing comma or a new array at a batch boundary loses the whole
+    // history on restart. Compare with the original writer, including a slice
+    // whose start index is nonzero and paths containing JSON punctuation.
+    private static func timelineBatches(_ archive: Archive) throws {
+        let writer = Writer(pid:42,process:"swift",app:"a/b",written:UInt64.max,
+                            paths:["x], [\"\\\n","組/ä"],cwd:"/tmp/fixture")
+        let fixture = (0..<517).map { i in
+            Pulse(at:1000+i,free:Int64(i),elapsed:i%5,writers:i%2 == 0 ? []:[writer],
+                  gapEvidence:i == 259 ? GapEvidence(reason:"sleep",sleepSeconds:230) : nil)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for n in [0,1,255,256,257,512,513] {
+            let slice = fixture.dropFirst(3).prefix(n)
+            let expected = try encoder.encode(Array(slice))
+            let stream = try Archive.streamTimeline(slice)
+            let plain = try (stream as NSData).decompressed(using:.lzfse) as Data
+            precondition(plain == expected)
+            try archive.save(Array(slice))
+            let restored = try encoder.encode(archive.pulses())
+            precondition(restored == expected)
+        }
     }
 
     private static func backgroundReads() throws {

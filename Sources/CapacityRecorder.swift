@@ -69,9 +69,9 @@ final class CapacityRecorder {
         var saveFailed = false
     }
 
-    private let clock = DispatchQueue(label: "diskmoth.capacity", qos: .userInitiated)
-    private let io = DispatchQueue(label: "diskmoth.timeline", qos: .utility)
-    private let processes = DispatchQueue(label: "diskmoth.processes", qos: .utility)
+    private let clock = DispatchQueue(label: "diskmoth.capacity", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let io = DispatchQueue(label: "diskmoth.timeline", qos: .utility, autoreleaseFrequency: .workItem)
+    private let processes = DispatchQueue(label: "diskmoth.processes", qos: .utility, autoreleaseFrequency: .workItem)
     private let timer: DispatchSourceTimer
     private let delivery: DispatchSourceUserDataAdd
     private let writes: DispatchSourceUserDataAdd
