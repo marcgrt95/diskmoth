@@ -1586,6 +1586,7 @@ final class Monitor {
         if at - lastBeat >= 60 {
             lastBeat = at
             lifeline.beat()
+            if claim >= 0 { HookDelivery.reapSamples(archive.folder) }
             watcher.forget(before: at - 7_200)
         }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {

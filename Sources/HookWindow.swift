@@ -55,11 +55,11 @@ struct HookWindow: Codable {
                 let n = Int(row[3]) ?? 0
                 total += n
                 if row[1].hasPrefix("step_") {
-                    let modern = row[4] == "3.0.r48" || row[4].hasPrefix("3.0.r48.")
+                    let modern = row[4] == "3.0.r51" || row[4].hasPrefix("3.0.r51.")
                     if row[4].contains(".links") { withLinks += n }
                     if modern { current += n } else { legacy += n }
                     if row[2] == "baseline_missing" {
-                        let reason = modern ? String(row[4].split(separator:".").last ?? "unknown") : "legacy"
+                        let reason = (modern || row[4].hasPrefix("3.0.r48.")) ? String(row[4].split(separator:".").last ?? "unknown") : "legacy"
                         reasons[["input","index","identity","transport"].contains(reason) ? reason:"unknown",default:0] += n
                     }
                 }

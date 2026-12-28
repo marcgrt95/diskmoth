@@ -154,7 +154,7 @@ def install_round_trip():
     module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
     info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
     info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"46","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"51","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
     module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
     jobs = []
     module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
@@ -180,7 +180,7 @@ def install_round_trip():
             assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
         marker.write_bytes(b"a_" + b"0"*32)
         supported_info = info.read_bytes()
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="45")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="50")))
         try:
             module.main()
             raise AssertionError("old apps cannot decode the new format")
@@ -204,10 +204,10 @@ def install_round_trip():
         module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
         sys.argv = ["install","update","--confirm",module.DIGEST]
         # A receiver upgrade needs the new decoder even on a legacy worker.
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="45")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="50")))
         try:
             module.main()
-            raise AssertionError("updating the receiver requires build 46")
+            raise AssertionError("updating the receiver requires build 51")
         except SystemExit as error:
             assert "App-Version" in str(error)
         assert module.PLIST.read_bytes() == job and not module.TARGET.exists()
@@ -313,7 +313,7 @@ for c in bridge.CLIENTS:
         submit("PreToolUse",tool="a",drain=False)
         queued, = bridge.BASE.glob("*.json")
         payload = bridge.read(queued)
-        assert payload["excludedLinks"] == 1 and payload["receiver"] == 48
+        assert payload["excludedLinks"] == 1 and payload["receiver"] == 51
         assert not payload["partial"] and payload["objects"]["count"] >= 1481
         for change in ({"count":2001},{"length":393217},{"checksum":"AA=="},
                        {"fields":"AAAA"},{"ids":""},{"version":2}):
@@ -337,6 +337,30 @@ for c in bridge.CLIENTS:
         assert db.execute("SELECT coverage FROM run_steps WHERE toolKey=?", [payload["toolKey"]]).fetchone()[0] == "partial"
         assert not db.execute("SELECT 1 FROM hook_events WHERE turnKey=? AND code='baseline_missing'",
                               [payload["turnKey"]]).fetchall()
+    with tempfile.TemporaryDirectory(dir=root/"review") as large:
+        for i in range(3800):
+            (Path(large)/("probe-%04d.txt"%i)).touch()
+        submit("PreToolUse",tool="wide",drain=False)
+        queued, = bridge.BASE.glob("*.json")
+        wide = bridge.read(queued)
+        part = bridge.BASE/(wide["objects"]["sample"]+".sample")
+        assert not wide["partial"] and part.stat().st_mode & 0o777 == 0o600
+        original = part.read_bytes()
+        part.write_bytes(original+b" ")
+        try:
+            bridge.receipt(wide,"receive")
+            raise AssertionError("altered snapshot accepted")
+        except subprocess.CalledProcessError as e:
+            assert e.returncode == 2,e.returncode
+        assert not db.execute("SELECT 1 FROM hook_events WHERE eventID=?",[wide["eventID"]]).fetchall()
+        assert queued.exists() and not db.execute("SELECT 1 FROM run_steps WHERE toolKey=?",[wide["toolKey"]]).fetchall()
+        part.write_bytes(original)
+        worker.drain()
+        assert not queued.exists()
+        assert db.execute("SELECT count(*) FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey=? AND relativePath LIKE ?",[wide["toolKey"],"review/"+Path(large).name+"/%"]).fetchone()[0]==3800
+        submit("PostToolUse",tool="wide")
+        assert not part.exists()
+        assert db.execute("SELECT coverage FROM run_steps WHERE toolKey=?",[wide["toolKey"]]).fetchone()[0] != "baseline_missing"
     submit("PreToolUse",tool="b",read=True)
     submit("PostToolUse",tool="b",read=True)
     submit("Stop")

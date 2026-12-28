@@ -16,6 +16,7 @@ BASE = HOME / ".local/share/diskmoth-hooks"
 SOURCE = Path(__file__).with_name("bridge.py").read_bytes()
 # Build 41 worker. Keep its process, original snapshot and in-memory proofs alive.
 WORKER_SHA = "34840e463c48794374d572fc36d89436fc678a45f0479cc436e785251eed8fa3"
+BUILD48_SHA = "dc5aa09763948e9634b86603e04aed3c2737e886219083d6941fccdbbff4e920"
 BUILD42_SHA = "9652fca6c731843b17da8aaf78c2872a932f9839ff28c47b5de1d9771746c461"
 BUILD47_SHA = "0e2540c6a8c65ae803b3afa7943ca5a6e7577f46b0a1fa5f0505f9a206e3375f"
 BUILD45_SHA = "9743274068eebda0c1268e96ada6da0e64b463838b840b28127fb2025e63c68d"
@@ -112,7 +113,7 @@ def checked_bridge(path, sha):
 def update_receivers(original, undo):
     # Build 42 could be a clean install or a receiver update on a build 41 worker.
     # Pin both scripts independently and never replace the resident worker or its plist.
-    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA)}
+    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA,BUILD48_SHA)}
     if PLIST.resolve() != PLIST:
         raise ValueError("Worker wurde geändert.")
     job = plistlib.loads(PLIST.read_bytes())
@@ -222,7 +223,7 @@ def main():
         binary = HOME/"Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
         info = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())
         if (info.get("CFBundleIdentifier") != "io.github.marcgrt95.diskmoth" or snapshot.exists()
-                or not str(info.get("CFBundleVersion","")).isdecimal() or int(info["CFBundleVersion"]) < 46
+                or not str(info.get("CFBundleVersion","")).isdecimal() or int(info["CFBundleVersion"]) < 51
                 or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2","5.0")):
             raise SystemExit("App-Version oder Sicherung prüfen.")
         # A first receipt can create the archive. Without a stable archive ID, the next
