@@ -34,9 +34,11 @@ struct TracePanel: Codable {
 
     static func read(_ db: AgentStore, now: Int, previous: TracePanel?) throws -> TracePanel {
         let runs = try db.rows("""
-          SELECT r.id,s.project,s.client,r.startedAt,r.endedAt,s.revision+coalesce(sum(t.revision),0)
-          FROM runs r JOIN sessions s ON s.id=r.sessionID LEFT JOIN run_steps t ON t.runID=r.id
-          GROUP BY r.id ORDER BY r.startedAt DESC LIMIT 50
+          SELECT r.id,s.project,s.client,r.startedAt,r.endedAt,
+                 s.revision+coalesce((SELECT sum(t.revision) FROM run_steps t WHERE t.runID=r.id),0)
+          FROM (SELECT id,sessionID,startedAt,endedAt FROM runs WHERE sessionID IS NOT NULL
+                ORDER BY startedAt DESC,id LIMIT 50) r JOIN sessions s ON s.id=r.sessionID
+          ORDER BY r.startedAt DESC,r.id
           """).map { Choice(id:$0[0],title:$0[1],subtitle:$0[2],from:Int($0[3]) ?? 0,to:Int($0[4]),revision:Int($0[5]) ?? 0) }
         let incidents = try db.rows("""
           SELECT id,fromAt,toAt,revision,freeStart-freeEnd FROM loss_episodes ORDER BY fromAt DESC LIMIT 50

@@ -287,9 +287,10 @@ extension AgentStore {
         let queue = try? HookDelivery.queue(self)
         let first = now-days*86400, window = HookWindow.read(self)
         let faults = try? HookDelivery.readFaults(self,since:min(first,window.map { $0.since/86400*86400 } ?? first))
+        let hasLog = HookDelivery.hasLog(self)
         try run("SAVEPOINT hook_health")
         do {
-            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults)
+            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog)
             try run("RELEASE hook_health")
             return result
         } catch {
@@ -300,58 +301,86 @@ extension AgentStore {
     }
 
     private func reportHealth(days: Int,now: Int,window: HookWindow?,queue: [HookDelivery]?,
-                              allFaults: [HookDelivery.Fault]?) throws -> JSONObject {
+                              allFaults: [HookDelivery.Fault]?,hasLog: Bool) throws -> JSONObject {
         let first = now-days*86400, since = String(first)
         let faults = (allFaults ?? []).filter { $0.at >= first }
         let backlogView = try HookBacklog(self,queue:queue)
-        let usable = backlogView.valid && allFaults != nil && faults.isEmpty && HookDelivery.hasLog(self)
+        let usable = backlogView.valid && allFaults != nil && faults.isEmpty && hasLog
+        var summaries = [String:[[String]]]()
         var knownPairs = [String:HookCoverage]()
         var clients = [JSONObject](), total = 0, ack = 0, backlog = 0, observed: Int?
         for client in ["codex","claude"] {
-            let rows = try rows("""
-                SELECT state,code,count(*),sum(attempts),min(occurredAt),max(updatedAt)
-                FROM hook_events WHERE client=? AND occurredAt>=? AND occurredAt<=? GROUP BY state,code
-                """,[client,since,String(now)])
-            var failures = [String:Int](), counts = [String:Int](), last: Int?, oldest: Int?, retries = 0
+            let update = window?.since ?? first
+            let different = try scalar("""
+                SELECT 1 FROM hook_events WHERE client=? AND occurredAt>=? AND occurredAt<? LIMIT 1
+                """,[client,String(min(first,update)),String(max(first,update))]) != nil
+            let periods = try HookCoverage.periods(self,client:client,since:first,through:now,
+                                                   update:different ? update:nil)
+            let pairs = periods.history
+            knownPairs[client] = periods.current
+            var details = [[String]]()
+            if pairs.receipts == nil || periods.current.receipts == nil {
+                details = try rows("""
+                    SELECT state,phase,code,count(*),clientVersion,sum(attempts),min(occurredAt),max(updatedAt)
+                    FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?
+                    GROUP BY state,phase,code,clientVersion,occurredAt<CAST(? AS INTEGER)
+                    """,[client,String(min(first,update)),String(now),String(max(first,update))])
+            }
+            func summary(_ scope: HookCoverage,_ begin: Int) -> [[String]] {
+                guard let receipts = scope.receipts else { return details.filter { (Int($0[6]) ?? now) >= begin } }
+                let phases = ["begin","step_begin","step_end","end"]
+                return phases.indices.compactMap { i in
+                    let count = receipts.counts[i]
+                    return count == 0 ? nil:["acknowledged",phases[i],"",String(count),receipts.version,"0","",String(receipts.last)]
+                }
+            }
+            let rows = summary(pairs,first)
+            summaries[client] = summary(periods.current,update)
+            var failures = [String:Int](), counts = [String:Int](), last: Int?, oldest: Int?, retries = pairs.receipts?.retries ?? 0
             for fault in faults where fault.client == client { failures[fault.code,default:0] += fault.count }
             let extra = backlogView.missing.filter { $0.client == client && (first...now).contains($0.occurredAt) }
             var pending = extra.count
             oldest = extra.map(\.occurredAt).min()
-            var earliest = now
+            var phases = Set<String>()
             for r in rows {
-                let n = Int(r[2]) ?? 0, at = Int(r[5]) ?? 0
+                let n = Int(r[3]) ?? 0, at = Int(r[7]) ?? 0
                 counts[r[0],default:0] += n
-                let time = Int(r[4]) ?? now
-                earliest = min(earliest,time)
+                let time = Int(r[6]) ?? now
                 if !["acknowledged","ambiguous","failed"].contains(r[0]) {
                     pending += n; oldest = min(oldest ?? time,time)
                 }
-                if !r[1].isEmpty { failures[r[1],default:0] += n }
-                retries += Int(r[3]) ?? 0
-                if r[0] == "acknowledged" { last = max(last ?? 0,at) }
+                if !r[2].isEmpty { failures[r[2],default:0] += n }
+                retries += Int(r[5]) ?? 0
+                if r[0] == "acknowledged" { phases.insert(r[1]); last = max(last ?? 0,at) }
                 observed = max(observed ?? 0,at)
             }
-            let started = try scalar("SELECT count(DISTINCT sessionID) FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?",[client,since,String(now)])
             let received = counts.values.reduce(0,+), done = counts["acknowledged"] ?? 0
-            let missing = try self.rows("SELECT DISTINCT phase FROM hook_events WHERE state='acknowledged' AND client=? AND occurredAt BETWEEN ? AND ?",[client,since,String(now)]).map { $0[0] }
-            let version = try scalar("""
-                SELECT clientVersion FROM hook_events WHERE state='acknowledged' AND client=? AND occurredAt BETWEEN ? AND ?
-                ORDER BY (phase IN ('step_begin','step_end')) DESC,occurredAt DESC,receivedAt DESC,rowid DESC LIMIT 1
-                """,[client,since,String(now)])
-            let pairs = try HookCoverage.read(self,client:client,since:first,through:now)
-            if let begin = window?.since, begin >= first, begin <= earliest { knownPairs[client] = pairs }
-            let gaps = ["begin","step_begin","step_end","end"].filter { !missing.contains($0) }
+            let version: String?
+            if let receipts = pairs.receipts {
+                version = received == 0 ? nil:receipts.version
+            } else {
+                let toolFilter = phases.isDisjoint(with:["step_begin","step_end"]) ? "":"AND phase IN ('step_begin','step_end')"
+                version = try scalar("""
+                    SELECT clientVersion FROM hook_events INDEXED BY hook_time
+                    WHERE client=? AND occurredAt BETWEEN ? AND ? AND state='acknowledged' \(toolFilter)
+                    ORDER BY occurredAt DESC,receivedAt DESC,rowid DESC LIMIT 1
+                    """,[client,since,String(now)])
+            }
+            let gaps = ["begin","step_begin","step_end","end"].filter { !phases.contains($0) }
             // Sessions and steps arrive on separate routes. Only the pair tells missing steps from a
             // quiet client, a failing one, and tasks older than the first step. The cause stays a hint.
             let known = try self.rows("""
-                SELECT count(*),sum(endedAt IS NULL AND startedAt<coalesce((SELECT min(occurredAt) FROM hook_events WHERE client=?),0))
-                FROM sessions WHERE client=? AND startedAt BETWEEN ? AND ?
+                SELECT count(*),sum(CASE WHEN endedAt IS NULL AND startedAt<coalesce(
+                    (SELECT min(occurredAt) FROM hook_events WHERE client=?),0)
+                    THEN NOT EXISTS(SELECT 1 FROM runs r JOIN run_steps t ON t.runID=r.id
+                                    WHERE r.sessionID=s.id AND t.basis='hook') ELSE 0 END)
+                FROM sessions s WHERE client=? AND startedAt BETWEEN ? AND ?
                 """,[client,client,since,String(now)]).first
             let tasks = Int(known?[0] ?? "") ?? 0, older = Int(known?[1] ?? "") ?? 0
             let failed = faults.contains { $0.client == client } || (counts["failed"] ?? 0) > 0
             let quiet = try HookCoverage.withoutSteps(self,client:client,since:first,through:now)
             let clear = pairs.consistent && gaps.isEmpty && pending == 0 && quiet == 0 && backlogView.valid &&
-                allFaults != nil && !faults.contains { $0.client == "unknown" } && HookDelivery.hasLog(self)
+                allFaults != nil && !faults.contains { $0.client == "unknown" } && hasLog
             let cause = failed ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":pending > 0 ? "partial":"silent"):
                 older > 0 ? "older_tasks":clear ? "ok":"partial"
             let step = ["failing":dm("Fehlercode prüfen. Die Meldungen kommen nur teilweise an."),
@@ -359,7 +388,7 @@ extension AgentStore {
                 "silent":dm("Keine Aufgabe und kein Schritt im Zeitraum. Der Client war nicht aktiv oder hat keine Hooks."),
                 "older_tasks":dm("Offene Aufgaben begannen vor der ersten Schrittmeldung. Neue Aufgaben melden ihre Schritte."),
                 "partial":dm("Einzelne Phasen fehlen im Zeitraum.")][cause]
-            let record: JSONObject = ["client":client,"diagnosis":cause,"advice":nullable(step),"tasks":tasks,"olderTasks":older,"received":received,"started":Int(started ?? "") ?? 0,
+            let record: JSONObject = ["client":client,"diagnosis":cause,"advice":nullable(step),"tasks":tasks,"olderTasks":older,"received":received,"started":pairs.sessions,
                 "acknowledged":done,"retries":retries,"failuresByCode":failures,"unknownOwner":failures["owner_lost"] ?? 0,
                 "ambiguous":counts["ambiguous"] ?? 0,"lastSuccessAt":nullable(last),"pending":pending,
                 "oldestPendingAt":nullable(oldest),"hookVersion":nullable(version),"missingSignals":gaps,
@@ -372,13 +401,13 @@ extension AgentStore {
         let coverage = try outputCoverage(since:since,through:String(now))
         let good = usable && clients.allSatisfy { $0["state"] as? String == "ok" } && backlog == 0
         let causes = clients.compactMap { $0["diagnosis"] as? String }
-        let reason = queue == nil ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
+        let reason = !backlogView.valid ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
         var fields = coverage
         fields["queued"] = !usable || total == 0 ? NSNull() as Any : total
         fields["transportErrors"] = faults.reduce(0) { $0+$1.count }
         fields["pending"] = !backlogView.valid ? NSNull() as Any:backlog
         fields["acknowledged"] = ack
-        let current = try window?.report(self,now:now,backlog:backlogView,faults:allFaults,known:knownPairs) ?? ["state":"unknown"]
+        let current = try window?.report(self,now:now,backlog:backlogView,faults:allFaults,hasLog:hasLog,known:knownPairs,summaries:summaries) ?? ["state":"unknown"]
         return ["sinceUpdate":current,"days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,
             good ? "ok":"degraded",reason,good ? dm("Beide Clients melden ihre Schritte."):causes.contains("steps_missing") ?
                 dm("Aufgaben kommen an, ihre Schritte nicht. Oft sind die Hooks älter als die App."):dm("Die Erfassung hat Lücken."),fields)]

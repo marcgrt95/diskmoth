@@ -76,6 +76,8 @@ enum HealthProbeTests {
         }
         try expect("ok")
         for (change,undo) in [
+            ("UPDATE hook_events SET toolKey='' WHERE eventID='codex_2_0'","UPDATE hook_events SET toolKey=NULL WHERE eventID='codex_2_0'"),
+            ("UPDATE run_steps SET basis='registration' WHERE stepID='codex_2'","UPDATE run_steps SET basis='hook' WHERE stepID='codex_2'"),
             ("UPDATE hook_events SET seq=2 WHERE eventID='codex_2_2'","UPDATE hook_events SET seq=3 WHERE eventID='codex_2_2'"),
             ("UPDATE hook_events SET rootKey='other' WHERE eventID='codex_2_2'","UPDATE hook_events SET rootKey='root_codex' WHERE eventID='codex_2_2'"),
             ("UPDATE hook_events SET toolKey=NULL WHERE eventID='codex_2_2'","UPDATE hook_events SET toolKey='T_codex_2' WHERE eventID='codex_2_2'"),
@@ -90,6 +92,28 @@ enum HealthProbeTests {
         }
         let edge = try HookCoverage.read(reader,client:"codex",since:now-119,through:now)
         precondition(edge.neutralTurns == 1 && edge.brokenTurns == 0 && !edge.consistent)
+        let split = try HookCoverage.periods(reader,client:"codex",since:now-180,through:now,update:now-119)
+        precondition(split.history.completeTurns == 1 && split.current.neutralTurns == edge.neutralTurns)
+        // An update can fall between any pair of consecutive receipts.
+        for start in [now-118,now-117] {
+            let closed = try HookCoverage.read(reader,client:"codex",since:start,through:now)
+            precondition(closed.neutralTurns == 1 && closed.brokenTurns == 0 && !closed.consistent)
+        }
+        try db.run("UPDATE hook_events SET seq=seq+1 WHERE client='claude'")
+        try db.run("""
+            INSERT INTO hook_events(eventID,client,clientVersion,turnKey,phase,seq,occurredAt,receivedAt,rootKey,
+                                     payloadDigest,sessionID,state,attempts,updatedAt)
+            SELECT 'early','claude',clientVersion,turnKey,phase,1,occurredAt-1,receivedAt-1,rootKey,
+                   'example',sessionID,state,attempts,updatedAt FROM hook_events WHERE eventID='claude_2_0'
+            """)
+        let double = try HookCoverage.read(reader,client:"claude",since:now-119,through:now)
+        precondition(double.neutralTurns == 1 && double.brokenTurns == 0)
+        let full = try HookCoverage.read(reader,client:"claude",since:now-180,through:now)
+        precondition(full.completeTurns == 1 && full.consistent)
+        try db.run("UPDATE hook_events SET seq=6,occurredAt=? WHERE eventID='early'",[String(now-116)])
+        let late = try HookCoverage.read(reader,client:"claude",since:now-180,through:now)
+        precondition(late.brokenTurns == 1 && !late.consistent)
+        try db.run("DELETE FROM hook_events WHERE eventID='early'")
         try db.run("UPDATE hook_events SET turnKey='other' WHERE eventID='codex_2_0'")
         let orphan = try HookCoverage.read(reader,client:"codex",since:now-119,through:now)
         precondition(orphan.brokenTurns == 1 && !orphan.consistent)
@@ -112,6 +136,8 @@ enum HealthProbeTests {
         let open = try HookCoverage.read(reader,client:"codex",since:now-60,through:now)
         precondition(!open.consistent && open.openTurns == 1)
         try HealthFixture.add(db,client:"codex",index:3,phase:2,at:now-28)
+        let crossing = try HookCoverage.read(reader,client:"codex",since:now-29,through:now)
+        precondition(crossing.openTurns == 1 && crossing.brokenTurns == 0 && !crossing.consistent)
         try HealthFixture.add(db,client:"codex",index:3,phase:3,at:now-27)
         try expect("ok")
         try db.run("UPDATE hook_events SET state='recorded' WHERE eventID='codex_2_3'")

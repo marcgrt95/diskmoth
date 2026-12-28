@@ -35,19 +35,19 @@ struct HookWindow: Codable {
     }
 
     func report(_ db: AgentStore, now: Int, queue: [HookDelivery]?) throws -> JSONObject {
-        return try report(db,now:now,backlog:HookBacklog(db,queue:queue),faults:try? HookDelivery.readFaults(db,since:since/86400*86400),known:[:])
+        return try report(db,now:now,backlog:HookBacklog(db,queue:queue),faults:try? HookDelivery.readFaults(db,since:since/86400*86400),hasLog:HookDelivery.hasLog(db),known:[:])
     }
 
     func report(_ db: AgentStore,now: Int,backlog: HookBacklog,faults: [HookDelivery.Fault]?,
-                known: [String:HookCoverage]) throws -> JSONObject {
+                hasLog: Bool,known: [String:HookCoverage],summaries: [String:[[String]]] = [:]) throws -> JSONObject {
         let decreased = (faults ?? []).contains { $0.at/86400 == since/86400 && $0.count < (counts[$0.bucket] ?? 0) }
-        let valid = backlog.valid && faults != nil && HookDelivery.hasLog(db) && !decreased &&
+        let valid = backlog.valid && faults != nil && hasLog && !decreased &&
             since <= now && now-since <= 30*86400
         let faults = (faults ?? []).filter { $0.at >= since }
         let unknown = faults.filter { $0.client == "unknown" }.reduce(0) { $0 + max(0,$1.count - (counts[$1.bucket] ?? 0)) }
         var clients = [JSONObject]()
         for client in ["codex","claude"] {
-            let rows = try db.rows("""
+            let rows = try summaries[client] ?? db.rows("""
                 SELECT state,phase,code,count(*),clientVersion FROM hook_events
                 WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code,clientVersion
                 """,[client,String(since),String(now)])
