@@ -57,6 +57,23 @@ struct SimDevice: Codable, Equatable {
     }
     private static func names(_ path: String) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath:path)) ?? []).sorted() }
 
+    /// Reuse only a recent estimate, never a previous decision or a list of apps.
+    func recentSize(at now: Int) -> Bool {
+        guard let measured = measuredAt else { return false }
+        return measured > now-OwnSize.lifetime && measured <= now
+    }
+
+    func matchesSize(of old: SimDevice, at now: Int) -> Bool {
+        guard let measured = old.measuredAt, measured > 0, measured <= now,
+              let bytes = old.own, bytes >= 0 else { return false }
+        return data == old.data && changed == old.changed && apps == old.apps &&
+            path == old.path && udid == old.udid && runtime == old.runtime
+    }
+
+    func acceptsSize(of old: SimDevice, at now: Int) -> Bool {
+        matchesSize(of:old,at:now) && off == old.off && old.recentSize(at:now)
+    }
+
     /// Seen as a stack with one package, so the same reading serves both.
     var stack: Stack {
         Stack(id:"sim_"+udid,sign:.product,title:name,place:path,members:[.init(path:path,bytes:0,files:0,born:0,changed:changed,folder:true)],
@@ -98,14 +115,21 @@ struct SimReset {
 
     /// Why a device has to wait. Programs count that run in it, that hold its files or that build and test right now.
     static func hold(_ device: SimDevice,_ archive: Archive,_ activity: Activity? = nil) -> String? {
-        let protection = Protection.read(from:archive.folder)
+        hold(device,Protection.read(from:archive.folder),activity)
+    }
+
+    static func building(_ now: Activity) -> Bool {
+        now.isRunning(["xcodebuild","xctest","XCTRunner"]) || now.processes.contains { $0.name.hasSuffix("-Runner") }
+    }
+
+    static func hold(_ device: SimDevice,_ protection: Protection,_ activity: Activity?,build: Bool? = nil) -> String? {
         guard !protection.unreadable else { return "policy_unreadable" }
         if protection.paths.contains(where:{ overlaps($0,device.path) }) ||
             protection.preferences.contains(where:{ $0.effect != "prefer" && $0.matches(device.path,"simulator") }) { return "keep" }
         guard device.off else { return "booted" }
         let now = activity ?? Activity.capture(under:[device.path])
         guard now.processListRead, now.openFilesRead else { return "activity_unknown" }
-        if now.isRunning(["xcodebuild","xctest","XCTRunner"]) || now.processes.contains(where:{ $0.name.hasSuffix("-Runner") }) { return "build_running" }
+        if build ?? building(now) { return "build_running" }
         // Services of the simulator itself look into every device now and then. Programs inside have their files here.
         if !now.users(of:device.path).isEmpty || now.processes.contains(where:{ isUnder(readablePath($0.path),device.path) }) { return "process_open" }
         return nil
@@ -211,31 +235,70 @@ final class SimDesk {
     private func flag(_ on: Bool) { lock.lock(); stopped = on; lock.unlock() }
     func stop() { flag(true) }
 
-    /// State and apps of every device. Own space only where it is missing, older than an hour or no longer fits.
-    func refresh(measure: Bool = false) { flag(false); queue.async { [self] in look(measure) } }
+    /// Restore sizes once for the background preview only. A CLI scan and
+    /// the confirmation path still measure devices independently.
+    private var restored = false
+    func refresh(measure: Bool = false) {
+        flag(false)
+        queue.async { [self] in
+            if !restored {
+                restored = true
+                let saved = archive.small([State.Item].self,Self.name,most:4*mib) ?? []
+                let now = epoch()
+                for item in saved where !item.device.ownPartial && item.device.off &&
+                    item.device.recentSize(at:now) {
+                    sizes[item.device.udid] = item.device
+                }
+            }
+            look(measure)
+        }
+    }
 
     private func look(_ measure: Bool) {
         let devices = SimDevice.all(), now = epoch()
         let activity = devices.contains(where:\.off) ? Activity.capture(under:devices.map(\.path)):nil
-        func fits(_ d: SimDevice) -> SimDevice? { sizes[d.udid].flatMap { $0.data == d.data && $0.changed == d.changed ? $0:nil } }
+        let build = activity.map(SimReset.building)
+        let due = devices.filter { d in
+            guard let old = sizes[d.udid] else { return true }
+            // Retain the last known estimate in memory during remeasurement.
+            if !d.matchesSize(of:old,at:now) { sizes[d.udid] = nil; return true }
+            return !d.acceptsSize(of:old,at:now)
+        }
+
+        // All cards belong to one observation. A progress update changes
+        // sizes only, not the policy or the list of processes.
+        func cards() -> [State.Item] {
+            guard !devices.isEmpty else { return [] }
+            let protection = Protection.read(from:archive.folder)
+            return devices.map { d in
+                .init(device:d,hold:SimReset.hold(d,protection,activity,build:build))
+            }
+        }
+        var snapshot = cards()
         func show() {
-            state.items = devices.map { d in
-                var d = d
-                if let old = fits(d) { d.own = old.own; d.ownUpper = old.ownUpper; d.ownPartial = old.ownPartial; d.measuredAt = old.measuredAt }
-                return .init(device:d,hold:SimReset.hold(d,archive,activity))
+            state.items = snapshot.map { item in
+                var item = item
+                if let old = sizes[item.device.udid] {
+                    item.device.own = old.own; item.device.ownUpper = old.ownUpper
+                    item.device.ownPartial = old.ownPartial; item.device.measuredAt = old.measuredAt
+                }
+                return item
             }.sorted { a,b in (a.device.own ?? 0) == (b.device.own ?? 0) ? a.device.udid < b.device.udid:(a.device.own ?? 0) > (b.device.own ?? 0) }
             changed(state)
         }
+        state.measuring = measure && !due.isEmpty
         show()
-        let due = devices.filter { d in fits(d)?.measuredAt.map { now-$0 >= OwnSize.lifetime } ?? true }
-        if measure, !due.isEmpty {
-            state.measuring = true
-            for var d in due where !halted {
+        if state.measuring {
+            var next = 0.0
+            for var d in due {
+                if halted { break }
                 d.measure { self.halted }
                 if d.own != nil { sizes[d.udid] = d }
-                show()
+                let uptime = ProcessInfo.processInfo.systemUptime
+                if uptime >= next { show(); next = uptime+0.5 }
             }
             state.measuring = false
+            snapshot = cards()
             show()
         }
         archive.keep(state.items,Self.name)

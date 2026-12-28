@@ -126,7 +126,7 @@ private func mountedDevice(at path: String) -> String? {
     }
 }
 
-private struct OpenHandle {
+struct OpenHandle {
     var pid: Int32 = 0
     var process = ""
     var path = ""
@@ -137,36 +137,51 @@ private struct OpenHandle {
     var bytes: Int64 = 0
 }
 
-private func handles(_ data: Data) -> [OpenHandle] {
-    let fields = String(decoding: data, as: UTF8.self).split(separator: "\0")
+/// lsof -F0 separates fields with NUL and records with a newline. A filename
+/// itself can contain newlines. Stream one file at a time instead of retaining
+/// every substring and a second copy of the complete process table.
+func forEachHandle(_ data: Data, _ visit: (OpenHandle) -> Void) {
     var pid: Int32 = 0
     var process = ""
     var current: OpenHandle?
-    var result: [OpenHandle] = []
-    for raw in fields {
-        let field = raw.drop(while: { $0 == "\n" })
-        guard let code = field.first else { continue }
-        let value = String(field.dropFirst())
-        switch code {
-        case "p":
-            if let current { result.append(current) }
-            current = nil
-            pid = Int32(value) ?? 0
-            process = ""
-        case "c": process = value
-        case "f":
-            if let current { result.append(current) }
-            current = OpenHandle(pid: pid, process: process)
-        case "a": current?.access = value
-        case "t": current?.type = value
-        case "D": current?.device = value
-        case "i": current?.inode = value
-        case "s": current?.bytes = Int64(value) ?? 0
-        case "n": current?.path = value
-        default: break
+    data.withUnsafeBytes { raw in
+        let bytes = raw.bindMemory(to:UInt8.self)
+        guard let base = bytes.baseAddress else { return }
+        var start = 0
+        while start < bytes.count {
+            let zero = memchr(base+start,0,bytes.count-start)
+            let end = zero.map { UnsafeRawPointer(base).distance(to:$0) } ?? bytes.count
+            var tag = start
+            start = end+1
+            while tag < end && bytes[tag] == 10 { tag += 1 }
+            guard tag < end else { continue }
+            let value = String(decoding:bytes[(tag+1)..<end],as:UTF8.self)
+            switch bytes[tag] {
+            case UInt8(ascii:"p"):
+                if let current { visit(current) }
+                current = nil
+                pid = Int32(value) ?? 0
+                process = ""
+            case UInt8(ascii:"c"): process = value
+            case UInt8(ascii:"f"):
+                if let current { visit(current) }
+                current = OpenHandle(pid:pid,process:process)
+            case UInt8(ascii:"a"): current?.access = value
+            case UInt8(ascii:"t"): current?.type = value
+            case UInt8(ascii:"D"): current?.device = value
+            case UInt8(ascii:"i"): current?.inode = value
+            case UInt8(ascii:"s"): current?.bytes = Int64(value) ?? 0
+            case UInt8(ascii:"n"): current?.path = value
+            default: break
+            }
         }
     }
-    if let current { result.append(current) }
+    if let current { visit(current) }
+}
+
+private func handles(_ data: Data) -> [OpenHandle] {
+    var result = [OpenHandle]()
+    forEachHandle(data) { result.append($0) }
     return result
 }
 
@@ -426,7 +441,14 @@ struct Activity {
         return Array(Set(pids.compactMap(name)).filter { !$0.isEmpty }.sorted().prefix(3))
     }
 
+    // Stagger simultaneous lsof requests without relying on the preceding
+    // request to finish. Explicit deadlines never wait. Each check must
+    // observe its own processes and files, including after a dialog.
+    private static let observation = NSLock()
+
     static func capture(under roots: [String], deadline: Date? = nil, objects: Bool = false) -> Activity {
+        let gated = !roots.isEmpty && deadline == nil && observation.lock(before:Date().addingTimeInterval(0.35))
+        defer { if gated { observation.unlock() } }
         var activity = Activity()
         let estimate = proc_listallpids(nil, 0)
         if estimate > 0 {
@@ -450,26 +472,28 @@ struct Activity {
               let result = execute("/usr/sbin/lsof", ["-nP", objects ? "-F0pcfatDin":"-F0pcfatn"], timeout:seconds) else { return activity }
         activity.openFilesRead = result.status == 0 && !result.output.isEmpty
         let watched = Set(roots)
+        let ancestors = watched.count < 24 ? Set<Substring>():Set(watched.map { $0[...] })
         func matches(_ path: String) -> Bool {
             if watched.count < 24 { return watched.contains { isUnder(path,$0) } }
             var part = path[...]
             while !part.isEmpty {
-                if watched.contains(String(part)) { return true }
+                if ancestors.contains(part) { return true }
                 guard let separator = part.lastIndex(of:"/") else { break }
                 part = part[..<separator]
             }
             return watched.contains("/")
         }
-        for handle in handles(result.output) where handle.type == "REG" || handle.type == "DIR" {
+        forEachHandle(result.output) { handle in
+            guard handle.type == "REG" || handle.type == "DIR" else { return }
             if objects, handle.type == "REG" {
                 // The object counts even without a path. An entry without an object could be any file.
                 if handle.device.hasPrefix("0x"), let device = UInt32(handle.device.dropFirst(2),radix:16), let inode = UInt64(handle.inode) {
                     activity.holders["\(Int32(bitPattern:device)):\(inode)",default:[]].insert(handle.pid)
                 } else if handle.pid != getpid() { activity.openFilesRead = false }
             }
-            guard handle.path.hasPrefix("/") else { continue }
+            guard handle.path.hasPrefix("/") else { return }
             let path = readablePath(handle.path)
-            guard matches(path) else { continue }
+            guard matches(path) else { return }
             activity.open.append(OpenFile(pid: handle.pid, process: handle.process, path: path,
                                           writing: handle.access == "w" || handle.access == "u"))
         }

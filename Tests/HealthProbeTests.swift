@@ -3,6 +3,41 @@ import Foundation
 /// Called by the synthetic health suite, never against the user's store.
 enum HealthProbeTests {
     static func run() throws {
+        // A dropped record could hide a writer. Keep device, inode, embedded
+        // newline, decomposed accents and the last unterminated field intact.
+        var handles = [OpenHandle]()
+        forEachHandle(Data()) { _ in fatalError() }
+        let stream = "p42\0cA\0\0\nf7\0au\0tREG\0D0xA\0i999\0s3000000000\0n/a\nb\0" +
+            "\nf8\0tDIR\0n/e\u{301}\0\np45\0f9\0tREG\0n/end"
+        forEachHandle(Data(stream.utf8)) { handles.append($0) }
+        precondition(handles.map(\.pid) == [42,42,45] && handles.map(\.process) == ["A","A",""])
+        precondition(handles.map(\.path) == ["/a\nb","/é","/end"] && handles[1].type == "DIR")
+        precondition(handles[0].device == "0xA" && handles[0].inode == "999" && handles[0].access == "u")
+        precondition(handles[0].bytes == 3_000_000_000 && handles[1].bytes == 0 && handles[2].inode.isEmpty)
+        let expired = Activity.capture(under:[scanRoot],deadline:.distantPast,objects:true)
+        precondition(!expired.openFilesRead && expired.processes.contains { $0.pid == getpid() })
+        func device(_ inode: UInt64 = 10, changed: Int = 100, off: Bool = true) -> SimDevice {
+            SimDevice(udid:"id",name:"Test",runtime:"iOS",path:scanRoot,off:off,apps:[],changed:changed,data:inode)
+        }
+        var previous = device()
+        previous.own = 4096; previous.measuredAt = 120
+        precondition(device().acceptsSize(of:previous,at:120+OwnSize.lifetime-1))
+        precondition(!device().acceptsSize(of:previous,at:120+OwnSize.lifetime))
+        precondition(device().matchesSize(of:previous,at:120+OwnSize.lifetime))
+        precondition(!device(20).matchesSize(of:previous,at:121))
+        precondition(!device().acceptsSize(of:previous,at:119))
+        precondition(!device(20).acceptsSize(of:previous,at:121))
+        precondition(!device(changed:200).acceptsSize(of:previous,at:121))
+        precondition(!device(off:false).acceptsSize(of:previous,at:121))
+        var policy = Protection()
+        let quiet = Activity(processListRead:true,openFilesRead:true)
+        precondition(SimReset.hold(device(),policy,quiet) == nil)
+        precondition(SimReset.hold(device(),policy,Activity()) == "activity_unknown")
+        precondition(SimReset.hold(device(),policy,quiet,build:true) == "build_running")
+        policy.paths = [scanRoot]
+        precondition(SimReset.hold(device(),policy,quiet) == "keep")
+        policy.unreadable = true
+        precondition(SimReset.hold(device(),policy,quiet) == "policy_unreadable")
         host()
         let root = ProjectRoot(scanRoot + "/Worktrees/Probe/test")!
         let peer = ProjectRoot(scanRoot + "/Worktrees/Probe/peer")!

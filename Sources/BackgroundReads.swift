@@ -19,7 +19,10 @@ final class BackgroundReads: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let start = max(now,next)
-        next = start + Double(bytes)/Double(rate(at:start) * Self.block)
+        // An alias probe asks for only 16 bytes but opens a file and can
+        // fault an entire page. Bound the number of these operations too.
+        let charge = max(bytes,16 * 1024)
+        next = start + Double(charge)/Double(rate(at:start) * Self.block)
         return start-now
     }
 

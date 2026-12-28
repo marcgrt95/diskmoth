@@ -688,11 +688,18 @@ struct MergeTests {
         // Two and its clone share everything. Only the lone copy brings a proven gain.
         expect(found.items.map(\.target.path) == [one],"\(found.items.map(\.target.path))")
         expect(found.bytes == private_size(one))
-        let before = service.capacityReading()!
+        // A parallel build can release more than the entire fixture.
+        // Count only private blocks of these three paths, and verify all
+        // payloads. The monitor still observes free space on the container.
+        let paths = [one,two,beta+"/build/clone.bin"]
+        let before = paths.map { private_size($0) }
+        expect(before == [Int64(size),0,0],"\(before)")
         let report = try merge()!
         expect(report.completed == 1 && report.bytes == Int64(size),"\(report.bytes)")
-        // The container also carries foreign writes, so only the order of magnitude is checked.
-        expect(service.capacityReading()!-before < 4*Int64(size))
+        let after = paths.map { private_size($0) }
+        expect(after == [0,0,0] && before.reduce(0,+)-after.reduce(0,+) == report.bytes,"\(before) -> \(after)")
+        for path in paths { try expect(try same(path,data),path) }
+        expect(report.before != nil && report.after != nil)
         try expect(try package().items.isEmpty)
         // A copy with a small own part stays below the threshold.
         let h = FileHandle(forUpdatingAtPath:one)!
