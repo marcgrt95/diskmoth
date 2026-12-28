@@ -66,6 +66,7 @@ struct StackChecks: Codable {
     var version = 1
     let scanAt: Int
     var items = [StackCheck]()
+    var generation: String? = nil
 }
 
 /// An agent may point at a package. The app shows the wish, a person opens the dialog.
@@ -217,6 +218,12 @@ final class StackDesk {
         var asking = 0
         /// The dialog is open.
         var open = false
+
+        mutating func invalidatePreview() {
+            evidence = nil; items = []; more = 0; unseen = nil
+            gain = 0; later = 0; ready = 0; checkedAt = nil; wish = nil
+            bytes = 0; own = 0; state = "index_missing"
+        }
     }
     enum Mode { case now, later }
 
@@ -231,6 +238,7 @@ final class StackDesk {
     /// Looking into folders takes seconds, so no list waits behind it.
     private let deep = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.contents",qos:.userInitiated, autoreleaseFrequency: .workItem)
     private let front = NSLock()
+    private var frontGeneration: String?
     private var last = State(), looking = Set<String>(), details = [String:Details](), worths = [String:Worth](), round = 0
     /// A comparison of contents can take a minute. The next choice ends it, a deletion interrupts it: a file the app
     /// itself holds open would look like one in use.
@@ -246,6 +254,7 @@ final class StackDesk {
     private var state = State()
     private var opened = Set<String>()
     private var index: StackIndex?
+    private var indexStamp: String?
     private var checks = [String:[Int:StackCheck]]()
     private var sizes = [String:OwnSize]()
     private var skips = [String:StackSkip]()
@@ -284,6 +293,10 @@ final class StackDesk {
     /// Only with `front` held.
     private func dressed() -> State {
         var state = last
+        guard let proof = state.evidence, let generation = proof.generation,
+              proof.indexStamp != nil, proof.indexStamp == StackEvidence.indexStamp(archive),
+              proof.scanStamp == StackEvidence.scanStamp(archive,at:proof.scanAt),
+              generation == frontGeneration else { state.invalidatePreview(); return state }
         for i in state.items.indices where looking.contains(state.items[i].id) {
             let id = state.items[i].id
             state.items[i].worth = worths[id]?.value
@@ -304,11 +317,14 @@ final class StackDesk {
             guard round == self.round, looking.contains(id) else { return }
             change(); output(dressed())
         }
-        let rules = StackRules.read(archive), stacks = (archive.stacks()?.stacks ?? []).filter { ids.contains($0.id) }
+        guard let index = archive.stacks(), StackEvidence.current(index,in:archive) else { return }
+        front.lock(); let matching = frontGeneration == index.generation; front.unlock()
+        guard matching else { return }
+        let rules = StackRules.read(archive), stacks = index.stacks.filter { ids.contains($0.id) }
         guard !stacks.isEmpty else { return }
-        let known = rules.unreadable ? []:archive.stackChecks()?.items ?? []
+        let known = rules.unreadable ? [:]:StackEvidence.accepted(archive,index:index)
         for stack in stacks where wanted(stack.id) {
-            let keep = rules.amount(stack.id), d = Self.details(stack,known.first { $0.stackID == stack.id && $0.keep == keep },keep)
+            let keep = rules.amount(stack.id), d = Self.details(stack,known[stack.id]?[keep],keep)
             put(stack.id) { details[stack.id] = d }
         }
         deep.async { [self] in for stack in stacks where stack.sign == .pile || stack.sign == .product {
@@ -324,7 +340,7 @@ final class StackDesk {
     }
     /// After a scan or a deletion nothing older may speak for an open card.
     private func relook() {
-        front.lock(); round += 1; worths = [:]; details = [:]; loss = nil; let ids = Array(looking); front.unlock()
+        front.lock(); round += 1; frontGeneration = index?.generation; last.invalidatePreview(); worths = [:]; details = [:]; loss = nil; gone = nil; let ids = Array(looking); front.unlock()
         weigh()
         if !ids.isEmpty { side.async { [self] in prepare(ids) } }
     }
@@ -380,7 +396,8 @@ final class StackDesk {
         }
         front.lock(); defer { front.unlock() }
         // A film on show would be a file in use.
-        guard holds == 0 else { return nil }
+        guard holds == 0, let proof = last.evidence, proof.indexStamp == StackEvidence.indexStamp(archive),
+              proof.scanStamp == StackEvidence.scanStamp(archive,at:proof.scanAt) else { return nil }
         let list = !looking.contains(id) ? []:path == nil ? worths[id]?.value.largest ?? []:loss?.id == id ? loss?.value.files.filter(\.look).map(\.path) ?? []:[]
         if let path, !list.contains(path) { return nil }
         let ready = list.filter(there), at = path == nil ? 0:ready.firstIndex(of:path!)
@@ -436,20 +453,35 @@ final class StackDesk {
 
     /// Judges the stacks of the current scan, largest first. A stop keeps what is known so far.
     /// The first check after a scan also turns its arrivals into stacks.
-    func check(_ scan: Scan? = nil) {
+    private func adopt(_ candidate: StackIndex?) {
+        let stamp = StackEvidence.indexStamp(archive)
+        let candidate = candidate.flatMap { value in
+            stamp != nil && archive.stacks()?.generation == value.generation && StackEvidence.current(value,in:archive) ? value:nil
+        }
+        indexStamp = stamp
+        let changed = index?.generation != candidate?.generation || index?.scanStamp != candidate?.scanStamp
+        index = candidate
+        checks = [:]
+        if changed { state.invalidatePreview(); relook() }
+        sizes = archive.ownSizes().matching(candidate?.stacks ?? [])
+        if let candidate { checks = StackEvidence.accepted(archive,index:candidate) }
+    }
+
+    func check(_ scan: Scan? = nil,expectedStamp: String? = nil) {
         flag { stopCheck = false }
         queue.async { [self] in
             unfinished = false
-            if let scan, scan.arrivals != nil, archive.stacks()?.scanAt != scan.at,
-               let fresh = StackIndex.build(scan,archive:archive,previous:archive.stacks(),running:{ self.read { !self.stopCheck } }), read({ !stopCheck }) {
+            let previous = archive.stacks()
+            if let scan {
+                guard let expectedStamp, archive.scans().last == scan.at, StackEvidence.scanStamp(archive,at:scan.at) == expectedStamp else { return }
+            }
+            if let scan, scan.arrivals != nil, previous.map({ !StackEvidence.matches($0,latest:scan.at,stamp:expectedStamp) }) ?? true,
+               let fresh = StackIndex.build(scan,archive:archive,previous:previous,expectedStamp:expectedStamp,running:{ self.read { !self.stopCheck } }),
+               read({ !stopCheck }), StackEvidence.current(fresh,in:archive) {
                 do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = dm("Die Stapel konnten nicht gespeichert werden.") }
             }
             lastLocks = nil
-            let before = index?.scanAt
-            index = archive.stacks()
-            if index?.scanAt != before { relook() }
-            sizes = archive.ownSizes().matching(index?.stacks ?? [])
-            if let saved = archive.stackChecks() { checks = Dictionary(grouping:saved.items,by:\.stackID).mapValues { Dictionary($0.map { ($0.keep,$0) },uniquingKeysWith:{ a,_ in a }) } }
+            adopt(archive.stacks().flatMap { StackEvidence.current($0,in:archive) ? $0:nil })
             render()
             guard let index else { return }
             var rules = StackRules.read(archive)
@@ -505,9 +537,12 @@ final class StackDesk {
     }
 
     private func judge(_ stack: Stack) {
+        guard let index, indexStamp == StackEvidence.indexStamp(archive),
+              index.scanStamp == StackEvidence.scanStamp(archive,at:index.scanAt) else { unfinished = true; return }
         guard !StackRules.read(archive).unreadable else { checks[stack.id] = nil; return }
+        checks[stack.id] = nil
         state.checking = stack.id
-        changed(state)
+        render()
         do {
             let allowance = BackgroundReads.Allowance()
             defer { if allowance.exceeded { unfinished = true } }
@@ -556,7 +591,10 @@ final class StackDesk {
     }
 
     private func store(_ index: StackIndex) {
-        try? archive.save(StackChecks(scanAt:index.scanAt,items:index.stacks.flatMap { (checks[$0.id] ?? [:]).sorted { $0.key < $1.key }.map(\.value) }))
+        guard self.index?.generation == index.generation, StackEvidence.current(index,in:archive),
+              archive.stacks()?.generation == index.generation else { return }
+        let rows = index.stacks.flatMap { (checks[$0.id] ?? [:]).sorted { $0.key < $1.key }.map(\.value) }
+        try? archive.save(StackChecks(scanAt:index.scanAt,items:rows,generation:index.generation))
     }
 
     private func look(_ stack: Stack) {
@@ -635,6 +673,7 @@ final class StackDesk {
         guard read({ if refreshQueued { return false }; refreshQueued = true; return true }) else { return }
         queue.async { [self] in
             flag { refreshQueued = false }
+            if index == nil || indexStamp != StackEvidence.indexStamp(archive) || index?.scanStamp != index.flatMap({ StackEvidence.scanStamp(archive,at:$0.scanAt) }) { adopt(archive.stacks()) }
             render()
         }
     }
@@ -918,7 +957,8 @@ final class StackDesk {
     private func render() {
         defer { changed(state) }
         state.evidence = nil
-        guard let index = index ?? archive.stacks() else { state.state = "index_missing"; state.items = []; return }
+        if index == nil, let saved = archive.stacks(), StackEvidence.current(saved,in:archive) { adopt(saved) }
+        guard let index, indexStamp != nil, indexStamp == StackEvidence.indexStamp(archive), index.scanStamp == StackEvidence.scanStamp(archive,at:index.scanAt) else { state.invalidatePreview(); return }
         let rules = StackRules.read(archive), now = epoch()
         let list = ordered(index.stacks)
         skips = StackSkip.all(archive)
@@ -932,6 +972,10 @@ final class StackDesk {
         if !rules.unreadable {
             state.evidence = .piles(ready.filter { skips[$0.stackID] == nil },scanAt:index.scanAt)
         }
+        if state.evidence == nil { state.evidence = .init(scanAt:index.scanAt,measured:false) }
+        state.evidence?.generation = index.generation
+        state.evidence?.indexStamp = indexStamp
+        state.evidence?.scanStamp = index.scanStamp
         state.gain = rules.unreadable ? 0:ready.reduce(0) { $0+$1.gain }
         state.ready = rules.unreadable ? 0:ready.count
         let promised = Set(watch.states.filter { [.waiting,.running].contains($0.phase) }.map(\.stackID))
@@ -940,7 +984,9 @@ final class StackDesk {
         state.unresolved = (try? StackRun.unresolved(AgentStore(archive.folder),archive:archive)) ?? state.unresolved
         state.checkedAt = live.compactMap { checks[$0.id]?[rules.amount($0.id)]?.at }.min()
         state.state = live.isEmpty ? "empty":state.ready > 0 ? "ready":live.contains { checks[$0.id] == nil && skips[$0.id] == nil } ? "open":"waiting"
-        state.wish = StackWish.read(archive,now:now).flatMap { wish in live.contains { $0.id == wish.stackID } ? wish:nil }
+        state.wish = StackWish.read(archive,now:now).flatMap { wish in !rules.unreadable && skips[wish.stackID] == nil && live.contains {
+            $0.id == wish.stackID && ($0.sign == .checkpoint && wish.packageID == $0.id || checks[$0.id]?[rules.amount($0.id)]?.packageID == wish.packageID)
+        } ? wish:nil }
         state.rulesLost = rules.unreadable
     }
 
@@ -955,7 +1001,7 @@ final class StackDesk {
             item.fresh = size.fresh; item.freshUpper = size.freshUpper
         }
         item.latest = stack.sign == .product ? nil:stack.members.first.map { Self.name($0.path,stack) }
-        let known = rules.unreadable ? [:]:checks[stack.id] ?? [:], check = known[keep]
+        let known = rules.unreadable || item.skipped != nil || item.silent ? [:]:checks[stack.id] ?? [:], check = known[keep]
         if let check {
             item.gain = check.gain; item.possible = check.possible; item.units = check.units.count; item.packageID = check.packageID; item.checkedAt = check.at
             item.proofs = check.proofs; item.held = Array(check.held.prefix(6))

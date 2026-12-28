@@ -18,9 +18,13 @@ struct StackOffer {
     static func read(_ v: StorageView,db: AgentStore,excluding projects: Set<String> = []) throws -> StackOffer {
         var offer = StackOffer()
         let rules = StackRules.read(v.archive)
-        guard !rules.unreadable, let checks = v.archive.stackChecks(), let index = v.archive.stacks() else { return offer }
+        guard !rules.unreadable, let index = v.archive.stacks() else { return offer }
         let stacks = Dictionary(index.stacks.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
-        let list = checks.items.filter { stacks[$0.stackID] != nil && $0.keep == rules.amount($0.stackID) && !rules.silent.contains($0.stackID) }
+        let checks = StackEvidence.accepted(v.archive,index:index), skips = StackSkip.all(v.archive)
+        let list = index.stacks.compactMap { stack -> StackCheck? in
+            guard skips[stack.id] == nil, !rules.silent.contains(stack.id) else { return nil }
+            return checks[stack.id]?[rules.amount(stack.id)]
+        }
         guard !list.isEmpty else { return offer }
         let map = projects.isEmpty ? [:]:try SearchHistory.projectMap(db)
         func out(_ path: String) -> Bool { !projects.isEmpty && (ProjectRoot(path) == nil || SearchHistory.excluded(path,projects,map,db)) }

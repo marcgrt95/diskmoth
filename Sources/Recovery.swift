@@ -17,6 +17,10 @@ struct Recovery: Codable {
         }
         let scanAt: Int
         var groups = [Group]()
+        var scanStamp: String?
+        var indexStamp: String?
+        var generation: String?
+        var measured = true
         enum CodingKeys: String, CodingKey { case scanAt }
 
         static func files(_ package: MergePackage?, scanAt: Int?) -> Evidence? {
@@ -54,7 +58,7 @@ struct Recovery: Codable {
             for option in options { occupied.insert(option.path) }
         }
         func contribution(_ source: Evidence?, isMerge: Bool) -> Int64? {
-            guard let source, source.scanAt == scanAt else { return nil }
+            guard let source, source.measured, source.scanAt == scanAt else { return nil }
             guard source.groups.isEmpty || source.groups.contains(where:{ $0.revision == protection.policyRevision })
             else { return nil }
             var sum: Int64 = 0

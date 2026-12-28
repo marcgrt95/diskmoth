@@ -27,6 +27,7 @@ enum StackReport {
         let rules: StackRules
         let scanAt: Int
         let current: Bool
+        let generation: String?
         /// At least this much lies where nobody can look for stacks.
         let unseen: Int64?
     }
@@ -34,14 +35,17 @@ enum StackReport {
     private static func source(_ archive: Archive) -> Source? {
         guard let index = archive.stacks() else { return nil }
         let rules = StackRules.read(archive), saved = archive.stackChecks(), sizes = archive.ownSizes().matching(index.stacks), skips = StackSkip.all(archive)
+        let latest = archive.scans().last, stamp = StackEvidence.scanStamp(archive,at:index.scanAt)
+        let valid = StackEvidence.matches(index,latest:latest,stamp:stamp) && saved?.generation == index.generation && saved?.scanAt == index.scanAt
+        let accepted = StackEvidence.accepted(saved,index:index,latest:latest,stamp:stamp,now:epoch())
         var checks = [String:StackCheck]()
-        for c in saved?.items ?? [] where c.keep == rules.amount(c.stackID) && skips[c.stackID] == nil && !c.units.contains(where:{ $0.proof == .chosen }) { checks[c.stackID] = c }
+        for (id,values) in accepted where skips[id] == nil && !rules.silent.contains(id) { checks[id] = values[rules.amount(id)] }
         let list = index.stacks.map { stack in (stack:stack,check:rules.unreadable ? nil:checks[stack.id],silent:rules.silent.contains(stack.id)) }.sorted {
             let a = $0.silent ? -1:$0.check?.gain ?? 0, b = $1.silent ? -1:$1.check?.gain ?? 0
             let x = sizes[$0.stack.id]?.bytes ?? $0.stack.weight, y = sizes[$1.stack.id]?.bytes ?? $1.stack.weight
             return a != b ? a > b:x != y ? x > y:$0.stack.id < $1.stack.id
         }
-        return Source(stacks:list,sizes:sizes,skips:skips,rules:rules,scanAt:index.scanAt,current:saved?.scanAt == index.scanAt,unseen:index.unseen)
+        return Source(stacks:list,sizes:sizes,skips:skips,rules:rules,scanAt:index.scanAt,current:valid,generation:index.generation,unseen:index.unseen)
     }
 
     static func brief(_ archive: Archive) -> StackBrief {
@@ -50,6 +54,12 @@ enum StackReport {
 
     static func summary(_ archive: Archive) -> (brief: StackBrief, evidence: Recovery.Evidence?) {
         guard let s = source(archive) else { return (StackBrief(),nil) }
+        return summary(s)
+    }
+
+    private static func brief(_ s: Source) -> StackBrief { summary(s).brief }
+
+    private static func summary(_ s: Source) -> (brief: StackBrief,evidence: Recovery.Evidence?) {
         let live = s.stacks.filter { !$0.silent }, ready = live.filter { $0.check?.packageID != nil }
         let grown = live.compactMap { item in s.sizes[item.stack.id].map { (stack:item.stack,bytes:$0.fresh,upper:$0.freshUpper) } }
             .filter { $0.bytes >= StackRules.alarm }.max { $0.bytes < $1.bytes }
@@ -103,12 +113,22 @@ enum StackReport {
         return row
     }
 
+    private static func binding(_ s: Source,_ db: AgentStore) -> String {
+        var fields = [db.archiveID,String(s.scanAt),s.generation ?? "",String(s.current),String(s.rules.unreadable)]
+        for id in s.rules.keep.keys.sorted() { fields += ["keep",id,String(s.rules.amount(id))] }
+        for id in s.rules.silent.sorted() { fields += ["silent",id] }
+        for id in s.skips.keys.sorted() { fields += ["skip",id,String(s.skips[id]!.at)] }
+        for row in s.stacks { fields += [row.stack.id,row.check?.packageID ?? ""] }
+        return digest(fields)
+    }
+
     static func read(_ db: AgentStore,_ args: AgentRequest,archive: Archive) throws -> AgentResponse {
         guard let s = source(archive) else {
             return AgentResponse(["total":0,"items":[],"nextPage":NSNull(),
                 "decision":Decision.make("stacks",nil,"index_missing","index_missing",dm("Die Suche nach Stapeln läuft mit dem nächsten Vollscan."),["trigger":"next_scan"])])
         }
-        let binding = digest([db.archiveID,String(s.scanAt)]+s.stacks.map { $0.stack.id+($0.check?.packageID ?? "") })
+        let binding = binding(s,db)
+        let b = brief(s)
         let warnings = s.current ? []:["checks_outdated"]
         if let id = args.id {
             guard let found = s.stacks.first(where:{ $0.stack.id == id || $0.check?.packageID == id }) else {
@@ -131,7 +151,6 @@ enum StackReport {
         var count = min(args.limit ?? 5,10)
         while true {
             var body = try overview(s,start:args.page,limit:count,binding:binding,token:LocalToken(db.secret))
-            let b = brief(archive)
             let text: String
             switch b.state {
             case "ready": text = dm("Mit storage_stack_dialog und packageID legst du das Paket zur Prüfung vor. Nur der Nutzer kann es in DiskMoth bestätigen.")
@@ -169,6 +188,11 @@ enum StackReport {
         }
         guard try db.connected(archive) else { throw AgentError.noApp }
         if let open = StackWish.read(archive,now:now), open.packageID != id { throw AgentError("busy",dm("In DiskMoth wartet bereits ein anderer Vorschlag auf Bestätigung."),4) }
+        guard let fresh = source(archive), binding(fresh,db) == binding(s,db),
+              fresh.stacks.contains(where:{ $0.stack.id == found.stack.id && !$0.silent &&
+                  ($0.check?.packageID == id || $0.stack.id == id && $0.stack.sign == .checkpoint) }) else {
+            throw AgentError("stale",dm("Dieses Paket gibt es nicht mehr. Übersicht neu lesen."),4,"stacks")
+        }
         guard commit() else { throw AgentError.timeout }
         try StackWish(stackID:found.stack.id,packageID:id,source:["MCP","CLI"].contains(client) ? dm("Ein Agent"):String(client.components(separatedBy:" · ")[0].prefix(40)),at:now).save(archive)
         try db.signal()

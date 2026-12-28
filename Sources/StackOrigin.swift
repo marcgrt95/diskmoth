@@ -42,15 +42,15 @@ struct StackOrigin: Codable, Equatable {
 /// What a finished task leaves behind in stacks of its project. Reads the last check, measures nothing.
 enum StackAftermath {
     static func read(_ root: String,archive: Archive) -> JSONObject? {
-        guard let index = archive.stacks(), let saved = archive.stackChecks() else { return nil }
+        guard let index = archive.stacks() else { return nil }
         let rules = StackRules.read(archive)
         guard !rules.unreadable else { return nil }
         let near = index.stacks.filter { s in
             !rules.silent.contains(s.id) && (s.sign == .product ? s.members.contains { isUnder($0.path,root) }:isUnder(s.place,root))
         }
-        let checks = Dictionary(saved.items.filter { $0.keep == rules.amount($0.stackID) }.map { ($0.stackID,$0) },uniquingKeysWith:{ a,_ in a })
+        let checks = StackEvidence.accepted(archive,index:index), skips = StackSkip.all(archive)
         let rows = near.compactMap { s -> (Int64,JSONObject)? in
-            guard let c = checks[s.id], c.gain+c.laterGain > 0 else { return nil }
+            guard skips[s.id] == nil, let c = checks[s.id]?[rules.amount(s.id)], c.gain+c.laterGain > 0 else { return nil }
             var row: JSONObject = ["stackID":s.id,"title":String(s.title.prefix(48)),"count":s.count,"occupiedBytes":s.bytes,
                                    "readyBytes":c.gain,"readyCount":c.units.count,"waitingBytes":c.laterGain,"waitingCount":c.waits.count,"keepNewest":c.keep]
             row["packageID"] = nullable(c.packageID)
