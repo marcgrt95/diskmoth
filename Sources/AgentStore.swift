@@ -221,9 +221,29 @@ final class AgentStore {
             try run("PRAGMA synchronous=FULL")
             try run("PRAGMA wal_autocheckpoint=256")
             try run("PRAGMA journal_size_limit=1048576")
-            guard let pageSize = Int(try scalar("PRAGMA page_size") ?? ""), pageSize > 0 else { throw Self.unavailable }
-            try run("PRAGMA max_page_count=\(64 * 1024 * 1024 / pageSize)")
+            guard let size = Int64(try scalar("PRAGMA page_size") ?? ""),
+                  let pages = Int64(try scalar("PRAGMA page_count") ?? "") else { throw Self.unavailable }
+            let target = try Self.pageLimit(pageSize:size, pages:pages, free:capacity(at:directory.path)?.free)
+            guard let actual = Int64(try scalar("PRAGMA max_page_count=\(target)") ?? "") else { throw Self.unavailable }
+            if actual != target {
+                guard actual > target, let latest = Int64(try scalar("PRAGMA page_count") ?? ""),
+                      latest >= actual else { throw Self.unavailable }
+            }
         }
+    }
+
+    /// The freelist already belongs to the main file. Never shrink a populated store.
+    static func pageLimit(pageSize: Int64, pages: Int64, free: Int64?) throws -> Int64 {
+        guard (512...65536).contains(pageSize), pageSize.nonzeroBitCount == 1, pages >= 0,
+              pages <= Int64.max / pageSize else { throw AgentError.store }
+        let base = 64 * 1048576 / pageSize
+        let cap = base * 4
+        // Even below the normal reserve, a receipt or a cleanup journal may
+        // need another page. Preserve at least 256 MiB of filesystem headroom.
+        let space = max(0,free ?? 0)
+        let emergency = min(4194304,max(0,space - 268435456))
+        let growth = max(emergency,space - 2147483648) / pageSize
+        return max(pages,base,min(cap,min(pages,cap) + min(growth,cap)))
     }
 
     deinit { sqlite3_close_v2(db) }
@@ -249,25 +269,32 @@ final class AgentStore {
     }
 
     func rows(_ sql: String, _ args: [String?] = []) throws -> [[String]] {
+        try withStatement(sql) { execute in try execute(args) }
+    }
+
+    func withStatement<T>(_ sql: String, _ body: (_ execute: ([String?]) throws -> [[String]]) throws -> T) throws -> T {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw failure() }
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_bind_parameter_count(statement) == Int32(args.count) else { throw AgentError.store }
-        for (i, arg) in args.enumerated() {
-            let index = Int32(i + 1)
-            let rc = arg.map { sqlite3_bind_text(statement, index, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
-                ?? sqlite3_bind_null(statement, index)
-            guard rc == SQLITE_OK else { throw failure() }
-        }
-        var result: [[String]] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_DONE: return result
-            case SQLITE_ROW:
-                result.append((0..<sqlite3_column_count(statement)).map {
-                    sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
-                })
-            default: throw failure()
+        return try body { args in
+            guard sqlite3_reset(statement) == SQLITE_OK, sqlite3_clear_bindings(statement) == SQLITE_OK else { throw failure() }
+            guard sqlite3_bind_parameter_count(statement) == Int32(args.count) else { throw AgentError.store }
+            for (i, arg) in args.enumerated() {
+                let index = Int32(i + 1)
+                let rc = arg.map { sqlite3_bind_text(statement, index, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+                    ?? sqlite3_bind_null(statement, index)
+                guard rc == SQLITE_OK else { throw failure() }
+            }
+            var result: [[String]] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return result
+                case SQLITE_ROW:
+                    result.append((0..<sqlite3_column_count(statement)).map {
+                        sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
+                    })
+                default: throw failure()
+                }
             }
         }
     }

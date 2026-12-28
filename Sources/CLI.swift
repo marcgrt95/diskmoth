@@ -44,7 +44,7 @@ private func parseTime(_ text: String, now: Int) -> Int? {
     let shortDates = text.contains("/") ? ["MM/dd HH:mm"] : ["dd.MM. HH:mm"]
     for pattern in ["yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm"] + shortDates {
         formatter.dateFormat = pattern
-        formatter.defaultDate = Date(timeIntervalSince1970: TimeInterval(now))
+        formatter.defaultDate = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(now)))
         if let date = formatter.date(from: text) { return epoch(date) }
     }
     formatter.dateFormat = "HH:mm"
@@ -647,7 +647,8 @@ func runCommandLine(_ args: [String]) -> Bool {
             var scan = try inventory(options)
             Inspection.complete(&scan,archive:archive)
             if scanRoot == dataRoot { scan.system = readSystem() }
-            if try !archive.save(scan) {
+            var stamp: String?
+            if try !archive.save(scan,didStore:{ stamp = $0 }) {
                 fputs(dm("Messung gespeichert. Projektbestand konnte nicht gespeichert werden.\n"),stderr)
             }
             rememberBlocked(scan, archive: archive, retry: options.retry)
@@ -662,7 +663,7 @@ func runCommandLine(_ args: [String]) -> Bool {
                 if let twins { try archive.save(twins) }
                 else { fputs(dm("Der Vergleich gleicher Dateien ist offen. Der nächste Vollscan holt ihn nach.\n"),stderr) }
             }
-            if let index = StackIndex.build(scan,archive:archive,previous:archive.stacks()) {
+            if let stamp, let index = StackIndex.build(scan,archive:archive,previous:archive.stacks(),expectedStamp:stamp), StackEvidence.current(index,in:archive) {
                 try archive.save(index)
                 let until = Date().addingTimeInterval(300), silent = StackRules.read(archive).silent
                 var sizes = [String:OwnSize]()
@@ -674,7 +675,9 @@ func runCommandLine(_ args: [String]) -> Bool {
                     let list = Date() < until ? try? StackDesk.judge(stack,archive:archive,cancelled:{ Date() > until }):nil
                     return (list ?? [:]).sorted { $0.key < $1.key }.map(\.value)
                 }
-                try archive.save(StackChecks(scanAt:scan.at,items:checks))
+                if StackEvidence.current(index,in:archive), archive.stacks()?.generation == index.generation {
+                    try archive.save(StackChecks(scanAt:scan.at,items:checks,generation:index.generation))
+                }
             }
             SimDesk(archive) { _ in }.complete()
             print(dm("Vollscan \(clock(scan.at, day: true)): \(format(scan.visible)) belegt in \(scan.files) Dateien, \(scan.at - scan.from) s, \(scan.accessDeniedCount) Pfade nicht lesbar\(scan.incomplete ? dm(", unvollständig") : "")."))

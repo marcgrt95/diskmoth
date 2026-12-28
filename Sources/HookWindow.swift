@@ -28,20 +28,26 @@ struct HookWindow: Codable {
     // Only the monitor holding the app lock creates an epoch. A CLI call cannot reset it.
     static func begin(_ db: AgentStore, now: Int) {
         guard read(db) == nil else { return }
-        let faults = HookDelivery.faults(db,since:now-30*86400)
+        guard let faults = try? HookDelivery.readFaults(db,since:now-30*86400) else { return }
         let counts = Dictionary(faults.map { ($0.bucket,$0.count) },uniquingKeysWith:max)
         let value = Self(build:AgentStore.build,archive:db.archiveID,since:now,counts:counts)
         try? JSONEncoder().encode(value).write(to:file(db),options:.atomic)
     }
 
     func report(_ db: AgentStore, now: Int, queue: [HookDelivery]?) throws -> JSONObject {
-        guard since <= now else { return ["state":"unknown"] }
-        let faults = HookDelivery.faults(db,since:since)
-        let valid = queue != nil && HookDelivery.hasLog(db)
+        return try report(db,now:now,backlog:HookBacklog(db,queue:queue),faults:try? HookDelivery.readFaults(db,since:since/86400*86400),hasLog:HookDelivery.hasLog(db),known:[:])
+    }
+
+    func report(_ db: AgentStore,now: Int,backlog: HookBacklog,faults: [HookDelivery.Fault]?,
+                hasLog: Bool,known: [String:HookCoverage],summaries: [String:[[String]]] = [:]) throws -> JSONObject {
+        let decreased = (faults ?? []).contains { $0.at/86400 == since/86400 && $0.count < (counts[$0.bucket] ?? 0) }
+        let valid = backlog.valid && faults != nil && hasLog && !decreased &&
+            since <= now && now-since <= 30*86400
+        let faults = (faults ?? []).filter { $0.at >= since }
         let unknown = faults.filter { $0.client == "unknown" }.reduce(0) { $0 + max(0,$1.count - (counts[$1.bucket] ?? 0)) }
         var clients = [JSONObject]()
         for client in ["codex","claude"] {
-            let rows = try db.rows("""
+            let rows = try summaries[client] ?? db.rows("""
                 SELECT state,phase,code,count(*),clientVersion FROM hook_events
                 WHERE client=? AND occurredAt BETWEEN ? AND ? GROUP BY state,phase,code,clientVersion
                 """,[client,String(since),String(now)])
@@ -58,7 +64,7 @@ struct HookWindow: Codable {
                     let modern = row[4] == "3.0.r51" || row[4].hasPrefix("3.0.r51.")
                     if row[4].contains(".links") { withLinks += n }
                     if modern { current += n } else { legacy += n }
-                    if row[2] == "baseline_missing" {
+                    if row[0] == "acknowledged", row[2] == "baseline_missing" {
                         let reason = (modern || row[4].hasPrefix("3.0.r48.")) ? String(row[4].split(separator:".").last ?? "unknown") : "legacy"
                         reasons[["input","index","identity","transport"].contains(reason) ? reason:"unknown",default:0] += n
                     }
@@ -68,31 +74,25 @@ struct HookWindow: Codable {
                     ack += n
                     phases.insert(row[1])
                     if !row[2].isEmpty { partial += n }
-                    if row[2] == "baseline_missing" { baselineMissing += n }
+                    if row[0] == "acknowledged", row[2] == "baseline_missing" { baselineMissing += n }
                 case "failed": errors += n
                 case "ambiguous": partial += n
                 default: pending += n
                 }
             }
-            for item in queue ?? [] where item.client == client && (since...now).contains(item.occurredAt) {
-                if try db.scalar("SELECT 1 FROM hook_events WHERE eventID=?",[item.eventID]) == nil {
-                    pending += 1; total += 1
-                }
+            for item in backlog.missing where item.client == client && item.occurredAt >= since && item.occurredAt <= now {
+                pending += 1; total += 1
             }
-            let missing = try db.scalar("""
-                SELECT count(*) FROM sessions s JOIN runs r ON r.sessionID=s.id
-                WHERE s.client=? AND s.endedAt IS NULL AND s.state='active'
-                  AND s.heartbeatAt BETWEEN ? AND ? AND NOT EXISTS
-                  (SELECT 1 FROM run_steps t WHERE t.runID=r.id AND basis='hook')
-                """,[client,String(max(since,now-299)),String(now)])
+            let pairs = try known[client] ?? HookCoverage.read(db,client:client,since:since,through:now)
+            let missing = try HookCoverage.withoutSteps(db,client:client,since:since,through:now)
             let receiver = legacy > 0 ? (current > 0 ? "mixed":"legacy") : current > 0 ? "current":"unobserved"
             let state = errors > 0 ? "failing" : (!valid || unknown > 0) ? "unknown" : pending > 0 ? "pending" :
-                total == 0 ? "silent" : phases.count == 4 && partial == 0 && legacy == 0 && missing == "0" ? "ok" : "partial"
+                total == 0 ? "silent" : pairs.consistent && phases.count == 4 && partial == 0 && legacy == 0 && missing == 0 ? "ok" : "partial"
             clients.append(["client":client,"state":state,"received":total,"acknowledged":ack,
                             "receiver":receiver,"signalsExcludingLinks":withLinks,"legacySignals":legacy,"currentSignals":current,"baselineReasons":reasons,
                             "errors":errors,"pending":pending,"partial":partial,"baselineMissing":baselineMissing,
                             "allPhases":phases.isSuperset(of:["begin","step_begin","step_end","end"]),
-                            "withoutSteps":Int(missing ?? "") ?? 0])
+                            "withoutSteps":missing])
         }
         return ["build":build,"since":since,"clients":clients,"unknownErrors":unknown]
     }

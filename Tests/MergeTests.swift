@@ -89,6 +89,9 @@ struct MergeTests {
     static func main() throws {
         guard let location = Archive.testLocation, location.path.hasPrefix("/private/tmp/diskmoth-merge."),
               root.hasPrefix("/private/tmp/diskmoth-merge.") else { fatalError("own fixture required") }
+        precondition(MergeRun.room(maxPages:16384,pages:16114,unused:1173,pageSize:4096) == 1970)
+        precondition(MergeRun.room(maxPages:65536,pages:16114,unused:1173,pageSize:4096) == 10000)
+        precondition(MergeRun.room(maxPages:20000,pages:20000,unused:0,pageSize:4096) == 0)
         archive = try Archive()
         db = try AgentStore(archive.folder,write:true)
         service = StorageService(archive:archive)

@@ -22,6 +22,8 @@ struct StackIndex: Codable {
     /// Occupied on the data volume without a readable file that explains it. Cloned files count twice in
     /// the scan, so the real amount is at least this one.
     var unseen: Int64?
+    var generation: String? = nil
+    var scanStamp: String? = nil
 
     /// Short enough for a session key, which every click in the window has to be. "p_" belongs to deletion plans.
     static func id(_ sign: Stack.Sign,_ key: String) -> String { "st_"+digest(["stack",sign.rawValue,folded(key)]).prefix(40) }
@@ -29,8 +31,11 @@ struct StackIndex: Codable {
     // MARK: Build
 
     /// Runs after a scan. The history is only read again for stacks that were not known before.
-    static func build(_ scan: Scan,archive: Archive,previous: StackIndex? = nil,running: () -> Bool = { true }) -> StackIndex? {
-        guard let found = scan.arrivals else { return nil }
+    static func build(_ scan: Scan,archive: Archive,previous: StackIndex? = nil,expectedStamp: String? = nil,running: () -> Bool = { true }) -> StackIndex? {
+        func unchanged() -> Bool {
+            expectedStamp == nil || (scan.at == archive.scans().last && expectedStamp == StackEvidence.scanStamp(archive,at:scan.at))
+        }
+        guard let found = scan.arrivals, unchanged() else { return nil }
         var stacks = piles(found,scan.at)
         stacks += products(found,outside:stacks.map(\.place),scan.at)
         stacks += checkpoints(found,scan.at)
@@ -59,8 +64,10 @@ struct StackIndex: Codable {
             curves[id] = thin(list)
         }
         stacks.sort { $0.bytes == $1.bytes ? $0.place < $1.place:$0.bytes > $1.bytes }
+        guard unchanged() else { return nil }
         return StackIndex(rules:rules,at:epoch(),scanAt:scan.at,stacks:stacks,curves:curves,partial:found.limited || scan.incomplete,
-                          unseen:scan.incomplete ? nil:scan.system?.volumes?.first { $0.role == "Data" }.map { max(0,$0.bytes-scan.visible) })
+                          unseen:scan.incomplete ? nil:scan.system?.volumes?.first { $0.role == "Data" }.map { max(0,$0.bytes-scan.visible) },
+                          generation:randomID("i_"),scanStamp:expectedStamp)
     }
 
     // MARK: Growth

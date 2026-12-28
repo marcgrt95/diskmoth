@@ -53,6 +53,13 @@ struct HookDelivery: Codable {
         print(result)
     }
 
+    func payloadDigest() throws -> String {
+        let content = try _objects.reference.map { "sample:" + $0.sha256 } ?? encoded(objects.sorted { $0.path < $1.path })
+        var fields = [client,turnKey,phase,toolKey ?? "",root,task,variant,outcome,content,String(partial)]
+        if receiver != nil || excludedLinks != nil { fields += [revision,String(excludedLinks ?? 0)] }
+        return digest(fields)
+    }
+
     func record(_ db: AgentStore, action: String, proof: String?, now: Int, retry: Int? = nil) throws -> String {
         guard ["codex","claude"].contains(client), ["begin","step_begin","step_end","end"].contains(phase),
               [eventID,turnKey,toolKey ?? "a"].allSatisfy(sessionKey), !phase.hasPrefix("step") || toolKey != nil,
@@ -64,79 +71,103 @@ struct HookDelivery: Codable {
         // Validate before a missing begin can start a session. Read again on
         // attach, before taking the write lock. Ack needs only the fingerprint.
         let observed = action == "receive" || action == "attach" ? try observations(db) : []
-        let content = try _objects.reference.map { "sample:" + $0.sha256 } ?? encoded(objects.sorted { $0.path < $1.path })
-        var fields = [client,turnKey,phase,toolKey ?? "",root,task,variant,outcome,content,String(partial)]
-        if receiver != nil || excludedLinks != nil { fields += [revision,String(excludedLinks ?? 0)] }
-        let fingerprint = digest(fields)
-        return try db.transaction {
-            let previous = try db.rows("SELECT state,payloadDigest,code FROM hook_events WHERE eventID=?",[eventID]).first
-            if let old = previous {
-                if old[1] != fingerprint {
+        let fingerprint = try payloadDigest()
+        // Preserve the receipt across a failed step, even if SQLITE_FULL rolls
+        // back the entire second transaction. Recheck ownership under its lock.
+        func process(_ action: String) throws -> String {
+            try db.transaction {
+                let previous = try db.rows("SELECT state,payloadDigest,code,sessionID FROM hook_events WHERE eventID=?",[eventID]).first
+                if let old = previous {
+                    if old[1] != fingerprint {
+                        try db.run("""
+                          INSERT OR IGNORE INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
+                            payloadDigest,state,code,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'ambiguous','event_conflict',0,?)
+                          """,[digest([eventID,fingerprint]),client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),
+                               String(now),digest([db.archiveID,root]),fingerprint,String(now)])
+                        return "event_conflict"
+                    }
+                    if ["acknowledged","ambiguous","failed"].contains(old[0]) { return old[0] }
+                } else {
+                    guard action == "receive" || action == "expired" else { throw AgentError.invalid }
                     try db.run("""
-                      INSERT OR IGNORE INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
-                        payloadDigest,state,code,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'ambiguous','event_conflict',0,?)
-                      """,[digest([eventID,fingerprint]),client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),
-                           String(now),digest([db.archiveID,root]),fingerprint,String(now)])
-                    return "event_conflict"
+                        INSERT INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
+                          payloadDigest,state,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'received',0,?)
+                        """,[eventID,client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),String(now),
+                             digest([db.archiveID,root]),fingerprint,String(now)])
                 }
-                if ["acknowledged","ambiguous","failed"].contains(old[0]) { return old[0] }
-            } else {
-                guard action == "receive" || action == "expired" else { throw AgentError.invalid }
-                try db.run("""
-                    INSERT INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
-                      payloadDigest,state,attempts,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,'received',0,?)
-                    """,[eventID,client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),String(now),
-                         digest([db.archiveID,root]),fingerprint,String(now)])
-            }
-            func mark(_ state: String, _ code: String? = nil, session: String? = nil) throws -> String {
-                try db.run("""
-                    UPDATE hook_events SET state=?,code=?,sessionID=coalesce(?,sessionID),nextRetryAt=?,
-                    revision=revision+1,updatedAt=?,attempts=attempts+? WHERE eventID=?
-                    """,[state,code,session,retry.map(String.init),String(now),state == "retry_wait" ? "1":"0",eventID])
-                return state
-            }
-            if action == "expired" || action == "retry_wait" {
-                return try mark(action == "expired" ? "failed":"retry_wait", action)
-            }
-            if ambiguous { return try mark("ambiguous","missing_identity") }
-            let owner = try db.scalar("SELECT id FROM sessions WHERE requestID=?",[requestID])
-            if action == "receive" {
-                if let owner {
-                    let s = try db.session(owner)
-                    if s.ended != nil {
-                        if phase == "end" { return try mark("acknowledged",session:owner) }
-                        if phase.hasPrefix("step"), s.root == root {
-                            try db.recordStep(self,objects:observed,run:s.runID,late:true)
+                func mark(_ state: String, _ code: String? = nil, session: String? = nil) throws -> String {
+                    try db.run("""
+                        UPDATE hook_events SET state=?,code=?,sessionID=coalesce(?,sessionID),nextRetryAt=?,
+                        revision=revision+1,updatedAt=?,attempts=attempts+? WHERE eventID=?
+                        """,[state,code,session,retry.map(String.init),String(now),state == "retry_wait" ? "1":"0",eventID])
+                    return state
+                }
+                // A receipt that was durably applied is not a new late step.
+                if let old = previous, old[0] == "recorded", action == "receive" || action == "expired" {
+                    let closed = try db.scalar("""
+                        SELECT endedAt IS NOT NULL FROM sessions WHERE id=? AND requestID=? AND client=?
+                        """,[old[3],requestID,client])
+                    guard let closed else { throw AgentError.conflict }
+                    if closed == "1" || (action == "expired" && phase != "end") {
+                        return try mark("acknowledged",old[2].isEmpty ? nil:old[2])
+                    }
+                }
+                if action == "retry_wait", previous?.first == "recorded" {
+                    try db.run("UPDATE hook_events SET attempts=attempts+1,nextRetryAt=?,revision=revision+1,updatedAt=? WHERE eventID=?",
+                               [retry.map(String.init),String(now),eventID])
+                    return "recorded"
+                }
+                if action == "expired" || action == "retry_wait" {
+                    return try mark(action == "expired" ? "failed":"retry_wait", action)
+                }
+                if ambiguous { return try mark("ambiguous","missing_identity") }
+                let owner = try db.scalar("SELECT id FROM sessions WHERE requestID=?",[requestID])
+                if action == "receive" {
+                    if let owner {
+                        let s = try db.session(owner)
+                        if s.ended != nil {
+                            if phase == "end" { return try mark("acknowledged",session:owner) }
+                            if phase.hasPrefix("step"), s.root == root {
+                                try db.recordStep(self,objects:observed,run:s.runID,late:true)
+                            }
+                            return try mark("ambiguous","late",session:owner)
                         }
-                        return try mark("ambiguous","late",session:owner)
-                    }
-                    guard let proof, (try? db.session(owner,proof:proof)) != nil else {
-                        return try mark("failed","owner_lost",session:owner)
-                    }
-                    // A removed checkout cannot provide a closing measurement. Retire only
-                    // the authenticated receipt. Keep the session and all its holds intact.
-                    if phase == "end", root == s.root, client == s.client {
-                        var info = stat()
-                        if lstat(root,&info) != 0 && errno == ENOENT {
-                            return try mark("ambiguous","root_missing",session:owner)
+                        guard let proof, (try? db.session(owner,proof:proof)) != nil else {
+                            return try mark("failed","owner_lost",session:owner)
                         }
-                    }
+                        // A removed checkout cannot provide a closing measurement. Retire only
+                        // the authenticated receipt. Keep the session and all its holds intact.
+                        if phase == "end", root == s.root, client == s.client {
+                            var info = stat()
+                            if lstat(root,&info) != 0 && errno == ENOENT {
+                                return try mark("ambiguous","root_missing",session:owner)
+                            }
+                        }
+                        if previous?.first == "recorded" { return "recorded" }
+                    } else if phase == "end" { return try mark("ambiguous","missing_begin") }
+                    return owner == nil ? "start":"received"
+                }
+                guard let owner, let proof else { throw AgentError.invalid }
+                let s = try db.session(owner,proof:proof)
+                guard s.root == root, s.client == client else { throw AgentError.invalid }
+                func recordOwned(_ s: SessionRecord) throws -> String {
                     if previous?.first == "recorded" { return "recorded" }
-                } else if phase == "end" { return try mark("ambiguous","missing_begin") }
-                return owner == nil ? "start":"received"
+                    guard previous?.first == "received" || previous?.first == "retry_wait" else { throw AgentError.conflict }
+                    guard s.ended == nil else { return try mark("ambiguous","late",session:owner) }
+                    _ = try mark("attached",session:owner)
+                    if phase.hasPrefix("step") { try db.recordStep(self,objects:observed,run:s.runID,late:false) }
+                    return try mark("recorded",partial ? "baseline_missing":nil)
+                }
+                if action == "attach" { return try recordOwned(s) }
+                guard action == "ack", previous?.first == "recorded", phase != "end" || s.ended != nil else { throw AgentError.conflict }
+                return try mark("acknowledged",previous?[2].isEmpty == false ? previous?[2]:nil)
             }
-            guard let owner, let proof else { throw AgentError.invalid }
-            let s = try db.session(owner,proof:proof)
-            guard s.root == root else { throw AgentError.invalid }
-            if action == "attach" {
-                guard s.ended == nil else { return try mark("ambiguous","late",session:owner) }
-                _ = try mark("attached",session:owner)
-                if phase.hasPrefix("step") { try db.recordStep(self,objects:observed,run:s.runID,late:false) }
-                return try mark("recorded",partial ? "baseline_missing":nil)
-            }
-            guard action == "ack", previous?.first == "recorded", phase != "end" || s.ended != nil else { throw AgentError.conflict }
-            return try mark("acknowledged",previous?[2].isEmpty == false ? previous?[2]:nil)
         }
+        let state = try process(action)
+        guard action == "receive", state == "received", phase.hasPrefix("step"), now-occurredAt < 86399,
+              !(phase == "step_begin" && ["swift","xcodebuild","godot-export","gradle"].contains(task))
+        else { return state }
+        return try process("attach")
     }
 
     static func queue(_ db: AgentStore) throws -> [HookDelivery] {
@@ -180,18 +211,29 @@ struct HookDelivery: Codable {
     }
 
     static func faults(_ db: AgentStore, since: Int) -> [Fault] {
+        (try? readFaults(db,since:since)) ?? []
+    }
+
+    static func readFaults(_ db: AgentStore,since: Int) throws -> [Fault] {
         let url = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3/faults")
-        guard Archive.physical(url) == url.path else { return [] }
+        guard Archive.physical(url) == url.path else { throw AgentError.store }
         let fd = open(url.path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
-        guard fd >= 0 else { return [] }
+        if fd < 0 && errno == ENOENT { return [] }
+        guard fd >= 0 else { throw AgentError.store }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd,&st) == 0, st.st_uid == getuid(), st.st_nlink == 1, st.st_mode & S_IFMT == S_IFREG,
               st.st_mode & 0o777 == 0o600, st.st_size <= 65536,
-              let data = try? FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:65537),
-              let entries = try? JSONDecoder().decode([String:Fault].self,from:data) else { return [] }
-        return entries.values.filter { $0.at >= since && (1...1_000_000_000).contains($0.count) &&
-            ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains($0.code) }
+              let data = try FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:65537),
+              data.count == st.st_size else { throw AgentError.store }
+        let entries = try JSONDecoder().decode([String:Fault].self,from:data)
+        var buckets = Set<String>()
+        for f in entries.values {
+            guard f.at >= 0, (1...1_000_000_000).contains(f.count), ["codex","claude","unknown"].contains(f.client),
+                  ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains(f.code),
+                  buckets.insert(f.bucket).inserted else { throw AgentError.store }
+        }
+        return entries.values.filter { $0.at >= since }
     }
 
     // The pinned worker owns its JSON until delivery or expiry. Never reap
@@ -243,77 +285,129 @@ struct HookDelivery: Codable {
 extension AgentStore {
     func health(days: Int, now: Int) throws -> JSONObject {
         let queue = try? HookDelivery.queue(self)
-        let first = now-days*86400
-        let since = String(first)
-        let faults = HookDelivery.faults(self,since:now-days*86400)
+        let first = now-days*86400, window = HookWindow.read(self)
+        let faults = try? HookDelivery.readFaults(self,since:min(first,window.map { $0.since/86400*86400 } ?? first))
+        let hasLog = HookDelivery.hasLog(self)
+        try run("SAVEPOINT hook_health")
+        do {
+            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog)
+            try run("RELEASE hook_health")
+            return result
+        } catch {
+            _ = try? run("ROLLBACK TO hook_health")
+            _ = try? run("RELEASE hook_health")
+            throw error
+        }
+    }
+
+    private func reportHealth(days: Int,now: Int,window: HookWindow?,queue: [HookDelivery]?,
+                              allFaults: [HookDelivery.Fault]?,hasLog: Bool) throws -> JSONObject {
+        let first = now-days*86400, since = String(first)
+        let faults = (allFaults ?? []).filter { $0.at >= first }
+        let backlogView = try HookBacklog(self,queue:queue)
+        let usable = backlogView.valid && allFaults != nil && faults.isEmpty && hasLog
+        var summaries = [String:[[String]]]()
+        var knownPairs = [String:HookCoverage]()
         var clients = [JSONObject](), total = 0, ack = 0, backlog = 0, observed: Int?
         for client in ["codex","claude"] {
-            let rows = try rows("""
-                SELECT state,code,count(*),sum(attempts),min(occurredAt),max(updatedAt),max(clientVersion)
-                FROM hook_events WHERE client=? AND occurredAt>=? AND occurredAt<=? GROUP BY state,code
-                """,[client,since,String(now)])
-            var failures = [String:Int](), counts = [String:Int](), last: Int?, oldest: Int?, retries = 0
-            for fault in faults where fault.client == client { failures[fault.code,default:0] += fault.count }
-            let entries = queue?.filter { $0.client == client && (first...now).contains($0.occurredAt) } ?? []
-            var pending = Dictionary(uniqueKeysWithValues:try self.rows("""
-                SELECT eventID,occurredAt FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?
-                AND state NOT IN ('acknowledged','failed','ambiguous')
-                """,[client,since,String(now)]).map { ($0[0],Int($0[1]) ?? 0) })
-            var extra = 0
-            for event in entries where pending[event.eventID] == nil {
-                if try scalar("SELECT state FROM hook_events WHERE eventID=?",[event.eventID]) == nil {
-                    pending[event.eventID] = event.occurredAt
-                    extra += 1
+            let update = window?.since ?? first
+            let different = try scalar("""
+                SELECT 1 FROM hook_events WHERE client=? AND occurredAt>=? AND occurredAt<? LIMIT 1
+                """,[client,String(min(first,update)),String(max(first,update))]) != nil
+            let periods = try HookCoverage.periods(self,client:client,since:first,through:now,
+                                                   update:different ? update:nil)
+            let pairs = periods.history
+            knownPairs[client] = periods.current
+            var details = [[String]]()
+            if pairs.receipts == nil || periods.current.receipts == nil {
+                details = try rows("""
+                    SELECT state,phase,code,count(*),clientVersion,sum(attempts),min(occurredAt),max(updatedAt)
+                    FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?
+                    GROUP BY state,phase,code,clientVersion,occurredAt<CAST(? AS INTEGER)
+                    """,[client,String(min(first,update)),String(now),String(max(first,update))])
+            }
+            func summary(_ scope: HookCoverage,_ begin: Int) -> [[String]] {
+                guard let receipts = scope.receipts else { return details.filter { (Int($0[6]) ?? now) >= begin } }
+                let phases = ["begin","step_begin","step_end","end"]
+                return phases.indices.compactMap { i in
+                    let count = receipts.counts[i]
+                    return count == 0 ? nil:["acknowledged",phases[i],"",String(count),receipts.version,"0","",String(receipts.last)]
                 }
             }
-            oldest = pending.values.min()
+            let rows = summary(pairs,first)
+            summaries[client] = summary(periods.current,update)
+            var failures = [String:Int](), counts = [String:Int](), last: Int?, oldest: Int?, retries = pairs.receipts?.retries ?? 0
+            for fault in faults where fault.client == client { failures[fault.code,default:0] += fault.count }
+            let extra = backlogView.missing.filter { $0.client == client && (first...now).contains($0.occurredAt) }
+            var pending = extra.count
+            oldest = extra.map(\.occurredAt).min()
+            var phases = Set<String>()
             for r in rows {
-                let n = Int(r[2]) ?? 0, at = Int(r[5]) ?? 0
+                let n = Int(r[3]) ?? 0, at = Int(r[7]) ?? 0
                 counts[r[0],default:0] += n
-                if !r[1].isEmpty { failures[r[1],default:0] += n }
-                retries += Int(r[3]) ?? 0
-                if r[0] == "acknowledged" { last = max(last ?? 0,at) }
+                let time = Int(r[6]) ?? now
+                if !["acknowledged","ambiguous","failed"].contains(r[0]) {
+                    pending += n; oldest = min(oldest ?? time,time)
+                }
+                if !r[2].isEmpty { failures[r[2],default:0] += n }
+                retries += Int(r[5]) ?? 0
+                if r[0] == "acknowledged" { phases.insert(r[1]); last = max(last ?? 0,at) }
                 observed = max(observed ?? 0,at)
             }
-            let started = try scalar("SELECT count(DISTINCT sessionID) FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?",[client,since,String(now)])
             let received = counts.values.reduce(0,+), done = counts["acknowledged"] ?? 0
-            let missing = try self.rows("SELECT DISTINCT phase FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?",[client,since,String(now)]).map { $0[0] }
-            let gaps = ["begin","step_begin","step_end","end"].filter { !missing.contains($0) }
+            let version: String?
+            if let receipts = pairs.receipts {
+                version = received == 0 ? nil:receipts.version
+            } else {
+                let toolFilter = phases.isDisjoint(with:["step_begin","step_end"]) ? "":"AND phase IN ('step_begin','step_end')"
+                version = try scalar("""
+                    SELECT clientVersion FROM hook_events INDEXED BY hook_time
+                    WHERE client=? AND occurredAt BETWEEN ? AND ? AND state='acknowledged' \(toolFilter)
+                    ORDER BY occurredAt DESC,receivedAt DESC,rowid DESC LIMIT 1
+                    """,[client,since,String(now)])
+            }
+            let gaps = ["begin","step_begin","step_end","end"].filter { !phases.contains($0) }
             // Sessions and steps arrive on separate routes. Only the pair tells missing steps from a
             // quiet client, a failing one, and tasks older than the first step. The cause stays a hint.
             let known = try self.rows("""
-                SELECT count(*),sum(endedAt IS NULL AND startedAt<coalesce((SELECT min(occurredAt) FROM hook_events WHERE client=?),0))
-                FROM sessions WHERE client=? AND startedAt BETWEEN ? AND ?
+                SELECT count(*),sum(CASE WHEN endedAt IS NULL AND startedAt<coalesce(
+                    (SELECT min(occurredAt) FROM hook_events WHERE client=?),0)
+                    THEN NOT EXISTS(SELECT 1 FROM runs r JOIN run_steps t ON t.runID=r.id
+                                    WHERE r.sessionID=s.id AND t.basis='hook') ELSE 0 END)
+                FROM sessions s WHERE client=? AND startedAt BETWEEN ? AND ?
                 """,[client,client,since,String(now)]).first
             let tasks = Int(known?[0] ?? "") ?? 0, older = Int(known?[1] ?? "") ?? 0
-            let cause = !failures.isEmpty ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":"silent"):
-                older > 0 ? "older_tasks":gaps.isEmpty ? "ok":"partial"
+            let failed = faults.contains { $0.client == client } || (counts["failed"] ?? 0) > 0
+            let quiet = try HookCoverage.withoutSteps(self,client:client,since:first,through:now)
+            let clear = pairs.consistent && gaps.isEmpty && pending == 0 && quiet == 0 && backlogView.valid &&
+                allFaults != nil && !faults.contains { $0.client == "unknown" } && hasLog
+            let cause = failed ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":pending > 0 ? "partial":"silent"):
+                older > 0 ? "older_tasks":clear ? "ok":"partial"
             let step = ["failing":dm("Fehlercode prüfen. Die Meldungen kommen nur teilweise an."),
                 "steps_missing":dm("Aufgaben kommen an, Schritte nicht. Oft sind die Hooks älter als die App oder ausgeschaltet. Stand mit install.py preview prüfen. Neue Hooks gelten für neue Aufgaben."),
                 "silent":dm("Keine Aufgabe und kein Schritt im Zeitraum. Der Client war nicht aktiv oder hat keine Hooks."),
                 "older_tasks":dm("Offene Aufgaben begannen vor der ersten Schrittmeldung. Neue Aufgaben melden ihre Schritte."),
                 "partial":dm("Einzelne Phasen fehlen im Zeitraum.")][cause]
-            let record: JSONObject = ["client":client,"diagnosis":cause,"advice":nullable(step),"tasks":tasks,"olderTasks":older,"received":received,"started":Int(started ?? "") ?? 0,
+            let record: JSONObject = ["client":client,"diagnosis":cause,"advice":nullable(step),"tasks":tasks,"olderTasks":older,"received":received,"started":pairs.sessions,
                 "acknowledged":done,"retries":retries,"failuresByCode":failures,"unknownOwner":failures["owner_lost"] ?? 0,
-                "ambiguous":counts["ambiguous"] ?? 0,"lastSuccessAt":nullable(last),"pending":pending.count,
-                "oldestPendingAt":nullable(oldest),"hookVersion":nullable(rows.first?[6]),"missingSignals":gaps,
-                "state":gaps.isEmpty && failures.isEmpty && queue != nil ? "ok":"degraded"]
+                "ambiguous":counts["ambiguous"] ?? 0,"lastSuccessAt":nullable(last),"pending":pending,
+                "oldestPendingAt":nullable(oldest),"hookVersion":nullable(version),"missingSignals":gaps,
+                "state":cause == "ok" ? "ok":"degraded"]
             clients.append(record)
-            total += received + extra
+            total += received + extra.count
             ack += done
-            backlog += pending.count
+            backlog += pending
         }
         let coverage = try outputCoverage(since:since,through:String(now))
-        let usable = queue != nil && faults.isEmpty && HookDelivery.hasLog(self)
         let good = usable && clients.allSatisfy { $0["state"] as? String == "ok" } && backlog == 0
         let causes = clients.compactMap { $0["diagnosis"] as? String }
-        let reason = queue == nil ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
+        let reason = !backlogView.valid ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
         var fields = coverage
         fields["queued"] = !usable || total == 0 ? NSNull() as Any : total
         fields["transportErrors"] = faults.reduce(0) { $0+$1.count }
-        fields["pending"] = queue == nil ? NSNull() as Any:backlog
+        fields["pending"] = !backlogView.valid ? NSNull() as Any:backlog
         fields["acknowledged"] = ack
-        let current = try HookWindow.read(self)?.report(self,now:now,queue:queue) ?? ["state":"unknown"]
+        let current = try window?.report(self,now:now,backlog:backlogView,faults:allFaults,hasLog:hasLog,known:knownPairs,summaries:summaries) ?? ["state":"unknown"]
         return ["sinceUpdate":current,"days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,
             good ? "ok":"degraded",reason,good ? dm("Beide Clients melden ihre Schritte."):causes.contains("steps_missing") ?
                 dm("Aufgaben kommen an, ihre Schritte nicht. Oft sind die Hooks älter als die App."):dm("Die Erfassung hat Lücken."),fields)]

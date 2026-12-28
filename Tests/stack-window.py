@@ -137,11 +137,24 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stack-windo
         offered.terminate(); offered.wait(30)
         assert not dialog("escape").exists() and state()==before
         # A double click in the middle of a scan, and one more. It waits, then leads to one dialog and not to a second.
-        screen = window("escape","""if(!window.asked){if(board.scanning||board.advising)return;window.asked=1;document.getElementById('scan').click();return;}
-          if(!board.scanning&&!board.advising)return;const b=document.querySelector('.pile-approval [data-action=stackSteps]');if(!b)return;clearInterval(window.pick);b.click();b.click();setTimeout(()=>window.webkit.messageHandlers.storage.postMessage({action:'stackSteps',value:b.dataset.value}),1500);""",dialog("escape").exists,120)
+        screen = window("escape","""if(board.scanning||board.advising||!document.querySelector('.pile-approval [data-action=stackSteps]'))return;
+          clearInterval(window.pick);
+          // Even a small scan may finish between two timer ticks. Click in the busy render.
+          const observer=new MutationObserver(()=>{
+            if(!board.scanning&&!board.advising)return;
+            const b=document.querySelector('.pile-approval [data-action=stackSteps]');
+            if(!b||b.disabled)return;
+            observer.disconnect();b.click();b.click();
+            setTimeout(()=>window.webkit.messageHandlers.storage.postMessage({action:'stackSteps',value:b.dataset.value}),1500);
+          });
+          observer.observe(document.body,{subtree:true,childList:true,attributes:true});
+          document.getElementById('scan').click();""",dialog("escape").exists,120)
         assert "Noch ist nichts gelöscht" not in screen,screen[-1500:]
         assert not (home/"stapelwunsch.json").exists(),"Der Vorschlag ist mit dem Klick erledigt"
-        item = next(x for x in cli("stacks")["data"]["items"] if x["state"]=="own_decision")
+        report = cli("stacks")
+        assert "checks_outdated" not in report.get("warnings",[]),report
+        item = next((x for x in report["data"]["items"] if x["state"]=="own_decision"),None)
+        assert item is not None and "packageID" not in item,report
         assert item["onlyThere"]==3 and item["removableBytes"]>300<<20,item
         words = dialog("escape").read_text()
         assert words.startswith("3 Zwischenstände von Codex löschen?") and "entwurf.bin" in words and "3 Dateiversionen" in words and "index.lock" in words and "Ich brauche die früheren Fassungen" in words,words
@@ -249,6 +262,8 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stack-windo
     sketch = folders[4]/"skizze.png"
     sketch.write_bytes(__import__("base64").b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
     stapelwelt.arrive(folders[4],now-13*day)
+    # Refresh the proof after introducing the unique file, before testing manual selection.
+    subprocess.run([app,"erfassen"],env=env,check=True,capture_output=True)
     (base/"preview.txt").unlink(missing_ok=True)
     screen = window("confirm","""const list=document.querySelectorAll('[data-pile-pick]');
       if(!list.length){document.querySelector('[data-action=stackPick]')?.click();return;}

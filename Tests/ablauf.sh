@@ -91,6 +91,13 @@ with open(sys.argv[2], 'w') as out:
 PYBLOCKS
 DISKMOTH_TEST_BLOCKADE="$root/haengt" "$binary" erfassen >/dev/null
 sleep 1
+"$binary" diagnose --von "13.01. 12:45" --bis "13.01. 13:15" --json > "$work/minute.json"
+python3 -B - "$work/minute.json" <<'PYTIME'
+import datetime, json, sys
+interval = json.load(open(sys.argv[1]))
+assert interval["to"] - interval["from"] == 1800
+assert datetime.datetime.fromtimestamp(interval["from"]).time() == datetime.time(12,45), interval["from"]
+PYTIME
 "$binary" diagnose --json --von "$first" --bis "$(date +%s)" > "$work/diagnose.json"
 "$binary" diagnose --von "$first" --bis "$(date +%s)" > "$work/diagnose.txt"
 "$binary" assistent --json > "$work/blockiert-agent.json"

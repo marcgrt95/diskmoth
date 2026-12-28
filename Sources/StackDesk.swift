@@ -41,6 +41,9 @@ struct StackCheck: Codable, Equatable {
     var steps: StackSteps?
     /// The locks around the stack at the time of the check. Another set means: look again.
     var locks: String?
+    var previewLocks: String?
+    var checkedFromSec: Int?
+    var checkedFromNsec: Int?
 
     init(_ p: StackPackage,later: StackPackage? = nil) {
         let now = Set(p.units.map(\.path))
@@ -66,6 +69,7 @@ struct StackChecks: Codable {
     var version = 1
     let scanAt: Int
     var items = [StackCheck]()
+    var generation: String? = nil
 }
 
 /// An agent may point at a package. The app shows the wish, a person opens the dialog.
@@ -217,6 +221,12 @@ final class StackDesk {
         var asking = 0
         /// The dialog is open.
         var open = false
+
+        mutating func invalidatePreview() {
+            evidence = nil; items = []; more = 0; unseen = nil
+            gain = 0; later = 0; ready = 0; checkedAt = nil; wish = nil
+            bytes = 0; own = 0; state = "index_missing"
+        }
     }
     enum Mode { case now, later }
 
@@ -231,6 +241,7 @@ final class StackDesk {
     /// Looking into folders takes seconds, so no list waits behind it.
     private let deep = DispatchQueue(label:"io.github.marcgrt95.diskmoth.stack.contents",qos:.userInitiated, autoreleaseFrequency: .workItem)
     private let front = NSLock()
+    private var frontGeneration: String?
     private var last = State(), looking = Set<String>(), details = [String:Details](), worths = [String:Worth](), round = 0
     /// A comparison of contents can take a minute. The next choice ends it, a deletion interrupts it: a file the app
     /// itself holds open would look like one in use.
@@ -246,8 +257,42 @@ final class StackDesk {
     private var state = State()
     private var opened = Set<String>()
     private var index: StackIndex?
+    private var indexStamp: String?
     private var checks = [String:[Int:StackCheck]]()
     private var sizes = [String:OwnSize]()
+    private var previews = [String:[Int:StackCheck]]()
+    private var previewRules = StackRules()
+
+    /// Keep disk lookups off the rendering path. Refresh once per publication,
+    /// or for just the stack whose judgement has changed.
+    private var validatedAt = -60.0
+    private var validatedLocks: String?
+    @discardableResult private func validate(_ one: Stack? = nil,throttle: Bool = false) -> StackEvidence {
+        let rules = StackRules.read(archive), now = epoch()
+        let policy = Protection.read(from:archive.folder,now:now)
+        let skipped = StackSkip.all(archive)
+        let proof = StackEvidence(policy:policy,rules:rules,skips:skipped,now:now)
+        let all = one == nil || rules != previewRules || skipped != skips || previewRevision != policy.policyRevision || policy.unreadable
+        let tick = elapsed()
+        if throttle, rules == previewRules, skipped == skips, previewRevision == policy.policyRevision,
+           !policy.unreadable, !proof.snapshot.moved, validatedLocks == proof.snapshot.key,
+           tick >= validatedAt, tick-validatedAt < 5 { return proof }
+        if all {
+            previews.removeAll()
+            validatedAt = tick; validatedLocks = proof.snapshot.key
+        }
+        previewRules = rules; previewRevision = policy.unreadable ? nil:policy.policyRevision; skips = skipped
+        let stacks = all ? (index?.stacks ?? []):[one!]
+        for stack in stacks {
+            previews[stack.id] = nil
+            for (keep,row) in checks[stack.id] ?? [:] {
+                scopes[stack.id,default:[]].formUnion(row.units.compactMap(\.witness))
+                if let valid = proof.alternative(row,for:stack) { previews[stack.id,default:[:]][keep] = valid }
+            }
+        }
+        return proof
+    }
+    private var previewRevision: Int?
     private var skips = [String:StackSkip]()
     private var watch: StackWatch!
     private let elapsed: () -> Double
@@ -284,6 +329,10 @@ final class StackDesk {
     /// Only with `front` held.
     private func dressed() -> State {
         var state = last
+        guard let proof = state.evidence, let generation = proof.generation,
+              proof.indexStamp != nil, proof.indexStamp == StackEvidence.indexStamp(archive),
+              proof.scanStamp == StackEvidence.scanStamp(archive,at:proof.scanAt),
+              generation == frontGeneration else { state.invalidatePreview(); return state }
         for i in state.items.indices where looking.contains(state.items[i].id) {
             let id = state.items[i].id
             state.items[i].worth = worths[id]?.value
@@ -304,11 +353,15 @@ final class StackDesk {
             guard round == self.round, looking.contains(id) else { return }
             change(); output(dressed())
         }
-        let rules = StackRules.read(archive), stacks = (archive.stacks()?.stacks ?? []).filter { ids.contains($0.id) }
+        guard let index = archive.stacks(), StackEvidence.current(index,in:archive) else { return }
+        front.lock(); let matching = frontGeneration == index.generation; front.unlock()
+        guard matching else { return }
+        let rules = StackRules.read(archive), stacks = index.stacks.filter { ids.contains($0.id) }
         guard !stacks.isEmpty else { return }
-        let known = rules.unreadable ? []:archive.stackChecks()?.items ?? []
+        let known = rules.unreadable ? [:]:StackEvidence.accepted(archive,index:index)
+        let proof = StackEvidence(policy:Protection.read(from:archive.folder),rules:rules,skips:StackSkip.all(archive),now:epoch())
         for stack in stacks where wanted(stack.id) {
-            let keep = rules.amount(stack.id), d = Self.details(stack,known.first { $0.stackID == stack.id && $0.keep == keep },keep)
+            let keep = rules.amount(stack.id), d = Self.details(stack,proof.validated(known[stack.id]?[keep],for:stack),keep)
             put(stack.id) { details[stack.id] = d }
         }
         deep.async { [self] in for stack in stacks where stack.sign == .pile || stack.sign == .product {
@@ -324,7 +377,7 @@ final class StackDesk {
     }
     /// After a scan or a deletion nothing older may speak for an open card.
     private func relook() {
-        front.lock(); round += 1; worths = [:]; details = [:]; loss = nil; let ids = Array(looking); front.unlock()
+        front.lock(); round += 1; frontGeneration = index?.generation; last.invalidatePreview(); worths = [:]; details = [:]; loss = nil; gone = nil; let ids = Array(looking); front.unlock()
         weigh()
         if !ids.isEmpty { side.async { [self] in prepare(ids) } }
     }
@@ -380,7 +433,8 @@ final class StackDesk {
         }
         front.lock(); defer { front.unlock() }
         // A film on show would be a file in use.
-        guard holds == 0 else { return nil }
+        guard holds == 0, let proof = last.evidence, proof.indexStamp == StackEvidence.indexStamp(archive),
+              proof.scanStamp == StackEvidence.scanStamp(archive,at:proof.scanAt) else { return nil }
         let list = !looking.contains(id) ? []:path == nil ? worths[id]?.value.largest ?? []:loss?.id == id ? loss?.value.files.filter(\.look).map(\.path) ?? []:[]
         if let path, !list.contains(path) { return nil }
         let ready = list.filter(there), at = path == nil ? 0:ready.firstIndex(of:path!)
@@ -436,20 +490,39 @@ final class StackDesk {
 
     /// Judges the stacks of the current scan, largest first. A stop keeps what is known so far.
     /// The first check after a scan also turns its arrivals into stacks.
-    func check(_ scan: Scan? = nil) {
+    private func adopt(_ candidate: StackIndex?) {
+        let stamp = StackEvidence.indexStamp(archive)
+        let candidate = candidate.flatMap { value in
+            stamp != nil && archive.stacks()?.generation == value.generation && StackEvidence.current(value,in:archive) ? value:nil
+        }
+        indexStamp = stamp
+        let changed = index?.generation != candidate?.generation || index?.scanStamp != candidate?.scanStamp
+        index = candidate
+        checks = [:]
+        if changed { attempts.removeAll(); scopes.removeAll(); state.invalidatePreview(); relook() }
+        sizes = archive.ownSizes().matching(candidate?.stacks ?? [])
+        if let candidate { checks = StackEvidence.accepted(archive,index:candidate) }
+        validate()
+    }
+
+    func check(_ scan: Scan? = nil,expectedStamp: String? = nil) {
         flag { stopCheck = false }
         queue.async { [self] in
             unfinished = false
-            if let scan, scan.arrivals != nil, archive.stacks()?.scanAt != scan.at,
-               let fresh = StackIndex.build(scan,archive:archive,previous:archive.stacks(),running:{ self.read { !self.stopCheck } }), read({ !stopCheck }) {
+            let previous = archive.stacks()
+            if let scan {
+                guard let expectedStamp, archive.scans().last == scan.at, StackEvidence.scanStamp(archive,at:scan.at) == expectedStamp else { return }
+            }
+            // The archive omits arrivals. A queued dialog may interrupt the proof,
+            // but must let this scan publish its index before the dialog runs.
+            let keepIndexing = { [self] in read { !stopCheck || !stopRun } }
+            if let scan, scan.arrivals != nil, previous.map({ !StackEvidence.matches($0,latest:scan.at,stamp:expectedStamp) }) ?? true,
+               let fresh = StackIndex.build(scan,archive:archive,previous:previous,expectedStamp:expectedStamp,running:keepIndexing),
+               keepIndexing(), StackEvidence.current(fresh,in:archive) {
                 do { try archive.save(fresh) } catch { state.messageCalm = false; state.messageID = nil; state.message = dm("Die Stapel konnten nicht gespeichert werden.") }
             }
-            lastLocks = nil
-            let before = index?.scanAt
-            index = archive.stacks()
-            if index?.scanAt != before { relook() }
-            sizes = archive.ownSizes().matching(index?.stacks ?? [])
-            if let saved = archive.stackChecks() { checks = Dictionary(grouping:saved.items,by:\.stackID).mapValues { Dictionary($0.map { ($0.keep,$0) },uniquingKeysWith:{ a,_ in a }) } }
+            attempts.removeAll()
+            adopt(archive.stacks().flatMap { StackEvidence.current($0,in:archive) ? $0:nil })
             render()
             guard let index else { return }
             var rules = StackRules.read(archive)
@@ -460,13 +533,21 @@ final class StackDesk {
             measure(index.stacks.filter { !rules.silent.contains($0.id) && crashed[$0.id] == nil })
             for stack in ordered(index.stacks) where !rules.silent.contains(stack.id) && crashed[stack.id] == nil {
                 guard !read({ stopCheck }) else { unfinished = true; break }
+                // A foreground scan just verified these alternatives. Repeating the
+                // same read at background speed would hide the offer for minutes.
+                let now = epoch()
+                if let rows = previews[stack.id], rows[rules.amount(stack.id)]?.units.isEmpty == false,
+                   StackRules.choices.allSatisfy({ keep in
+                       guard let row = rows[keep] else { return false }
+                       return row.at <= now && row.at > now - 60
+                   }) { continue }
                 judge(stack)
                 if unfinished { break }
             }
             state.checking = nil
             store(index)
             for item in rules.due(index.stacks,sizes:sizes,now:epoch()) {
-                if (try? rules.save(archive)) != nil, let size = sizes[item.stack.id] { alarm?(item.stack,size,checks[item.stack.id]?[rules.amount(item.stack.id)]?.gain) }
+                if (try? rules.save(archive)) != nil, let size = sizes[item.stack.id] { alarm?(item.stack,size,previews[item.stack.id]?[rules.amount(item.stack.id)]?.gain) }
             }
             render()
         }
@@ -505,9 +586,12 @@ final class StackDesk {
     }
 
     private func judge(_ stack: Stack) {
+        guard let index, indexStamp == StackEvidence.indexStamp(archive),
+              index.scanStamp == StackEvidence.scanStamp(archive,at:index.scanAt) else { unfinished = true; return }
         guard !StackRules.read(archive).unreadable else { checks[stack.id] = nil; return }
+        checks[stack.id] = nil; previews[stack.id] = nil
         state.checking = stack.id
-        changed(state)
+        render()
         do {
             let allowance = BackgroundReads.Allowance()
             defer { if allowance.exceeded { unfinished = true } }
@@ -526,23 +610,29 @@ final class StackDesk {
             }
             if !read({ stopCheck }) { checks[stack.id] = list; if stack.sign == .checkpoint, opened.contains(stack.id) { look(stack) } }
         } catch { if !read({ stopCheck }) { checks[stack.id] = nil } }
+        validate(stack)
         render()
     }
 
     /// Also used by a scan from the terminal, so its first answer is complete.
     static func judge(_ stack: Stack,archive: Archive,cancelled: @escaping () -> Bool = { false }) throws -> [Int:StackCheck] {
         guard stack.sign == .pile || stack.sign == .product else {
-            let locks = Self.locks(stack,Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+            let snapshot = StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+            let locks = snapshot.value(stack)
             return Dictionary(uniqueKeysWithValues:StackRules.choices.map { keep in
                 var check = StackCheck(StackPackage(stack:stack,units:[],gain:0,possible:0,held:["managed":.init(count:stack.count,bytes:stack.bytes)],kept:[],
                                                     unique:[],uniqueCount:0,keep:keep,at:epoch(),revision:0))
                 check.locks = locks
+                if stack.sign == .checkpoint { check.previewLocks = snapshot.preview(stack,check) }
                 return (keep,check)
             })
         }
         // Read before the long look. A lock that ends meanwhile has to count as a change afterwards.
-        let locks = Self.locks(stack,Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+        let snapshot = StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+        let locks = snapshot.value(stack)
         let db = try AgentStore(archive.folder), judge = StackJudge(StorageService(archive:archive).view(),db:db,cancelled:cancelled)
+        var start = timespec()
+        guard clock_gettime(CLOCK_REALTIME,&start) == 0 else { throw AgentError.store }
         let list = try judge.packages(for:stack,keeps:StackRules.choices)
         // A second look only where something waits. It names the units that an approval for later would cover.
         let open = list.values.filter { !StackGate.passing.isDisjoint(with:$0.held.keys) }.map(\.keep).sorted()
@@ -551,12 +641,17 @@ final class StackDesk {
         return Dictionary(uniqueKeysWithValues:list.map {
             var check = StackCheck($0.value,later:later[$0.key])
             check.origin = origin; check.locks = locks
+            check.previewLocks = snapshot.preview(stack,check)
+            check.checkedFromSec = start.tv_sec; check.checkedFromNsec = start.tv_nsec
             return ($0.key,check)
         })
     }
 
     private func store(_ index: StackIndex) {
-        try? archive.save(StackChecks(scanAt:index.scanAt,items:index.stacks.flatMap { (checks[$0.id] ?? [:]).sorted { $0.key < $1.key }.map(\.value) }))
+        guard self.index?.generation == index.generation, StackEvidence.current(index,in:archive),
+              archive.stacks()?.generation == index.generation else { return }
+        let rows = index.stacks.flatMap { (checks[$0.id] ?? [:]).sorted { $0.key < $1.key }.map(\.value) }
+        try? archive.save(StackChecks(scanAt:index.scanAt,items:rows,generation:index.generation))
     }
 
     private func look(_ stack: Stack) {
@@ -575,54 +670,35 @@ final class StackDesk {
         return StackSteps(reason:check.hold?.code ?? "changed",projects:check.hold?.projects ?? [])
     }
 
-    private struct LockSnapshot {
-        let list: [(path:String, lock:SessionLock)]
-        let moved: Bool
-        let key: String
-
-        init(_ all: [SessionLock]) {
-            list = all.map { (folded($0.path),$0) }
-            moved = all.contains { $0.movedDevice != nil }
-            key = digest(list.flatMap { [$0.path,$0.lock.code,$0.lock.id] })
-        }
-
-        func value(_ stack: Stack) -> String {
-            let places = stack.sign == .product ? stack.members.map(\.path):[stack.place]
-            let scope = RuleIndex(places.map(folded),both:true)
-            var seen = [dev_t:Set<String>]()
-            if moved {
-                for root in Set(places.compactMap({ ProjectRoot($0)?.path })) {
-                    if let s = DirectoryStamp.read(root) { seen[s.device,default:[]].insert(String(s.inode)) }
-                }
-            }
-            return digest(list.compactMap { entry -> String? in
-                let lock = entry.lock
-                if scope.contains(entry.path) { return lock.code+" "+lock.id }
-                if let d = lock.movedDevice, let i = lock.movedInode, seen[d]?.contains(i) == true {
-                    return lock.code+" "+lock.id
-                }
-                return nil
-            }.sorted())
-        }
-    }
-    private var lastLocks: String?
-    private static func locks(_ stack: Stack,_ all: [SessionLock]) -> String {
-        LockSnapshot(all).value(stack)
-    }
-
-    /// A finished task or an elapsed rest changes the answer without a new scan. Only those stacks are judged again.
+    /// Keep the last witness scope while a lock prevents the judge from
+    /// finding the same witness again. Repeating a failed check needs a change.
+    private var attempts = [String:String]()
+    private var scopes = [String:Set<String>]()
     private func recheck() {
-        guard let index, !checks.isEmpty, !read({ stopCheck }) else { return }
-        let now = epoch(), locks = Protection.read(from:archive.folder,now:now).locks ?? [], silent = StackRules.read(archive).silent.union(StackSkip.all(archive).keys)
-        let snapshot = LockSnapshot(locks)
-        let changed = snapshot.moved || lastLocks != snapshot.key
-        let due = index.stacks.filter { stack in
-            guard !silent.contains(stack.id), let list = checks[stack.id]?.values, let first = list.first else { return false }
-            return (changed && first.locks != snapshot.value(stack)) || list.contains { $0.held.contains { h in h.until.map { $0 <= now && $0 > first.at } == true } }
+        guard let index, !read({ stopCheck }), StackEvidence.current(index,in:archive),
+              indexStamp == StackEvidence.indexStamp(archive) else { return }
+        let now = epoch(), proof = validate(throttle:true)
+        guard !previewRules.unreadable, let revision = previewRevision else { return }
+        var pending = [String:String]()
+        for stack in index.stacks {
+            let id = stack.id, keep = previewRules.amount(id)
+            guard !previewRules.silent.contains(id), skips[id] == nil else { attempts[id] = nil; continue }
+            let check = checks[id]?[keep]
+            let expired = check.map { row in
+                row.held.compactMap(\.until).filter { $0 <= now && $0 > row.at }.max()
+            } ?? nil
+            let scope = scopes[id] ?? []
+            let locks = proof.snapshot.preview(stack,extra:scope)
+            let key = digest([index.generation ?? "",String(keep),String(revision),locks,String(expired ?? 0)])
+            guard previews[id]?[keep] == nil || expired != nil || (attempts[id] != nil && attempts[id] != key)
+            else { continue }
+            if attempts[id] != key { pending[id] = key }
         }
-        lastLocks = due.isEmpty ? snapshot.key : nil
-        guard !due.isEmpty else { return }
-        for stack in ordered(due).prefix(8) where !read({ stopCheck }) { judge(stack) }
+        guard !pending.isEmpty else { return }
+        for stack in ordered(index.stacks.filter { pending[$0.id] != nil }).prefix(8) where !read({ stopCheck }) {
+            attempts[stack.id] = pending[stack.id]
+            judge(stack)
+        }
         state.checking = nil
         store(index)
         render()
@@ -635,6 +711,7 @@ final class StackDesk {
         guard read({ if refreshQueued { return false }; refreshQueued = true; return true }) else { return }
         queue.async { [self] in
             flag { refreshQueued = false }
+            if index == nil || indexStamp != StackEvidence.indexStamp(archive) || index?.scanStamp != index.flatMap({ StackEvidence.scanStamp(archive,at:$0.scanAt) }) { adopt(archive.stacks()) } else { validate(throttle:true) }
             render()
         }
     }
@@ -787,7 +864,7 @@ final class StackDesk {
                 if paths != nil, let units = package?.units, !units.isEmpty { package?.worth = StackWorth.read(units.map(\.path),cancelled:stopped) }
                 guard !stopped() else { return }
                 guard let package else { throw AgentError.conflict }
-                if paths == nil, mode == .now { checks[id,default:[:]][package.keep] = StackCheck(package,later:nil) }
+                if paths == nil, mode == .now { validate(stack) }
                 // Proven and picked units never share a list. The dialog could not name the difference.
                 guard package.sound, package.units.allSatisfy({ ($0.proof == .chosen) == (paths != nil) }) else { throw AgentError.conflict }
                 guard !package.isEmpty else { state.message = dm("Du kannst gerade nichts löschen. Beim Stapel siehst du, warum."); return }
@@ -815,6 +892,7 @@ final class StackDesk {
     private var missed = false
     private func declined(_ words: String = dm("Du hast das Löschen abgebrochen. Nichts gelöscht.")) {
         // A rule that changed in between has already said why.
+        if let id = state.messageID { attempts[id] = nil }
         guard state.message == nil else { return }
         let missed = read { self.missed }
         state.message = missed ? dm("DiskMoth konnte den Dialog nicht öffnen. Nichts gelöscht."):words
@@ -837,7 +915,7 @@ final class StackDesk {
             changed(state)
         })
         guard let report else { return nil }
-        checks[package.stack.id] = nil
+        checks[package.stack.id] = nil; attempts[package.stack.id] = nil
         if report.removedCount > 0 { expireSizes(); relook() }
         state.result = .init(title:package.stack.title,count:report.removedCount,skipped:report.skippedCount.values.reduce(0,+),
                              unresolved:report.unresolved.count,bytes:report.bytes,freed:report.freed,cancelled:report.cancelled,
@@ -862,7 +940,11 @@ final class StackDesk {
             state.progress = .init(phase:.checking,done:0,total:1,bytes:0)
             changed(state)
             do {
-                guard let stack = archive.stacks()?.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
+                // Direct requests can precede the first window refresh.
+                if index == nil { adopt(archive.stacks()) }
+                guard let index, StackEvidence.current(index,in:archive),
+                      indexStamp == StackEvidence.indexStamp(archive),
+                      let stack = index.stacks.first(where:{ $0.id == id && $0.sign == .checkpoint }) else {
                     throw AgentError("stale",dm("Der Stapel hat sich geändert. DiskMoth hat die Ansicht aktualisiert."),4)
                 }
                 let keep = StackRules.read(archive).amount(id)
@@ -877,8 +959,12 @@ final class StackDesk {
                     return
                 }
                 // The card tells the same as the dialog, also after a cancel.
+                // A scan may have yielded to this click before creating the
+                // checkpoint rows. These carry no offer or automatic approval.
+                checks[id] = try Self.judge(stack,archive:archive)
                 for keep in (checks[id] ?? [:]).keys { checks[id]![keep]!.steps = StackSteps(finding) }
-                if let index = index ?? archive.stacks() { store(index) }
+                validate(stack)
+                store(index)
                 report = try StackCheckpoint.perform(db,service:service,finding:finding,confirm:{ f in self.shown { confirm(f) } && !self.vetoed(id,keep) },cancelled:stopped) { [self] step in
                     state.progress = step; state.stopping = step.phase != .removing && read { stopRun }; changed(state)
                 }
@@ -918,8 +1004,10 @@ final class StackDesk {
     private func render() {
         defer { changed(state) }
         state.evidence = nil
-        guard let index = index ?? archive.stacks() else { state.state = "index_missing"; state.items = []; return }
+        if index == nil, let saved = archive.stacks(), StackEvidence.current(saved,in:archive) { adopt(saved) }
+        guard let index, indexStamp != nil, indexStamp == StackEvidence.indexStamp(archive), index.scanStamp == StackEvidence.scanStamp(archive,at:index.scanAt) else { state.invalidatePreview(); return }
         let rules = StackRules.read(archive), now = epoch()
+        if rules != previewRules { validate() }
         let list = ordered(index.stacks)
         skips = StackSkip.all(archive)
         let live = list.filter { !rules.silent.contains($0.id) }
@@ -928,19 +1016,29 @@ final class StackDesk {
         state.unseen = index.unseen.flatMap { $0 >= gb ? $0:nil }
         state.bytes = live.reduce(0) { $0+$1.bytes }
         state.own = live.reduce(0) { $0+(sizes[$1.id]?.bytes ?? 0) }
-        let ready = live.compactMap { checks[$0.id]?[rules.amount($0.id)] }.filter { $0.packageID != nil }
-        if !rules.unreadable {
-            state.evidence = .piles(ready.filter { skips[$0.stackID] == nil },scanAt:index.scanAt)
+        let available = live.compactMap { stack -> StackCheck? in
+            guard skips[stack.id] == nil, checks[stack.id] != nil else { return nil }
+            return previews[stack.id]?[rules.amount(stack.id)]
         }
-        state.gain = rules.unreadable ? 0:ready.reduce(0) { $0+$1.gain }
-        state.ready = rules.unreadable ? 0:ready.count
+        let ready = RecoverySelection.stacks(available)
+        if !rules.unreadable && (live.count == available.count || !ready.isEmpty) {
+            state.evidence = .piles(available,scanAt:index.scanAt,complete:live.count == available.count)
+        }
+        if state.evidence == nil { state.evidence = .init(scanAt:index.scanAt,measured:false) }
+        state.evidence?.generation = index.generation
+        state.evidence?.indexStamp = indexStamp
+        state.evidence?.scanStamp = index.scanStamp
+        state.gain = checkedSum(ready.map(\.gain)) ?? 0
+        state.ready = state.gain == 0 ? 0:ready.count
         let promised = Set(watch.states.filter { [.waiting,.running].contains($0.phase) }.map(\.stackID))
-        state.later = rules.unreadable ? 0:live.filter { !promised.contains($0.id) }.compactMap { checks[$0.id]?[rules.amount($0.id)] }
-            .reduce(0) { $0+$1.laterGain }
+        let eligible = ready + available.filter { $0.packageID == nil }
+        state.later = checkedSum(eligible.filter { !promised.contains($0.stackID) }.map(\.laterGain)) ?? 0
         state.unresolved = (try? StackRun.unresolved(AgentStore(archive.folder),archive:archive)) ?? state.unresolved
-        state.checkedAt = live.compactMap { checks[$0.id]?[rules.amount($0.id)]?.at }.min()
-        state.state = live.isEmpty ? "empty":state.ready > 0 ? "ready":live.contains { checks[$0.id] == nil && skips[$0.id] == nil } ? "open":"waiting"
-        state.wish = StackWish.read(archive,now:now).flatMap { wish in live.contains { $0.id == wish.stackID } ? wish:nil }
+        state.checkedAt = available.map(\.at).min()
+        state.state = live.isEmpty ? "empty":state.ready > 0 ? "ready":live.contains { previews[$0.id] == nil && skips[$0.id] == nil } ? "open":"waiting"
+        state.wish = StackWish.read(archive,now:now).flatMap { wish in !rules.unreadable && skips[wish.stackID] == nil && live.contains {
+            $0.id == wish.stackID && ($0.sign == .checkpoint && wish.packageID == $0.id || previews[$0.id]?[rules.amount($0.id)]?.packageID == wish.packageID)
+        } ? wish:nil }
         state.rulesLost = rules.unreadable
     }
 
@@ -955,7 +1053,8 @@ final class StackDesk {
             item.fresh = size.fresh; item.freshUpper = size.freshUpper
         }
         item.latest = stack.sign == .product ? nil:stack.members.first.map { Self.name($0.path,stack) }
-        let known = rules.unreadable ? [:]:checks[stack.id] ?? [:], check = known[keep]
+        let known = rules.unreadable || item.skipped != nil || item.silent || checks[stack.id] == nil ? [:]:previews[stack.id] ?? [:]
+        let check = stack.sign == .checkpoint && known[keep] != nil ? checks[stack.id]?[keep]:known[keep]
         if let check {
             item.gain = check.gain; item.possible = check.possible; item.units = check.units.count; item.packageID = check.packageID; item.checkedAt = check.at
             item.proofs = check.proofs; item.held = Array(check.held.prefix(6))

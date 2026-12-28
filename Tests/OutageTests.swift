@@ -52,9 +52,10 @@ import Foundation
         // The stack in work is skipped, but not when the Mac itself went down, and not for a new build.
         func marked(_ build: String = AgentStore.build) { archive.keep(StackSkip(stackID:"st_a",title:"„review“ in nordlicht",build:build,at:now-300),StackSkip.marker) }
         ended(); marked()
-        try archive.save(StackChecks(scanAt:1,items:[StackCheck(StackPackage(stack:stack("st_a"),units:[],gain:0,possible:0,held:[:],kept:[],unique:[],uniqueCount:0,keep:3,at:1,revision:0))]))
+        try archive.save(StackChecks(scanAt:1,items:[StackCheck(StackPackage(stack:stack("st_a"),units:[],gain:0,possible:0,held:[:],kept:[],unique:[],uniqueCount:0,keep:3,at:1,revision:0))],generation:"i_before"))
         found = start()!
         check(found.stack == "„review“ in nordlicht" && StackSkip.all(archive).keys.contains("st_a") && archive.stackChecks()?.items.isEmpty == true,"Stapel übersprungen: \(found)")
+        check(archive.stackChecks()?.generation == "i_before","Unveränderte Prüfgeneration")
         check(found.text.contains("DiskMoth überspringt ihn, bis du die Prüfung selbst wieder startest."),found.text)
         check(archive.small(StackSkip.self,StackSkip.marker) == nil,"Marke ist verbraucht")
         StackSkip.forget("st_a",archive); check(StackSkip.all(archive).isEmpty,"auf Wunsch wieder prüfen")
@@ -71,7 +72,8 @@ import Foundation
         check(archive.small(StackSkip.self,StackSkip.marker) == nil,"auch nach einem Fehler")
 
         // Two runs in a row that end inside the same check: the second start leaves the stack out.
-        try archive.save(StackIndex(rules:StackIndex.rules,at:now,scanAt:now,stacks:[stack("st_a"),stack("st_b")],curves:[:],partial:false))
+        try archive.save(Scan(from:now-1,at:now,day:0,visible:0,newBytes:0,files:0,directories:0,deniedCount:0,vanished:0,denied:[],entries:[],groups:[]))
+        try archive.save(StackIndex(rules:StackIndex.rules,at:now,scanAt:now,stacks:[stack("st_a"),stack("st_b")],curves:[:],partial:false,generation:"i_after",scanStamp:StackEvidence.scanStamp(archive,at:now)))
         let db = try AgentStore(archive.folder,write:true)
         ended(); marked(); _ = start()
         let done = DispatchSemaphore(value:0), box = NSLock(); var last = StackDesk.State(), looked = Set<String>()

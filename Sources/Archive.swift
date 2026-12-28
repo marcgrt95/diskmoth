@@ -231,11 +231,15 @@ final class Archive {
     /// Keeps every scan of the last day, then one per two hours, then one per six hours,
     /// at most 14 days and 60 MiB.
     @discardableResult
-    func save(_ scan: Scan) throws -> Bool {
+    func save(_ scan: Scan) throws -> Bool { try save(scan) { _ in } }
+
+    @discardableResult
+    func save(_ scan: Scan,didStore: (String?) -> Void) throws -> Bool {
         var history = scan
         history.residue = nil
         history.arrivals = nil
         try write(history, "\(scan.at).scan")
+        didStore(StackEvidence.scanStamp(self,at:scan.at))
         cacheLock.lock()
         cache.removeAll { $0.at == scan.at }
         cacheLock.unlock()

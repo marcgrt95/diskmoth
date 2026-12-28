@@ -27,7 +27,7 @@ extension AgentStore {
             VALUES(?,?,?,?,?,?,?,'hook',?,?,?)
             """,[step,id,tool,e.task,e.variant,e.variant.hasPrefix("macos") ? "macos":nil,
                   e.variant.split(separator:"-").last.map(String.init),opening ? at:nil,initial,at])
-        let prior = try rows("SELECT pathKey,objectID,generation,beforeBytes,relativePath FROM output_traces WHERE stepID=?",[step])
+        let prior: [[String]] = opening ? [] : try rows("SELECT pathKey,objectID,generation,beforeBytes,relativePath FROM output_traces WHERE stepID=?",[step])
         var byPath = Dictionary(uniqueKeysWithValues:prior.map { ($0[0],$0) })
         let beforeIDs = Set(prior.map { $0[1] })
         let start = old?.first ?? at
@@ -35,46 +35,56 @@ extension AgentStore {
         var exact = false, conflict = false, changed = false
         let paths = objects.map { digest([archiveID,e.root + "/" + $0.path]) }
         guard Set(paths).count == paths.count else { throw AgentError.invalid }
-        func trace(_ path: String, _ key: String, _ object: String, _ generation: String, _ before: String?,
-                   _ after: String?, _ change: String, _ declared: Bool) throws {
-            let peers: [[String]] = opening ? [] : try rows("""
+        let rootKey = digest([archiveID,e.root])
+        let peersSQL = """
                 SELECT t.stepID FROM output_traces t JOIN run_steps s ON s.stepID=t.stepID
                 WHERE t.pathKey=? AND t.stepID<>? AND s.startedAt<=? AND coalesce(s.endedAt,CAST(? AS INTEGER))>=CAST(? AS INTEGER)
                   AND t.change<>'baseline'
-                """,[key,step,at,at,start])
-            let shared = !opening && !peers.isEmpty
-            let relation = shared ? "conflicting":unknown ? "unknown":declared ? "exact":"time_only"
-            if shared {
-                for peer in peers {
-                    try run("UPDATE output_traces SET conflict='writers',relation='conflicting',revision=revision+1 WHERE stepID=? AND pathKey=?",[peer[0],key])
-                    try run("UPDATE run_steps SET coverage='shared',revision=revision+1 WHERE stepID=?",[peer[0]])
-                }
-            }
-            conflict = conflict || shared
-            exact = exact || relation == "exact"
-            changed = true
-            try run("""
+                """
+        let insertSQL = """
                 INSERT INTO output_traces(stepID,pathKey,objectID,generation,rootKey,relativePath,beforeBytes,afterBytes,
                   relation,evidence,writerKey,firstAt,lastAt,conflict,change,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,[step,key,object,generation,digest([archiveID,e.root]),path,before,after,relation,
-                      declared ? "declared":"observed",tool,start,at,shared ? "writers":nil,change,at])
+                """
+        typealias Execute = ([String?]) throws -> [[String]]
+        func write(_ insertTrace: Execute, _ peersForPath: Execute) throws {
+            func trace(_ path: String, _ key: String, _ object: String, _ generation: String, _ before: String?,
+                       _ after: String?, _ change: String, _ declared: Bool) throws {
+                let peers: [[String]] = opening ? [] : try peersForPath([key,step,at,at,start])
+                let shared = !opening && !peers.isEmpty
+                let relation = shared ? "conflicting":unknown ? "unknown":declared ? "exact":"time_only"
+                if shared {
+                    for peer in peers {
+                        try run("UPDATE output_traces SET conflict='writers',relation='conflicting',revision=revision+1 WHERE stepID=? AND pathKey=?",[peer[0],key])
+                        try run("UPDATE run_steps SET coverage='shared',revision=revision+1 WHERE stepID=?",[peer[0]])
+                    }
+                }
+                conflict = conflict || shared
+                exact = exact || relation == "exact"
+                changed = true
+                _ = try insertTrace([step,key,object,generation,rootKey,path,before,after,relation,
+                          declared ? "declared":"observed",tool,start,at,shared ? "writers":nil,change,at])
+            }
+            for (index,o) in objects.enumerated() {
+                let key = paths[index], previous = byPath.removeValue(forKey:key)
+                if !opening && previous?[2] == o.generation && previous?[1] == o.object { continue }
+                let change = opening ? "baseline":unknown ? "firstObserved":previous != nil ? "overwritten":
+                              beforeIDs.contains(o.object) ? "moved":"created"
+                let stampOnly = o.stampOnly == true
+                let before = stampOnly ? nil:opening ? String(o.bytes):unknown ? nil:previous?[3] ?? "0"
+                try trace(o.path,key,o.object,o.generation,before,opening || stampOnly ? nil:String(o.bytes),
+                          !opening && stampOnly ? "directory_stamp":change,o.declared && !stampOnly)
+            }
+            // A link may now occupy a previously sampled path. Never infer a
+            // removal from that absence. Other observed files remain comparable.
+            if !opening && !unknown && (e.excludedLinks ?? 0) == 0 {
+                for (_,r) in byPath where !r[3].isEmpty { try trace(r[4],r[0],r[1],r[2],r[3],"0","removed",false) }
+            }
         }
-        for (index,o) in objects.enumerated() {
-            let key = paths[index], previous = byPath.removeValue(forKey:key)
-            if !opening && previous?[2] == o.generation && previous?[1] == o.object { continue }
-            let change = opening ? "baseline":unknown ? "firstObserved":previous != nil ? "overwritten":
-                          beforeIDs.contains(o.object) ? "moved":"created"
-            let stampOnly = o.stampOnly == true
-            let before = stampOnly ? nil:opening ? String(o.bytes):unknown ? nil:previous?[3] ?? "0"
-            try trace(o.path,key,o.object,o.generation,before,opening || stampOnly ? nil:String(o.bytes),
-                      !opening && stampOnly ? "directory_stamp":change,o.declared && !stampOnly)
+        try withStatement(insertSQL) { insert in
+            if opening { try write(insert, { _ in [] }) }
+            else { try withStatement(peersSQL) { peers in try write(insert,peers) } }
         }
         if opening { return }
-        // A link may now occupy a previously sampled path. Never infer a
-        // removal from that absence. Other observed files remain comparable.
-        if !unknown && (e.excludedLinks ?? 0) == 0 {
-            for (_,r) in byPath where !r[3].isEmpty { try trace(r[4],r[0],r[1],r[2],r[3],"0","removed",false) }
-        }
         let uncertainAbsence = (e.excludedLinks ?? 0) > 0 && byPath.values.contains { !$0[3].isEmpty }
         let coverage = conflict ? "shared":unknown ? "baseline_missing":uncertainAbsence ? "partial":exact ? "exact":
             !changed && e.task == "read" ? "no_output":"unknown"

@@ -185,7 +185,9 @@ final class MergeRun {
                         checkpoint: @escaping Checkpoint = { _,_,_ in }) throws -> Report? {
         try slim(db)
         let view = service.view()
-        guard let found = try MergePackage.read(view,db:db,limit:room(db)) else {
+        let limit = try room(db)
+        guard limit > 0 else { throw AgentError("store_full",dm("Kein Platz für weitere Aufträge."),4) }
+        guard let found = try MergePackage.read(view,db:db,limit:limit) else {
             throw AgentError("index_missing",dm("Der Vergleich gleicher Dateien fehlt noch."),3)
         }
         let known = TwinRules.ignored(found.items.flatMap { [$0.source.path,$0.target.path] })
@@ -216,8 +218,13 @@ final class MergeRun {
     /// A run must never end because its journal is full. Half of the free room stays for everything else.
     static func room(_ db: AgentStore) throws -> Int {
         func number(_ name: String) throws -> Int { Int(try db.scalar("PRAGMA "+name) ?? "") ?? 0 }
-        let pages = try number("max_page_count")-number("page_count")+number("freelist_count")
-        return max(1,min(maximum,try pages*number("page_size")/2/1500))
+        return try room(maxPages:number("max_page_count"),pages:number("page_count"),
+                        unused:number("freelist_count"),pageSize:number("page_size"))
+    }
+
+    static func room(maxPages: Int, pages: Int, unused: Int, pageSize: Int) -> Int {
+        let available = max(0,maxPages-pages+unused)
+        return max(0,min(maximum,available*pageSize/2/1500))
     }
 
     private func start() throws -> Report {

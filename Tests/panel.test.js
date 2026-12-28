@@ -39,6 +39,12 @@ vm.runInContext(`
     const hookStatus=overrides=>hookWindow({sinceUpdate:{since:100,clients:[{client:'claude',
       state:'partial',received:4,acknowledged:4,errors:0,pending:0,partial:1,baselineMissing:1,allPhases:true,...overrides}]}});
     assert(hookStatus({}).includes(trackingCopy.baseline));
+    assert(hookStatus({}).includes(trackingCopy.partial));
+    assert(!hookStatus({state:'failing'}).includes(trackingCopy.baseline));
+    assert(hookStatus({state:'ok',received:undefined}).includes(trackingCopy.unknown));
+    assert(hookStatus({state:undefined}).includes(trackingCopy.unknown));
+    assert(!hookStatus({state:'<img>',client:'<img>'}).includes('<img>'));
+    assert(hookWindow({sinceUpdate:{state:'unknown'}}).includes(trackingCopy.unknown));
     assert(hookStatus({partial:2}).includes(trackingCopy.partial));
     assert(hookStatus({allPhases:false}).includes(trackingCopy.partial));
     assert(hookStatus({state:'failing'}).includes(trackingCopy.failing));

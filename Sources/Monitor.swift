@@ -258,6 +258,7 @@ final class Monitor {
     private var refreshing = false
     private var rawAdvice: Advice?
     private var scan: Scan?
+    private var scanStamp: String?
     private var projects: [ProjectSample] = []
     private var daily: ProjectReport?
     private var marks: [Int: TimelineMark] = [:]
@@ -360,6 +361,7 @@ final class Monitor {
         queue.async { [self] in
             archive.publishDiskAccess(DiskAccessProbe.measure())
             scan = archive.latest()
+            scanStamp = scan.flatMap { StackEvidence.scanStamp(archive,at:$0.at) }
             if let latest = scan { scan?.residue = archive.residue(for:latest) }
             let now = epoch()
             pulses = Archive.compact(restoredPulses, now: now)
@@ -425,7 +427,7 @@ final class Monitor {
                     self.refreshAdvice(scan)
                 }
             case .stacks:
-                if let scan = self.scan, !self.board.scanning { self.stackDesk.check(scan) }
+                if let scan = self.scan, !self.board.scanning { self.stackDesk.check(scan,expectedStamp:self.scanStamp) }
             case .twins:
                 if let scan = self.scan, !self.board.scanning { self.desk.compare(scan) }
             case .simulators:
@@ -1336,6 +1338,12 @@ final class Monitor {
     }
 
     private func updateRecovery() {
+        if let preview = board.stacks?.evidence,
+           preview.scanAt != board.scanAt || preview.indexStamp == nil || preview.indexStamp != StackEvidence.indexStamp(archive) ||
+             preview.scanStamp == nil || preview.scanStamp != scanStamp ||
+             preview.scanStamp != StackEvidence.scanStamp(archive,at:preview.scanAt) {
+            board.stacks?.invalidatePreview()
+        }
         board.recovery = Recovery(folders:board.advising ? nil : board.cleanup?.suggestedBytes,
             options:board.cleanup?.options ?? [], stacks:board.stacks?.progress == nil ? board.stacks?.evidence : nil,
             merge:board.merge?.progress == nil ? board.merge?.evidence : nil,
@@ -1807,7 +1815,8 @@ final class Monitor {
                     probeFree = result.free
                     probeScans.removeAll()
                     do {
-                        if try !archive.save(result) {
+                        scanStamp = nil
+                        if try !archive.save(result,didStore:{ scanStamp = $0 }) {
                             self.scan?.residue = nil
                             board.error = dm("DiskMoth hat die Messung gespeichert. Die Übersicht der Projektdateien ließ sich nicht speichern.")
                         }
@@ -1825,7 +1834,7 @@ final class Monitor {
                     } else { startup.finish() }
                     if claim >= 0, !executing {
                         if !startup.pending(.twins) { desk.compare(result) }
-                        if !startup.pending(.stacks) { stackDesk.check(result) }
+                        if !startup.pending(.stacks) { stackDesk.check(result,expectedStamp:scanStamp) }
                         if !startup.pending(.simulators) { simDesk.refresh(measure:true) }
                     }
                     // Scope activity must belong to this inventory, even with the window closed.
