@@ -12,9 +12,17 @@ struct HookDelivery: Codable {
     var gap: String?
 
     private var revision: String {
-        guard receiver == 48 else { return hookVersion }
+        guard let receiver, receiver == 48 || receiver == 51 else { return hookVersion }
         let reason = partial && ["input","identity","index","transport"].contains(gap ?? "") ? "." + gap! : ""
-        return "3.0.r48" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
+        return "3.0.r\(receiver)" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
+    }
+
+    func observations(_ db: AgentStore) throws -> [TraceObject] {
+        guard let ref = _objects.reference else { return objects }
+        guard receiver == 51 else { throw AgentError.invalid }
+        let rows = try ref.load(db)
+        guard rows.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
+        return rows
     }
 
     var requestID: String { "h_" + String(turnKey.prefix(62)) }
@@ -52,8 +60,11 @@ struct HookDelivery: Codable {
               ["unknown","debug","release","macos-debug","macos-release"].contains(variant),
               ["open","failed","cancelled","succeeded","unknown"].contains(outcome),
               hookVersion == "3.0", validAgentPath(root), seq >= 0, occurredAt >= 0, occurredAt <= now+300,
-              (0...2000).contains(excludedLinks ?? 0), objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
-        let content = try encoded(objects.sorted { $0.path < $1.path })
+              (0...8192).contains(excludedLinks ?? 0), objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
+        // Validate before a missing begin can start a session. Read again on
+        // attach, before taking the write lock. Ack needs only the fingerprint.
+        let observed = action == "receive" || action == "attach" ? try observations(db) : []
+        let content = try _objects.reference.map { "sample:" + $0.sha256 } ?? encoded(objects.sorted { $0.path < $1.path })
         var fields = [client,turnKey,phase,toolKey ?? "",root,task,variant,outcome,content,String(partial)]
         if receiver != nil || excludedLinks != nil { fields += [revision,String(excludedLinks ?? 0)] }
         let fingerprint = digest(fields)
@@ -95,7 +106,7 @@ struct HookDelivery: Codable {
                     if s.ended != nil {
                         if phase == "end" { return try mark("acknowledged",session:owner) }
                         if phase.hasPrefix("step"), s.root == root {
-                            try db.recordStep(self,run:s.runID,late:true)
+                            try db.recordStep(self,objects:observed,run:s.runID,late:true)
                         }
                         return try mark("ambiguous","late",session:owner)
                     }
@@ -120,7 +131,7 @@ struct HookDelivery: Codable {
             if action == "attach" {
                 guard s.ended == nil else { return try mark("ambiguous","late",session:owner) }
                 _ = try mark("attached",session:owner)
-                if phase.hasPrefix("step") { try db.recordStep(self,run:s.runID,late:false) }
+                if phase.hasPrefix("step") { try db.recordStep(self,objects:observed,run:s.runID,late:false) }
                 return try mark("recorded",partial ? "baseline_missing":nil)
             }
             guard action == "ack", previous?.first == "recorded", phase != "end" || s.ended != nil else { throw AgentError.conflict }
@@ -181,6 +192,27 @@ struct HookDelivery: Codable {
               let entries = try? JSONDecoder().decode([String:Fault].self,from:data) else { return [] }
         return entries.values.filter { $0.at >= since && (1...1_000_000_000).contains($0.count) &&
             ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains($0.code) }
+    }
+
+    // The pinned worker owns its JSON until delivery or expiry. Never reap
+    // between publishing a sample and publishing its envelope.
+    static func reapSamples(_ folder: URL) {
+        let dir = folder.appendingPathComponent("hooks-v3")
+        guard Archive.physical(dir) == dir.path else { return }
+        let fd = open(dir.path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var st = stat()
+        guard flock(fd,LOCK_EX|LOCK_NB) == 0, fstat(fd,&st) == 0,
+              st.st_uid == getuid(), st.st_mode & 0o777 == 0o700,
+              let names = try? FileManager.default.contentsOfDirectory(atPath:dir.path) else { return }
+        for name in names where name.hasSuffix(".sample") && name.utf8.count == 62 {
+            guard name.range(of:"^[0-9]{22}-[0-9a-f]{32}\\.sample$",options:.regularExpression) != nil,
+                  fstatat(fd,String(name.dropLast(7))+".json",&st,AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT,
+                  fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG,
+                  st.st_uid == getuid(), st.st_nlink == 1, st.st_mode & 0o777 == 0o600 else { continue }
+            _ = unlinkat(fd,name,0)
+        }
     }
 
     // Only the monitor can close a gap. Keep a newer gap if it appeared during the scan.

@@ -114,11 +114,25 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
-            self.assertEqual(row["receiver"],48)
+            self.assertEqual(row["receiver"],51)
             self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
+        for i in range(2500):
+            (review/("mid-%04d.txt"%i)).touch()
+        packages = review/"node_modules"
+        packages.mkdir()
+        (packages/"excluded.js").touch()
+        for event in ("PreToolUse","PostToolUse"):
+            row=self.send(event,turn_id="one",call_id="secret-wide")
+            self.assertFalse(row["partial"])
+            self.assertLessEqual(len(b.encode(row)),64000)
+            ref=row["objects"]
+            blob=(b.BASE/(ref["sample"]+".sample")).read_bytes()
+            self.assertEqual(b.hashlib.sha256(blob).hexdigest(),ref["sha256"])
+            self.assertEqual(json.loads(blob)["count"],3981)
+            self.assertEqual(len(list(b.BASE.glob("*.sample"))),1)
         # Exceed the visit budget. Dropped observations must remain explicit.
-        for i in range(600):
+        for i in range(6800):
             (review/("extra-%04d.txt"%i)).touch()
         row=self.send("PreToolUse",turn_id="one",call_id="secret-b")
         self.assertTrue(row["partial"])

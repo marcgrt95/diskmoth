@@ -9,7 +9,7 @@ final class BackgroundReads: @unchecked Sendable {
 
     func rate(at now: Double) -> Int {
         guard let start else { return 32 }
-        return now-start < 45 ? 8 : 16
+        return now-start < 45 ? 2 : 4
     }
     static let block = 1 << 20
     private let lock = NSLock()
@@ -36,7 +36,7 @@ final class BackgroundReads: @unchecked Sendable {
                 until = now
                 return
             }
-            until = max(now, max(last,until) + Double(read-bytes)/Double(32 * BackgroundReads.block))
+            until = max(now, max(last,until) + Double(read-bytes)/Double(8 * BackgroundReads.block))
         }
     }
     private var feedback = Feedback()

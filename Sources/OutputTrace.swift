@@ -14,7 +14,7 @@ struct TraceObject: Codable {
 }
 
 extension AgentStore {
-    func recordStep(_ e: HookDelivery, run id: String, late: Bool) throws {
+    func recordStep(_ e: HookDelivery, objects: [TraceObject], run id: String, late: Bool) throws {
         guard let tool = e.toolKey else { throw AgentError.invalid }
         let step = digest([id,tool]), at = String(e.occurredAt)
         let opening = e.phase == "step_begin"
@@ -33,11 +33,11 @@ extension AgentStore {
         let start = old?.first ?? at
         if !opening { try run("DELETE FROM output_traces WHERE stepID=?",[step]) }
         var exact = false, conflict = false, changed = false
-        let paths = e.objects.map { digest([archiveID,e.root + "/" + $0.path]) }
+        let paths = objects.map { digest([archiveID,e.root + "/" + $0.path]) }
         guard Set(paths).count == paths.count else { throw AgentError.invalid }
         func trace(_ path: String, _ key: String, _ object: String, _ generation: String, _ before: String?,
                    _ after: String?, _ change: String, _ declared: Bool) throws {
-            let peers = try rows("""
+            let peers: [[String]] = opening ? [] : try rows("""
                 SELECT t.stepID FROM output_traces t JOIN run_steps s ON s.stepID=t.stepID
                 WHERE t.pathKey=? AND t.stepID<>? AND s.startedAt<=? AND coalesce(s.endedAt,CAST(? AS INTEGER))>=CAST(? AS INTEGER)
                   AND t.change<>'baseline'
@@ -59,7 +59,7 @@ extension AgentStore {
                 """,[step,key,object,generation,digest([archiveID,e.root]),path,before,after,relation,
                       declared ? "declared":"observed",tool,start,at,shared ? "writers":nil,change,at])
         }
-        for (index,o) in e.objects.enumerated() {
+        for (index,o) in objects.enumerated() {
             let key = paths[index], previous = byPath.removeValue(forKey:key)
             if !opening && previous?[2] == o.generation && previous?[1] == o.object { continue }
             let change = opening ? "baseline":unknown ? "firstObserved":previous != nil ? "overwritten":

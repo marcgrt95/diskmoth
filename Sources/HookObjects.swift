@@ -6,6 +6,30 @@ import Foundation
 /// ordinary TraceObjects regardless of which receiver sent the event.
 @propertyWrapper
 struct HookObjects: Codable {
+    struct Reference: Codable {
+        let sample, sha256: String
+        func load(_ db: AgentStore) throws -> [TraceObject] {
+            let folder = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
+            guard sample.utf8.count == 55, sample.range(of:"^[0-9]{22}-[0-9a-f]{32}$",options:.regularExpression) != nil,
+                  Archive.physical(folder) == folder.path else { throw AgentError.invalid }
+            let dir = open(folder.path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+            guard dir >= 0 else { throw AgentError.store }
+            defer { close(dir) }
+            var st = stat()
+            guard fstat(dir,&st) == 0, st.st_uid == getuid(), st.st_mode & 0o777 == 0o700 else { throw AgentError.store }
+            let fd = openat(dir,sample+".sample",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
+            guard fd >= 0 else { throw errno == ENOENT || errno == ELOOP ? AgentError.invalid : AgentError.store }
+            defer { close(fd) }
+            guard fstat(fd,&st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1,
+                  st.st_uid == getuid(), st.st_mode & 0o777 == 0o600, (1...524288).contains(st.st_size),
+                  let data = try FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:524289),
+                  data.count == st.st_size, digestHex(SHA256.hash(data:data)) == sha256 else { throw AgentError.invalid }
+            guard let value = try? JSONDecoder().decode(HookObjects.self,from:data),
+                  value.reference == nil, !value.wrappedValue.isEmpty, value.wrappedValue.count <= 8192 else { throw AgentError.invalid }
+            return value.wrappedValue
+        }
+    }
+    private(set) var reference: Reference?
     let wrappedValue: [TraceObject]
     init(wrappedValue: [TraceObject]) { self.wrappedValue = wrappedValue }
 
@@ -25,9 +49,14 @@ struct HookObjects: Codable {
             wrappedValue = legacy
             return
         }
+        if let ref = try? container.decode(Reference.self) {
+            reference = ref
+            wrappedValue = []
+            return
+        }
         let p = try container.decode(Packed.self)
-        guard p.version == 1, (1...2000).contains(p.count), p.ids.count == 24*p.count,
-              (1...393216).contains(p.length), !p.fields.isEmpty else { throw AgentError.invalid }
+        guard p.version == 1, (1...8192).contains(p.count), p.ids.count == 24*p.count,
+              (1...1048576).contains(p.length), !p.fields.isEmpty else { throw AgentError.invalid }
         let raw = try Self.inflate(p.fields,length:p.length)
         var hash = SHA256()
         hash.update(data:p.ids)
@@ -55,7 +84,7 @@ struct HookObjects: Codable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(wrappedValue)
+        if let reference { try container.encode(reference) } else { try container.encode(wrappedValue) }
     }
 
     // Raw DEFLATE, hard upper bound checked before allocation. An extra byte
@@ -73,8 +102,16 @@ struct HookObjects: Codable {
                 stream.pointee.src_size = input.count
                 stream.pointee.dst_ptr = output.bindMemory(to:UInt8.self).baseAddress!
                 stream.pointee.dst_size = output.count
-                return compression_stream_process(stream,Int32(COMPRESSION_STREAM_FINALIZE.rawValue)) == COMPRESSION_STATUS_END
-                    && stream.pointee.src_size == 0 && stream.pointee.dst_size == 1
+                // A large expansion may still have buffered output after all input was consumed.
+                while true {
+                    let before = (stream.pointee.src_size,stream.pointee.dst_size)
+                    let status = compression_stream_process(stream,Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                    if status == COMPRESSION_STATUS_END {
+                        return stream.pointee.src_size == 0 && stream.pointee.dst_size == 1
+                    }
+                    guard status == COMPRESSION_STATUS_OK, stream.pointee.dst_size > 0,
+                          before != (stream.pointee.src_size,stream.pointee.dst_size) else { return false }
+                }
             }
         }
         guard valid else { throw AgentError.invalid }

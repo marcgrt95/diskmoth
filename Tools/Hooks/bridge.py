@@ -283,7 +283,7 @@ def safe_name(name):
 
 
 def index(root, declared, deadline, excluded=None):
-    objects, partial, remaining = [], False, 2000
+    objects, partial, remaining = [], False, 8192
     size = 0
     device = root.stat().st_dev
     stack = [root / p for p in reversed(("builds","review","test-results","build","tmp"))]
@@ -311,7 +311,7 @@ def index(root, declared, deadline, excluded=None):
                    generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
                    bytes=st.st_blocks*512, declared=rel in declared)
         size += len(encode(obj))+1
-        if size <= 393216:
+        if size <= 1572864:
             objects.append(obj)
 
     while stack:
@@ -349,6 +349,15 @@ def index(root, declared, deadline, excluded=None):
                             except OSError:
                                 partial = True
                                 continue
+                            if (child.name == "node_modules" and stat.S_ISDIR(info.st_mode)
+                                    and info.st_dev == device and info.st_uid == os.getuid()):
+                                # Package dependencies, like top-level node_modules, are hints only.
+                                remaining -= 1
+                                seen.add(key)
+                                objects.append(dict(path=key,object=hashed(info.st_dev,info.st_ino,info.st_birthtime)[:24],
+                                    generation=hashed(info.st_mtime_ns,info.st_ctime_ns)[:24],
+                                    bytes=0,declared=False,stampOnly=True))
+                                continue
                             if stat.S_ISDIR(info.st_mode):
                                 if len(stack) >= remaining:
                                     return objects, True
@@ -363,7 +372,7 @@ def index(root, declared, deadline, excluded=None):
                                 partial = True
                             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                                 observe(key,info)
-                                if size > 393216:
+                                if size > 1572864:
                                     return objects, True
                     if st.st_ctime_ns != os.fstat(fd).st_ctime_ns or not os.path.samestat(st,p.lstat()):
                         partial = True
@@ -375,7 +384,7 @@ def index(root, declared, deadline, excluded=None):
             continue
         except (OSError,RuntimeError):
             partial = True
-    if size > 393216:
+    if size > 1572864:
         partial = True
     return objects, partial
 
@@ -535,7 +544,7 @@ class HookInput:
 
 
 
-def wire_objects(objects, partial):
+def wire_objects(objects, partial, *, extended=False):
     """Fit the existing worker. Never turn a truncated sample into a complete one."""
     if len(encode(objects)) <= 55000:
         return objects, partial
@@ -553,7 +562,7 @@ def wire_objects(objects, partial):
     packed = dict(version=1, count=len(rows), length=len(raw), ids=b64(ids),
                   fields=b64(compressor.compress(raw)+compressor.flush()),
                   checksum=b64(hashlib.sha256(ids+raw).digest()))
-    if len(raw) <= 393216 and len(encode(packed)) <= 62500:
+    if len(rows) <= 8192 and len(raw) <= 1048576 and len(encode(packed)) <= (524288 if extended else 62500):
         return packed, partial
     # Highly variable names or an exceptional number of files may still
     # exceed the envelope. Retain the original priority order and mark the gap.
@@ -631,7 +640,7 @@ def receive(client, payload):
         excluded = []
         objects,partial = index(root,declared,until,excluded) if phase.startswith("step") and task!="read" else ([],False)
         gap = "input" if payload.get("_partial") else "index" if partial else None
-        objects,partial = wire_objects(objects,bool(gap))
+        objects,partial = wire_objects(objects,bool(gap),extended=True)
         samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded)
     with locked():
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
@@ -728,6 +737,23 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
     turns[group] = state
     files = list(BASE.glob("*.json"))
     total = 0
+    # Under the enqueue lock. The resident worker removes the matching JSON
+    # only after delivery. Retries keep the exact original snapshot.
+    for part in BASE.glob("*.sample"):
+        if not re.fullmatch(r"[0-9]{22}-[0-9a-f]{32}\.sample",part.name):
+            continue
+        try:
+            info = part.lstat()
+            try:
+                part.with_suffix(".json").lstat()
+            except FileNotFoundError:
+                if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                        and info.st_nlink == 1 and info.st_mode & 0o777 == 0o600):
+                    part.unlink()
+                continue
+            total += info.st_size
+        except FileNotFoundError:
+            pass
     for p in files:
         try:
             total += p.lstat().st_size
@@ -752,23 +778,28 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous,receiver=48,gap=gap,excludedLinks=excluded)
+                    ambiguous=ambiguous,receiver=51,gap=gap,excludedLinks=excluded)
         size = len(encode(data))
+        target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
+        snapshot = None
         if size > LIMIT and isinstance(objects,dict):
-            # Long project roots must not drop the step itself.
-            data.update(objects=[],partial=True,gap="transport")
+            snapshot = objects
+            blob = encode(objects)
+            total += len(blob)
+            data["objects"] = dict(sample=target.stem,sha256=hashlib.sha256(blob).hexdigest())
             size = len(encode(data))
         total += size
         if size > LIMIT or total > 8388608 or len(files)+len(outgoing) >= 4096:
             atomic(BASE/"overflow",now)
             return
-        outgoing.append(data)
+        outgoing.append((target,data,snapshot))
     if len(encode(turns)) > 1048576:
         atomic(BASE/"overflow",now)
         return
     atomic(path,turns)
-    for data in outgoing:
-        target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
+    for target,data,snapshot in outgoing:
+        if snapshot is not None:
+            atomic(target.with_suffix(".sample"),snapshot)
         atomic(target,data)
 
 
