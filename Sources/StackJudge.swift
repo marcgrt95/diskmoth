@@ -562,7 +562,8 @@ final class StackJudge {
             var records = 0
             for item in Self.names(folder) where item.type == DT_REG && uses(item.name) {
                 if Self.reports(item.name) { records += 1; if records > 5000 { continue } }
-                read(folder+"/"+item.name,base,folder)
+                if BackgroundReads.preview?.cancelled() == true { return members.map { folded($0.path) } }
+                autoreleasepool { read(folder+"/"+item.name,base,folder) }
             }
         }
         // A script inside one package may work with another one. The report of a run only tells what happened.
@@ -675,7 +676,7 @@ final class StackJudge {
         if let hit = seals[key] { return hit }
         if failures[key] != nil { return nil }
         do {
-            let seal = try StackSeal.read(path,removable:removable,cancelled:cancelled)
+            let seal = try autoreleasepool { try StackSeal.read(path,removable:removable,cancelled:cancelled) }
             seals[key] = seal
             return seal
         } catch { failures[key] = (error as? AgentError)?.code ?? "unreadable"; return nil }

@@ -461,6 +461,7 @@ final class StackDesk {
             for stack in ordered(index.stacks) where !rules.silent.contains(stack.id) && crashed[stack.id] == nil {
                 guard !read({ stopCheck }) else { unfinished = true; break }
                 judge(stack)
+                if unfinished { break }
             }
             state.checking = nil
             store(index)
@@ -478,8 +479,16 @@ final class StackDesk {
         state.sizing = true
         for stack in due {
             guard !read({ stopCheck }) else { unfinished = true; break }
-            let size = try? StackSkip.guarded(stack,archive) { try OwnSize.read(stack,cancelled:{ [self] in read { stopCheck } }) }
-            if read({ stopCheck }) { unfinished = true; break }
+            let allowance = BackgroundReads.Allowance()
+            guard BackgroundReads.shared.checkpoint(allowance) else { unfinished = true; break }
+            let size = try? autoreleasepool {
+                try StackSkip.guarded(stack,archive) {
+                    try OwnSize.read(stack,cancelled:{ [self] in
+                        read { stopCheck } || !BackgroundReads.shared.checkpoint(allowance)
+                    })
+                }
+            }
+            if allowance.exceeded || read({ stopCheck }) { unfinished = true; break }
             sizes[stack.id] = size
             render()
         }
@@ -500,12 +509,18 @@ final class StackDesk {
         state.checking = stack.id
         changed(state)
         do {
-            let preview = BackgroundReads.Preview(cancelled:{ [self] in read { stopCheck } },
-                                                  pace:BackgroundReads.shared.pace)
+            let allowance = BackgroundReads.Allowance()
+            defer { if allowance.exceeded { unfinished = true } }
+            let preview = BackgroundReads.Preview(cancelled:{ [self] in
+                read { stopCheck } || allowance.exceeded || !BackgroundReads.shared.checkpoint(allowance)
+            }, pace:BackgroundReads.shared.pace)
+            guard !preview.cancelled() else { return }
             let list = try StackSkip.guarded(stack,archive) {
                 try BackgroundReads.$preview.withValue(preview) {
                     try autoreleasepool {
-                        try Self.judge(stack,archive:archive,cancelled:preview.cancelled)
+                        let result = try Self.judge(stack,archive:archive,cancelled:preview.cancelled)
+                        guard !preview.cancelled() else { throw AgentError.timeout }
+                        return result
                     }
                 }
             }

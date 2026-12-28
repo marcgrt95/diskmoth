@@ -282,7 +282,7 @@ def safe_name(name):
             and name.lower().rsplit(".",1)[-1] not in PRIVATE)
 
 
-def index(root, declared, deadline):
+def index(root, declared, deadline, excluded=None):
     objects, partial, remaining = [], False, 2000
     size = 0
     device = root.stat().st_dev
@@ -302,43 +302,81 @@ def index(root, declared, deadline):
     stack.extend(root / path for path in sorted(declared)
                  if all(safe_name(part) for part in Path(path).parts)
                  and Path(path).parts and Path(path).parts[0] in ("builds","review","test-results","build","tmp"))
-    # Only metadata under known output trees. Never follow links or inspect contents.
+    # Resolve each directory once. Stat children through its open descriptor,
+    # never through a possibly substituted parent. Do not retain directory handles.
     seen = set()
-    # Do not let a large review tree consume the export's entire budget.
+    def observe(rel, st):
+        nonlocal size
+        obj = dict(path=rel, object=hashed(st.st_dev,st.st_ino,st.st_birthtime)[:24],
+                   generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
+                   bytes=st.st_blocks*512, declared=rel in declared)
+        size += len(encode(obj))+1
+        if size <= 393216:
+            objects.append(obj)
+
     while stack:
         p = stack.pop()
-        if p in seen:
+        rel = str(p.relative_to(root))
+        if rel in seen:
             continue
-        seen.add(p)
+        seen.add(rel)
         if remaining <= 0 or time.monotonic() >= deadline:
             return objects, True
         remaining -= 1
         try:
             st = p.lstat()
-            if st.st_dev != device or p.is_symlink() or p.resolve() != p or st.st_uid != os.getuid():
+            if st.st_dev != device or st.st_uid != os.getuid() or stat.S_ISLNK(st.st_mode) or p.resolve() != p:
                 partial = True
                 continue
-            if stat.S_ISDIR(st.st_mode):
-                with os.scandir(p) as children:
-                    for child in children:
-                        if len(stack) >= remaining:
-                            partial = True
-                            break
-                        if safe_name(child.name):
-                            stack.append(Path(child.path))
-            elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-                rel = str(p.relative_to(root))
-                obj = dict(path=rel, object=hashed(st.st_dev,st.st_ino,st.st_birthtime)[:24],
-                           generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
-                           bytes=st.st_blocks*512, declared=rel in declared)
-                size += len(encode(obj))+1
-                if size > 393216:
-                    return objects, True
-                objects.append(obj)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                observe(rel,st)
+            elif stat.S_ISDIR(st.st_mode):
+                fd = os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    if not os.path.samestat(st,os.fstat(fd)):
+                        return objects, True
+                    with os.scandir(fd) as children:
+                        for child in children:
+                            if remaining <= 0 or time.monotonic() >= deadline:
+                                return objects, True
+                            if not safe_name(child.name):
+                                continue
+                            key = rel + "/" + child.name
+                            if key in seen:
+                                continue
+                            try:
+                                info = os.stat(child.name,dir_fd=fd,follow_symlinks=False)
+                            except OSError:
+                                partial = True
+                                continue
+                            if stat.S_ISDIR(info.st_mode):
+                                if len(stack) >= remaining:
+                                    return objects, True
+                                stack.append(p/child.name)
+                                continue
+                            seen.add(key)
+                            remaining -= 1
+                            if stat.S_ISLNK(info.st_mode) and excluded is not None:
+                                # Links are outside the regular-file sample. Never inspect targets.
+                                excluded.append(1)
+                            elif info.st_dev != device or info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                                partial = True
+                            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                observe(key,info)
+                                if size > 393216:
+                                    return objects, True
+                    if st.st_ctime_ns != os.fstat(fd).st_ctime_ns or not os.path.samestat(st,p.lstat()):
+                        partial = True
+                except FileNotFoundError:
+                    partial = True
+                finally:
+                    os.close(fd)
         except FileNotFoundError:
             continue
-        except OSError:
+        except (OSError,RuntimeError):
             partial = True
+    if size > 393216:
+        partial = True
     return objects, partial
 
 
@@ -590,9 +628,11 @@ def receive(client, payload):
         root = Path(name)
         task,variant,declared = classify(payload,root)
         until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
-        objects,partial = index(root,declared,until) if phase.startswith("step") and task!="read" else ([],False)
-        objects,partial = wire_objects(objects,partial or bool(payload.get("_partial")))
-        samples[name] = task,variant,objects,partial
+        excluded = []
+        objects,partial = index(root,declared,until,excluded) if phase.startswith("step") and task!="read" else ([],False)
+        gap = "input" if payload.get("_partial") else "index" if partial else None
+        objects,partial = wire_objects(objects,bool(gap))
+        samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded)
     with locked():
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
@@ -696,7 +736,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
     outgoing = []
     for name in current:
         turn_key = hashed(state["id"],name)
-        task,variant,objects,partial = samples.get(name,("unknown","unknown",[],False))
+        task,variant,objects,partial,gap,excluded = samples.get(name,("unknown","unknown",[],False,None,0))
         tool_key = None
         ambiguous = bool(state["ambiguous"])
         if phase.startswith("step"):
@@ -705,18 +745,18 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
                 ambiguous = True
                 tool_key = hashed(turn_key,uuid.uuid4().hex)
             if not tool or tool_key != hashed(turn_key, tool):
-                partial, objects = True, []
+                partial, objects, gap = True, [], "identity"
         outcome = END.get(event,"failed" if event == "PostToolUseFailure" else
                           "unknown" if phase == "step_end" else "open")
         event_id = hashed(client,turn_key,tool_key,phase,event)
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous)
+                    ambiguous=ambiguous,receiver=48,gap=gap,excludedLinks=excluded)
         size = len(encode(data))
         if size > LIMIT and isinstance(objects,dict):
             # Long project roots must not drop the step itself.
-            data.update(objects=[],partial=True)
+            data.update(objects=[],partial=True,gap="transport")
             size = len(encode(data))
         total += size
         if size > LIMIT or total > 8388608 or len(files)+len(outgoing) >= 4096:
