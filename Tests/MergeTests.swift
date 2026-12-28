@@ -247,6 +247,41 @@ struct MergeTests {
         expect(rounds > 2 && reads.count == 110 && index.groups.count == 41,"\(rounds) \(reads.count) \(index.groups.count)")
         expect(reads.values.allSatisfy { $0 == 1 },"doppelt gelesen")
         expect(order.prefix(30).allSatisfy { $0.contains("gleich-") },"größter Gewinn zuerst")
+
+        // One new file of an already indexed size. An unequal sample saves
+        // a full read, a matching sample never establishes equality.
+        let length = 2*Int(mib), original = noise(31,length)
+        let a = try put(alpha+"/build/large-a.bin",original)
+        let b = try put(beta+"/build/large-b.bin",original)
+        let warm = try TwinIndexer(db:db,archive:archive,scan:scan).build(scanAt:scan.at)
+        expect(warm.groups.contains { Set($0.files.map(\.path)) == Set([a,b]) })
+        let c = try put(beta+"/build/large-c.bin",noise(32,length))
+        func inspect() throws -> TwinIndex {
+            try TwinIndexer(db:db,archive:archive,scan:scan).build(scanAt:scan.at)
+        }
+        let different = try inspect()
+        expect(different.readBytes == 3*65536 && !different.groups.contains { $0.files.contains { $0.path == c } })
+        var hidden = original
+        hidden[length/4] ^= 1
+        try put(c,hidden)
+        let collision = try inspect()
+        expect(collision.readBytes == Int64(length+3*65536))
+        expect(!collision.groups.contains { $0.files.contains { $0.path == c } })
+        try put(c,original)
+        let equal = try inspect()
+        expect(equal.groups.contains { Set($0.files.map(\.path)) == Set([a,b,c]) })
+        // Repair a missing sample and still compare matching candidates in full.
+        let d = try put(beta+"/build/large-d.bin",noise(33,length))
+        let book = HashBook(archive)
+        let other = try put(alpha+"/build/large-e.bin",noise(33,length))
+        book.note(TwinIndex.File.read(other)!,String(decoding:SHA256Hex(other),as:UTF8.self))
+        book.save()
+        let imported = try inspect()
+        expect(imported.groups.contains { Set($0.files.map(\.path)) == Set([d,other]) })
+        expect(imported.readBytes == Int64(length+6*65536))
+        try put(beta+"/build/large-f.bin",noise(34,length))
+        let repaired = try inspect()
+        expect(repaired.readBytes == 3*65536)
     }
 
     static func words() throws {

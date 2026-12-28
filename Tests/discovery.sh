@@ -33,8 +33,10 @@ for dest in "$web/node_modules/example/code.js" "$web/.next/output.js" "$browser
     "$tree/builds/demo.ZIP" "$tree/builds/sub/Demo.app/unknown.bin"; do
     cp -c "$work/data" "$dest"
 done
+mkdir -p "$root/unsorted"
+cp -c "$work/data" "$root/unsorted/data.bin"
 "$binary" erfassen >/dev/null
-python3 - "$binary" "$tree" "$web" "$browser" "$swift" "$jest" <<'PY'
+python3 -B - "$binary" "$tree" "$web" "$browser" "$swift" "$jest" <<'PY'
 import sys,os,subprocess,json,pathlib
 binary,tree,web,browser,swift,jest=sys.argv[1:]
 def run(*args):
@@ -58,6 +60,42 @@ for path in options:
     assert check(path)["eligibleForDialog"],path
     assert run("agent","check","--path",path)["data"]["items"][0]["eligibleForDialog"]
 assert not check(tree)["eligibleForDialog"]
+# The project can have its own evidence below the scan threshold. Missing
+# support for a dialog confers no permission and must not hide a real lock.
+small = pathlib.Path(tree)/"review"/"unlisted"
+small.mkdir()
+file = small/"Tool"
+file.write_bytes(b"fixture")
+link = small/"link"
+link.symlink_to(small)
+history = pathlib.Path(os.environ["DISKMOTH_HOME"])
+unruled = history.parent/"root"/"unsorted"
+inputs = [str(p) for p in (small,file,link,small/"absent",unruled)]
+states = ["not_indexed","file_only","path_unverified","path_unverified","no_rule"]
+plain = run("loeschpruefung",*inputs)
+assert [c["dialogStatus"] for c in plain] == states,plain
+assert all(not c["eligibleForDialog"] and "policy" not in c and c["dialogHint"] for c in plain)
+args = [v for path in inputs for v in ("--path",path)]
+items = run("agent","check",*args)["data"]["items"]
+assert [c["dialogStatus"] for c in items] == states and [c["reasons"] for c in items] == [[s] for s in states],items
+sys.path.insert(0,"Tests")
+from mcp_client import Client
+client = Client("2025-11-25")
+try:
+    reply = client.call("tools/call",{"name":"storage_check","arguments":{"paths":inputs}})["result"]
+    assert json.loads(reply["content"][0]["text"].split(" ",1)[1])["dialogStatus"] == states
+    assert [c["dialogStatus"] for c in reply["structuredContent"]["data"]["items"]] == states
+finally:
+    client.close()
+keep = history/"behalten.json"
+assert not keep.exists()
+keep.write_text(json.dumps([str(small)]))
+for path in inputs[:2]:
+    held = check(path)
+    assert held["dialogStatus"] == "protected" and held["policy"]["reasonCodes"] == ["keep"],held
+    assert not held["eligibleForDialog"]
+keep.unlink()
+assert check(web+"/node_modules")["dialogStatus"] == "dialog"
 assert rows.get(str(pathlib.Path(browser).parent))=="container"
 assert rows.get(str(pathlib.Path(web).parents[1]))=="container"
 assert all(not x.get("command") for g in advice["protected"] for x in g["members"])

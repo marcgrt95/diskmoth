@@ -266,6 +266,39 @@ enum StackRights {
     }
 }
 
+/// Only for the lifetime of one synchronous automatic preview. Keep no paths
+/// or content. A hit still requires two freshly opened, matching descriptors.
+final class PreviewComparisons {
+    struct Version: Hashable {
+        let volume: dev_t, inode: ino_t, size: off_t
+        let born, bornNS, modified, modifiedNS, changed, changedNS: Int
+        init(_ s: stat) {
+            volume = s.st_dev; inode = s.st_ino; size = s.st_size
+            born = s.st_birthtimespec.tv_sec; bornNS = s.st_birthtimespec.tv_nsec
+            modified = s.st_mtimespec.tv_sec; modifiedNS = s.st_mtimespec.tv_nsec
+            changed = s.st_ctimespec.tv_sec; changedNS = s.st_ctimespec.tv_nsec
+        }
+    }
+
+    struct Pair: Hashable {
+        let left, right: Version
+        init(_ a: stat,_ b: stat) {
+            let swap = (a.st_dev,a.st_ino) > (b.st_dev,b.st_ino)
+            left = Version(swap ? b:a); right = Version(swap ? a:b)
+        }
+    }
+
+    private var results = [Pair:Bool]()
+    private let lock = NSLock()
+    subscript(_ pair: Pair) -> Bool? {
+        get { lock.lock(); defer { lock.unlock() }; return results[pair] }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            if results.count < 4096 { results[pair] = newValue }
+        }
+    }
+}
+
 /// Streams a plain file through a comparison without keeping it in memory.
 enum StackBytes {
     private static func room(_ size: Int64) -> Int { Int(max(1,min(size,mib))) }
@@ -309,6 +342,17 @@ enum StackBytes {
         var s = stat(), t = stat()
         guard x >= 0, y >= 0, fstat(x,&s) == 0, fstat(y,&t) == 0 else { return nil }
         guard s.st_size == t.st_size else { return false }
+        if let preview = BackgroundReads.preview, s.st_size >= mib,
+           s.st_mode & S_IFMT == S_IFREG, t.st_mode & S_IFMT == S_IFREG {
+            let pair = PreviewComparisons.Pair(s,t)
+            guard !stop(), !preview.cancelled() else { return nil }
+            let known = preview.comparisons[pair]
+            guard let answer = known ?? comparePreview(x,y,size:s.st_size,stop:stop),
+                  !stop(), !preview.cancelled(), fstat(x,&s) == 0, fstat(y,&t) == 0,
+                  pair == PreviewComparisons.Pair(s,t) else { return nil }
+            if known == nil { preview.comparisons[pair] = answer }
+            return answer
+        }
         var other = [UInt8](repeating:0,count:room(s.st_size)), at: Int64 = 0, differs = false
         let whole = pieces(x,s.st_size) { part in
             guard !stop() else { return false }
@@ -325,6 +369,37 @@ enum StackBytes {
         }
         return whole ? true:differs ? false:nil
     }
+    /// A mismatch near either edge is common in builds. Matching edges
+    /// prove nothing. Visit every remaining byte exactly once before success.
+    private static func comparePreview(_ x: Int32,_ y: Int32,size: Int64,stop: () -> Bool) -> Bool? {
+        let edge: Int64 = 65536
+        let block = BackgroundReads.block
+        let lhs = UnsafeMutableRawPointer.allocate(byteCount:block,alignment:16)
+        let rhs = UnsafeMutableRawPointer.allocate(byteCount:block,alignment:16)
+        defer { lhs.deallocate(); rhs.deallocate() }
+        func fill(_ fd: Int32,_ buffer: UnsafeMutableRawPointer,_ offset: Int64,_ length: Int) -> Bool {
+            var done = 0
+            while done < length {
+                if stop() { return false }
+                let n = BackgroundReads.read(fd,buffer+done,length-done,offset+Int64(done))
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { return false }
+                done += n
+            }
+            return true
+        }
+        for range in [0..<edge, (size-edge)..<size, edge..<(size-edge)] {
+            var offset = range.lowerBound
+            while offset < range.upperBound {
+                let length = min(block,Int(range.upperBound-offset))
+                guard fill(x,lhs,offset,length), fill(y,rhs,offset,length) else { return nil }
+                if memcmp(lhs,rhs,length) != 0 { return false }
+                offset += Int64(length)
+            }
+        }
+        return true
+    }
+
     private static let lock = NSLock()
     private static var answers = [String:Bool]()
     /// The answer of an earlier look, as long as neither file changed since. Good enough to inform, not to delete.

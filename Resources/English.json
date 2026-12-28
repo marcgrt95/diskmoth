@@ -1,4 +1,10 @@
 {
+  "Der Pfad ist erfasst, aber kein Löschdialog passt. Die Projektsitzung kann eigene Testausgaben anhand des Build-Belegs und der aktuellen Nutzung selbst beurteilen.": "The path is indexed, but no deletion dialog applies. The project session can assess its own test output using the build record and current usage.",
+  "Der Scan enthält keinen eigenen Eintrag für diesen Pfad. Für eigene Testausgaben muss die Projektsitzung den Build belegen und die aktuelle Nutzung prüfen.": "The scan has no separate entry for this path. For its own test output, the project session must provide a build record and check current usage.",
+  "Der Ordnerdialog gilt nicht für Einzeldateien. Wie viel Speicherplatz frei würde, bleibt offen.": "The folder dialog does not apply to individual files. How much space would be freed remains unknown.",
+  "Der Pfad fehlt, hat sich geändert oder ist ein Link. Bitte unverändert lassen.": "The path is missing, has changed or is a link. Leave it untouched.",
+  "Eine Schutzregel oder noch offene Arbeit hat Vorrang. Bitte unverändert lassen.": "A protection rule or unfinished work takes priority. Leave it untouched.",
+  "Kein passender Löschdialog": "No applicable deletion dialog",
   "%.1f GB frei": "%.1f GB free",
   "%.1f GB frei · Ziel %.0f GB": "%.1f GB free · Target %.0f GB",
   "(App misst nicht)": "(App does not measure)",

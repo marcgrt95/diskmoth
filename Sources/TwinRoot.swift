@@ -60,7 +60,7 @@ final class HashBook {
     }
 
     func digest(_ file: TwinIndex.File,sample: Bool = false) -> String? {
-        known[Self.key(Self.raw(file,sample:sample))].map { $0.map { String(format:"%02x",$0) }.joined() }
+        known[Self.key(Self.raw(file,sample:sample))].map { digestHex($0) }
     }
     func note(_ file: TwinIndex.File,_ digest: String,sample: Bool = false) {
         let bytes = stride(from:0,to:digest.utf8.count,by:2).compactMap { i -> UInt8? in

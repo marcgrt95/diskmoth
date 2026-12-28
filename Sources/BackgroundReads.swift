@@ -79,6 +79,7 @@ final class BackgroundReads: @unchecked Sendable {
     struct Preview {
         let cancelled: () -> Bool
         let pace: (Int) -> Void
+        let comparisons = PreviewComparisons()
     }
     @TaskLocal static var preview: Preview?
 

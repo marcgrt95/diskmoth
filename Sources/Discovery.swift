@@ -41,16 +41,64 @@ enum Discovery {
     }
 }
 
+extension Protection {
+    // When the scan has no kind, a category rule cannot be ruled out.
+    // Do not turn uncertainty into a keep decision for unrelated projects.
+    func unresolvedKindRule(_ path: String) -> Bool {
+        preferences.contains { rule in
+            guard rule.effect == "keep" || rule.effect == "defer" else { return false }
+            if rule.scope == "category" { return true }
+            guard rule.scope == "project", let project = ProjectRoot(path) else { return false }
+            return rule.selector.hasPrefix(project.name + "/")
+        }
+    }
+}
+
 extension StorageView {
     // A positive recheck is useful only for the exact selection the UI offers.
     func dialogChecks(_ paths: [String], adviser: Adviser) -> [CleanupCheck] {
         guard let scan else { return [] }
         let selectable = Dictionary(candidates().map { ($0.path,$0) }, uniquingKeysWith: { first,_ in first })
         return adviser.checkCleanup(paths,scan:scan,free:free ?? 0).map { check in
-            guard check.eligibleForDialog else { return check }
+            guard check.eligibleForDialog else {
+                // A missing scan row has no member policy. Still check known
+                // holds before explaining why the dialog cannot offer it.
+                var result = check
+                let current = protection.decision(check.path,kind:check.kind ?? "unknown",eligible:true)
+                if privateAgentPath(check.path) || scan.denied.contains(where:{ isUnder(check.path,$0.path) }) {
+                    result.policy = PolicyDecision(verdict:"protected",reasonCodes:["private_or_unreadable"])
+                } else if current.verdict == "protected" {
+                    result.policy = PolicyDecision(verdict:"protected",reasonCodes:current.reasonCodes,retryAfter:current.retryAfter)
+                }
+                if let p = result.policy, p.verdict == "protected", p.reasonCodes != ["insufficient_evidence"] {
+                    result.dialogStatus = "protected"
+                } else if check.kind == nil, protection.unresolvedKindRule(check.path) {
+                    result.policy = PolicyDecision(verdict:"protected",reasonCodes:["policy_unresolved"])
+                    result.dialogStatus = "policy_unresolved"
+                }
+                switch result.dialogStatus {
+                case "policy_unresolved": result.dialogHint = dm("Belege reichen nicht aus.")
+                case "protected": result.dialogHint = dm("Eine Schutzregel oder noch offene Arbeit hat Vorrang. Bitte unverändert lassen.")
+                case "not_indexed": result.dialogHint = dm("Der Scan enthält keinen eigenen Eintrag für diesen Pfad. Für eigene Testausgaben muss die Projektsitzung den Build belegen und die aktuelle Nutzung prüfen.")
+                case "no_rule": result.dialogHint = dm("Der Pfad ist erfasst, aber kein Löschdialog passt. Die Projektsitzung kann eigene Testausgaben anhand des Build-Belegs und der aktuellen Nutzung selbst beurteilen.")
+                case "path_unverified": result.dialogHint = dm("Der Pfad fehlt, hat sich geändert oder ist ein Link. Bitte unverändert lassen.")
+                case "file_only": result.dialogHint = dm("Der Ordnerdialog gilt nicht für Einzeldateien. Wie viel Speicherplatz frei würde, bleibt offen.")
+                default: break
+                }
+                if let hint = result.dialogHint {
+                    if result.dialogStatus == "file_only" || result.dialogStatus == "policy_unresolved" {
+                        result.reasons = [hint]
+                    } else if result.dialogStatus == "protected" {
+                        if let lock = protection.matchingLock(check.path) { result.reasons = [lock.reason] }
+                        else if check.kind == nil { result.reasons = [hint] }
+                    }
+                }
+                return result
+            }
             if let candidate = selectable[check.path], CoverageAudit.agrees(candidate,check) { return check }
             var result = check
             result.eligibleForDialog = false
+            result.dialogStatus = "refresh_required"
             result.reasons = [evidence == "current"
                 ? dm("Der Pfad oder sein Inhalt stimmt mit keiner aktuellen Dialogauswahl überein. Erneut messen.")
                 : dm("Aktuelle Belege für den Dialog fehlen. In DiskMoth erneut messen.")]

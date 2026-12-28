@@ -550,9 +550,10 @@ func runCommandLine(_ args: [String]) -> Bool {
             break
         }
         for check in checks {
-            print(check.eligibleForDialog ? dm("Für den Löschdialog geeignet") : dm("Pfad stehen lassen und prüfen"))
+            print(check.eligibleForDialog ? dm("Für den Löschdialog geeignet") : (["no_rule","not_indexed","file_only"].contains(check.dialogStatus ?? "") ? dm("Kein passender Löschdialog") : dm("Pfad stehen lassen und prüfen")))
             print(check.path)
-            for reason in check.reasons { print("  " + reason) }
+            if let hint = check.dialogHint, check.dialogStatus != "protected" { print("  " + hint) }
+            else { for reason in check.reasons { print("  " + reason) } }
             if check.eligibleForDialog { print(dm("Wähle den exakten Pfad in DiskMoth und bestätige ihn dort.")) }
         }
     case "empfehlungen":
