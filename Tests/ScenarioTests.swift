@@ -364,6 +364,7 @@ struct ScenarioTests {
         precondition(Decision.read(.health,["days":7]) != nil)
         if release=="5.0" {
             try testDelivery(archive)
+            try storeBudget(location)
         }
         // Simulate SQLITE_FULL on the artificial connection only. A partial write must roll back.
         let oldLimit = try db.scalar("PRAGMA max_page_count")!
@@ -459,5 +460,36 @@ struct ScenarioTests {
         }
         let after = try store.rows("SELECT revision,coverage FROM run_steps WHERE toolKey='lost'")
         precondition(before==after && before.count==1)
+    }
+
+    static func storeBudget(_ location: URL) throws {
+        for size:Int64 in [4096,16384] {
+            let base = 67108864 / size
+            let a = try AgentStore.pageLimit(pageSize:size,pages:base-270,free:nil)
+            let b = try AgentStore.pageLimit(pageSize:size,pages:base-270,free:3<<30)
+            let c = try AgentStore.pageLimit(pageSize:size,pages:base+3616,free:1<<30)
+            let d = try AgentStore.pageLimit(pageSize:size,pages:base+3616,free:(2<<30)+2*size)
+            let floor = try AgentStore.pageLimit(pageSize:size,pages:base+3616,free:256<<20)
+            precondition(a==base && b==4*base && c==base+3616+4194304/size && d==c && floor==base+3616)
+        }
+        let home = location.appendingPathComponent("budget")
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        guard (capacity(at:home.path)?.free ?? 0) >= 3<<30 else { throw AgentError.store }
+        do {
+            let store = try AgentStore(home,write:true)
+            try store.run("CREATE TABLE probe(data BLOB)")
+            try store.transaction {
+                while let value = try store.scalar("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count,pragma_page_size,pragma_freelist_count"),
+                      let bytes = Int(value), bytes < 60*1048576 {
+                    try store.run("INSERT INTO probe VALUES(zeroblob(262144))")
+                }
+            }
+        }
+        let store = try AgentStore(home,write:true)
+        try store.transaction { _ = try store.run("INSERT INTO probe VALUES(zeroblob(8388608))") }
+        let reader = try AgentStore(home)
+        let ok = try reader.scalar("PRAGMA integrity_check"), fk = try reader.rows("PRAGMA foreign_key_check")
+        let bytes = try reader.scalar("SELECT sum(length(data)) FROM probe")
+        precondition((Int(bytes ?? "") ?? 0) > 64*1048576 && ok=="ok" && fk.isEmpty)
     }
 }
