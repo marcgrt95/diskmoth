@@ -856,8 +856,9 @@ function hookWindow(h) {
   if (!w.clients) return '<p class="hint">'+esc(trackingText('unknown'))+'</p>';
   return '<h3>'+esc(trackingText('since',stamp(w.since)))+'</h3>'+w.clients.map(c=>
     '<div class="sp-line"><div><b>'+(c.client==='codex'?'Codex':'Claude')+'</b> · '+
-    esc(trackingText(c.state==='partial' && c.allPhases && c.baselineMissing>0 &&
-      c.baselineMissing===c.partial?'baseline':c.state))+'<p>'+esc(trackingText('counts',c.acknowledged,c.received,c.errors,c.pending))+'</p>'+
+    esc(trackingText(c.state==='ok' && ![c.received,c.acknowledged,c.errors,c.pending].every(Number.isFinite)?'unknown':c.state))+
+    (c.state==='partial' && c.baselineMissing>0?'<p class="hint">'+esc(trackingText('baseline'))+'</p>':'')+
+    '<p>'+esc(trackingText('counts',c.acknowledged??0,c.received??0,c.errors??0,c.pending??0))+'</p>'+
     (c.withoutSteps?'<p class="hint">'+esc(trackingText('missing',c.withoutSteps))+'</p>':'')+'</div></div>').join('')+
     '<h3>'+esc(trackingText('history',h.days))+'</h3>';
 }

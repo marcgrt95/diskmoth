@@ -44,7 +44,12 @@ enum HealthProbeTests {
         try processes(root,peer)
         directories(root)
         try registry(root)
+        guard let home = Archive.testLocation else { fatalError() }
         try pairedCoverage(Archive())
+        let costs = home.appendingPathComponent("costs")
+        setenv("DISKMOTH_HOME",costs.path,1)
+        defer { setenv("DISKMOTH_HOME",home.path,1) }
+        try statementCounts(Archive(costs))
     }
 
     private static func pairedCoverage(_ archive: Archive) throws {
@@ -109,6 +114,120 @@ enum HealthProbeTests {
         try HealthFixture.add(db,client:"codex",index:3,phase:2,at:now-28)
         try HealthFixture.add(db,client:"codex",index:3,phase:3,at:now-27)
         try expect("ok")
+        try db.run("UPDATE hook_events SET state='recorded' WHERE eventID='codex_2_3'")
+        try db.run("UPDATE hook_events SET state='recorded' WHERE eventID='codex_3_3'")
+        let pending = try reader.health(days:7,now:now)
+        let historical = (pending["clients"] as! [JSONObject])[0]
+        precondition((historical["missingSignals"] as! [String]).contains("end") && rows(pending)[0]["allPhases"] as? Bool == false)
+        try expect("pending")
+        let panel = try TracePanel.read(reader,now:now,previous:nil)
+        try db.run("UPDATE hook_events SET state='acknowledged' WHERE state='recorded'")
+        let changed = try TracePanel.read(reader,now:now,previous:panel)
+        let displayed = try JSONSerialization.jsonObject(with:Data(changed.health.utf8)) as! JSONObject
+        precondition(rows(displayed)[0]["acknowledged"] as? Int == 8)
+        let faults = archive.folder.appendingPathComponent("hooks-v3/faults")
+        try Data("{".utf8).write(to:faults)
+        chmod(faults.path,0o600)
+        let damaged = try TracePanel.read(reader,now:now,previous:changed)
+        let unknown = try JSONSerialization.jsonObject(with:Data(damaged.health.utf8)) as! JSONObject
+        precondition(rows(unknown).allSatisfy { $0["state"] as? String == "unknown" })
+        precondition((unknown["decision"] as! JSONObject)["queued"] is NSNull)
+        try expect("unknown")
+        let window = db.directory.appendingPathComponent("hook-window-v1")
+        try JSONEncoder().encode(HookWindow(build:"50",archive:db.archiveID,since:now-500,counts:[:])).write(to:window)
+        HookWindow.begin(db,now:now-180)
+        precondition(HookWindow.read(db) == nil)
+        func writeFaults(_ entries: JSONObject) throws {
+            try JSONSerialization.data(withJSONObject:entries).write(to:faults,options:.atomic)
+            chmod(faults.path,0o600)
+        }
+        let old: JSONObject = ["at":now-240,"code":"oversize","count":2,"client":"codex"]
+        try writeFaults(["arbitrary":old])
+        HookWindow.begin(db,now:now-180)
+        HookWindow.begin(db,now:now-20)
+        let active = HookWindow.read(db)!
+        precondition(active.since == now-180 && active.build == AgentStore.build)
+        try expect("ok")
+        let past = try reader.health(days:7,now:now)
+        precondition((past["clients"] as! [JSONObject])[0]["diagnosis"] as? String == "failing")
+        let overflow = faults.deletingLastPathComponent().appendingPathComponent("overflow")
+        try Data("1".utf8).write(to:overflow)
+        try expect("unknown")
+        try FileManager.default.removeItem(at:overflow)
+        try writeFaults(["one":old,"two":old])
+        try expect("unknown")
+        for (key,value) in [("count",0 as Any),("client","other" as Any),("code","bad" as Any),("at",-1 as Any)] {
+            var invalid = old
+            invalid[key] = value
+            try writeFaults(["entry":invalid])
+            try expect("unknown")
+        }
+        var decreased = old
+        decreased["count"] = 1
+        try writeFaults(["entry":decreased])
+        try expect("unknown")
+        var new = old
+        new["at"] = now-1; new["count"] = 3
+        try writeFaults(["entry":new])
+        let failure = try reader.health(days:7,now:now)
+        precondition(rows(failure)[0]["errors"] as? Int == 1 && rows(failure)[1]["state"] as? String == "ok")
+        try writeFaults([:])
+        for since in [now+1,now-30*86400-1] {
+            let w = HookWindow(build:AgentStore.build,archive:db.archiveID,since:since,counts:[:])
+            let r = try w.report(reader,now:now,queue:[])
+            precondition((r["clients"] as! [JSONObject]).allSatisfy { $0["state"] as? String == "unknown" })
+        }
+    }
+
+    private static func statementCounts(_ archive: Archive) throws {
+        let now = 1_800_000_000, db = try AgentStore(archive.folder,write:true)
+        try HealthFixture.populate(db,now:now,tasks:25)
+        let reader = try AgentStore(archive.folder)
+        let small = try reader.traced { _ = try reader.health(days:7,now:now) }
+        try db.transaction {
+            for client in ["codex","claude"] {
+                for n in 25..<2500 {
+                    for phase in 0..<4 { try HealthFixture.add(db,client:client,index:n,phase:phase,at:now-120+phase) }
+                }
+            }
+        }
+        let large = try reader.traced {
+            let health = try reader.health(days:7,now:now)
+            let result = (health["sinceUpdate"] as! JSONObject)["clients"] as! [JSONObject]
+            precondition(result.allSatisfy { $0["acknowledged"] as? Int == 10000 && $0["state"] as? String == "ok" })
+        }
+        precondition(small == large && small > 0)
+        let plan = try reader.rows("EXPLAIN QUERY PLAN "+HookCoverage.query,["codex",String(now-180),String(now)])
+        precondition(plan.contains { $0.last?.contains("hook_time") == true })
+        try JSONEncoder().encode(plan).write(to:archive.folder.appendingPathComponent("health-plan.json"))
+        let panel = try TracePanel.read(reader,now:now,previous:nil)
+        let cached = try reader.traced { _ = try TracePanel.read(reader,now:now,previous:panel) }
+        precondition(cached == 3)
+        let window = HookWindow.read(reader)!
+        let empty = try reader.traced { _ = try window.report(reader,now:now,queue:[]) }
+        func queued(_ i: Int,_ phase: String = "begin") -> HookDelivery {
+            HookDelivery(eventID:"q_\(i)",client:"codex",turnKey:"t_\(i)",phase:phase,root:scanRoot,task:"coding",
+                         variant:"unknown",outcome:"open",hookVersion:"3.0",toolKey:nil,seq:1,occurredAt:now,partial:false,ambiguous:false,objects:[])
+        }
+        let duplicate = queued(0)
+        try db.run("UPDATE hook_events SET eventID='q_0' WHERE eventID='codex_0_0'")
+        let conflict = try window.report(reader,now:now,queue:[duplicate])
+        precondition((conflict["clients"] as! [JSONObject])[0]["state"] as? String == "unknown")
+        try db.run("UPDATE hook_events SET payloadDigest=? WHERE eventID='q_0'",[try duplicate.payloadDigest()])
+        let repeated = try window.report(reader,now:now,queue:[duplicate])
+        precondition((repeated["clients"] as! [JSONObject])[0]["state"] as? String == "ok")
+        try db.run("UPDATE hook_events SET eventID='codex_0_0' WHERE eventID='q_0'")
+        var events = (0..<401).map { queued($0) }
+        events.append(queued(0))
+        let batches = try reader.traced {
+            let result = try window.report(reader,now:now,queue:events)
+            let first = (result["clients"] as! [JSONObject])[0]
+            precondition(first["received"] as? Int == 10401 && first["pending"] as? Int == 401)
+        }
+        precondition(batches == empty+2)
+        let ambiguous = try window.report(reader,now:now,queue:[queued(0),queued(0,"end")])
+        precondition((ambiguous["clients"] as! [JSONObject])[0]["state"] as? String == "unknown")
+        print("20 000 Meldungen geprüft. SQL-Aufrufe",large,"bei unverändertem Stand",cached)
     }
 
     private static func host() {

@@ -211,18 +211,29 @@ struct HookDelivery: Codable {
     }
 
     static func faults(_ db: AgentStore, since: Int) -> [Fault] {
+        (try? readFaults(db,since:since)) ?? []
+    }
+
+    static func readFaults(_ db: AgentStore,since: Int) throws -> [Fault] {
         let url = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3/faults")
-        guard Archive.physical(url) == url.path else { return [] }
+        guard Archive.physical(url) == url.path else { throw AgentError.store }
         let fd = open(url.path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
-        guard fd >= 0 else { return [] }
+        if fd < 0 && errno == ENOENT { return [] }
+        guard fd >= 0 else { throw AgentError.store }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd,&st) == 0, st.st_uid == getuid(), st.st_nlink == 1, st.st_mode & S_IFMT == S_IFREG,
               st.st_mode & 0o777 == 0o600, st.st_size <= 65536,
-              let data = try? FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:65537),
-              let entries = try? JSONDecoder().decode([String:Fault].self,from:data) else { return [] }
-        return entries.values.filter { $0.at >= since && (1...1_000_000_000).contains($0.count) &&
-            ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains($0.code) }
+              let data = try FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:65537),
+              data.count == st.st_size else { throw AgentError.store }
+        let entries = try JSONDecoder().decode([String:Fault].self,from:data)
+        var buckets = Set<String>()
+        for f in entries.values {
+            guard f.at >= 0, (1...1_000_000_000).contains(f.count), ["codex","claude","unknown"].contains(f.client),
+                  ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains(f.code),
+                  buckets.insert(f.bucket).inserted else { throw AgentError.store }
+        }
+        return entries.values.filter { $0.at >= since }
     }
 
     // The pinned worker owns its JSON until delivery or expiry. Never reap
@@ -275,7 +286,7 @@ extension AgentStore {
     func health(days: Int, now: Int) throws -> JSONObject {
         let queue = try? HookDelivery.queue(self)
         let first = now-days*86400, window = HookWindow.read(self)
-        let faults = HookDelivery.faults(self,since:min(first,window?.since ?? first))
+        let faults = try? HookDelivery.readFaults(self,since:min(first,window.map { $0.since/86400*86400 } ?? first))
         try run("SAVEPOINT hook_health")
         do {
             let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults)
@@ -293,6 +304,7 @@ extension AgentStore {
         let first = now-days*86400, since = String(first)
         let faults = (allFaults ?? []).filter { $0.at >= first }
         let backlogView = try HookBacklog(self,queue:queue)
+        let usable = backlogView.valid && allFaults != nil && faults.isEmpty && HookDelivery.hasLog(self)
         var knownPairs = [String:HookCoverage]()
         var clients = [JSONObject](), total = 0, ack = 0, backlog = 0, observed: Int?
         for client in ["codex","claude"] {
@@ -336,8 +348,12 @@ extension AgentStore {
                 FROM sessions WHERE client=? AND startedAt BETWEEN ? AND ?
                 """,[client,client,since,String(now)]).first
             let tasks = Int(known?[0] ?? "") ?? 0, older = Int(known?[1] ?? "") ?? 0
-            let cause = !failures.isEmpty ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":"silent"):
-                older > 0 ? "older_tasks":gaps.isEmpty && pairs.consistent ? "ok":"partial"
+            let failed = faults.contains { $0.client == client } || (counts["failed"] ?? 0) > 0
+            let quiet = try HookCoverage.withoutSteps(self,client:client,since:first,through:now)
+            let clear = pairs.consistent && gaps.isEmpty && pending == 0 && quiet == 0 && backlogView.valid &&
+                allFaults != nil && !faults.contains { $0.client == "unknown" } && HookDelivery.hasLog(self)
+            let cause = failed ? "failing":received == 0 ? (tasks > 0 ? "steps_missing":pending > 0 ? "partial":"silent"):
+                older > 0 ? "older_tasks":clear ? "ok":"partial"
             let step = ["failing":dm("Fehlercode prüfen. Die Meldungen kommen nur teilweise an."),
                 "steps_missing":dm("Aufgaben kommen an, Schritte nicht. Oft sind die Hooks älter als die App oder ausgeschaltet. Stand mit install.py preview prüfen. Neue Hooks gelten für neue Aufgaben."),
                 "silent":dm("Keine Aufgabe und kein Schritt im Zeitraum. Der Client war nicht aktiv oder hat keine Hooks."),
@@ -347,21 +363,20 @@ extension AgentStore {
                 "acknowledged":done,"retries":retries,"failuresByCode":failures,"unknownOwner":failures["owner_lost"] ?? 0,
                 "ambiguous":counts["ambiguous"] ?? 0,"lastSuccessAt":nullable(last),"pending":pending,
                 "oldestPendingAt":nullable(oldest),"hookVersion":nullable(version),"missingSignals":gaps,
-                "state":pairs.consistent && gaps.isEmpty && failures.isEmpty && backlogView.valid ? "ok":"degraded"]
+                "state":cause == "ok" ? "ok":"degraded"]
             clients.append(record)
             total += received + extra.count
             ack += done
             backlog += pending
         }
         let coverage = try outputCoverage(since:since,through:String(now))
-        let usable = backlogView.valid && faults.isEmpty && HookDelivery.hasLog(self)
         let good = usable && clients.allSatisfy { $0["state"] as? String == "ok" } && backlog == 0
         let causes = clients.compactMap { $0["diagnosis"] as? String }
         let reason = queue == nil ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
         var fields = coverage
         fields["queued"] = !usable || total == 0 ? NSNull() as Any : total
         fields["transportErrors"] = faults.reduce(0) { $0+$1.count }
-        fields["pending"] = queue == nil ? NSNull() as Any:backlog
+        fields["pending"] = !backlogView.valid ? NSNull() as Any:backlog
         fields["acknowledged"] = ack
         let current = try window?.report(self,now:now,backlog:backlogView,faults:allFaults,known:knownPairs) ?? ["state":"unknown"]
         return ["sinceUpdate":current,"days":days,"clients":clients,"outputCoverage":coverage,"decision":Decision.make("hooks",observed,

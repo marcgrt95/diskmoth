@@ -633,3 +633,4 @@ assert foreign.read_bytes()==b"fixture"
 for client in clients:
     client.close()
 print("Zwei Clients, doppelte, verspätete und vertauschte Ereignisse, Besitzverlust, Pfade, beide MCP-Versionen und CLI geprüft.")
+subprocess.run([sys.executable,"-B","Tests/hook_coverage.py",binary],check=True)
