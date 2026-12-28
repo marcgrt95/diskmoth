@@ -291,7 +291,7 @@ for c in bridge.CLIENTS:
         obj = dict(hook_event_name=event,session_id="fake",turn_id=turn,cwd=str(root),prompt="secret prompt")
         if tool:
             obj.update(tool_use_id=tool,tool_name="Read" if read else "Bash",
-                       tool_input=dict(command="godot --export-debug macOS builds/demo.bin",token="print-secret"))
+                       tool_input=dict(command="pwd" if tool=="wide" else "godot --export-debug macOS builds/demo.bin",token="print-secret"))
         bridge.receive(c,obj)
         for p in bridge.BASE.glob("*.json"):
             assert p.stat().st_size<=65536 and p.stat().st_mode & 0o777==0o600
@@ -355,10 +355,21 @@ for c in bridge.CLIENTS:
         assert not db.execute("SELECT 1 FROM hook_events WHERE eventID=?",[wide["eventID"]]).fetchall()
         assert queued.exists() and not db.execute("SELECT 1 FROM run_steps WHERE toolKey=?",[wide["toolKey"]]).fetchall()
         part.write_bytes(original)
-        worker.drain()
-        assert not queued.exists()
-        assert db.execute("SELECT count(*) FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey=? AND relativePath LIKE ?",[wide["toolKey"],"review/"+Path(large).name+"/%"]).fetchone()[0]==3800
-        submit("PostToolUse",tool="wide")
+        calls = []
+        original_receipt = bridge.receipt
+        def count_receipt(event, action, *args, **kwargs):
+            result = original_receipt(event, action, *args, **kwargs)
+            calls.append((action,result))
+            return result
+        bridge.receipt = count_receipt
+        try:
+            worker.drain()
+            assert not queued.exists()
+            assert db.execute("SELECT count(*) FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey=? AND relativePath LIKE ?",[wide["toolKey"],"review/"+Path(large).name+"/%"]).fetchone()[0]==3800
+            submit("PostToolUse",tool="wide")
+        finally:
+            bridge.receipt = original_receipt
+        assert calls == [("receive","recorded"),("ack","acknowledged")]*2, calls
         assert not part.exists()
         assert db.execute("SELECT coverage FROM run_steps WHERE toolKey=?",[wide["toolKey"]]).fetchone()[0] != "baseline_missing"
     submit("PreToolUse",tool="b",read=True)

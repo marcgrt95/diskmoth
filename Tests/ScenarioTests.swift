@@ -362,6 +362,9 @@ struct ScenarioTests {
         precondition(Decision.read(.dialog,["id":"p"]) == nil)
         precondition(Decision.read(.health,["days":0]) == nil)
         precondition(Decision.read(.health,["days":7]) != nil)
+        if release=="5.0" {
+            try testDelivery(archive)
+        }
         // Simulate SQLITE_FULL on the artificial connection only. A partial write must roll back.
         let oldLimit = try db.scalar("PRAGMA max_page_count")!
         let pages = try db.scalar("PRAGMA page_count")!
@@ -381,5 +384,80 @@ struct ScenarioTests {
         let integrity = try reopened.scalar("PRAGMA integrity_check")
         let foreign = try reopened.rows("PRAGMA foreign_key_check")
         precondition(restored == baseline && integrity == "ok" && foreign.isEmpty)
+    }
+
+    static func testDelivery(_ archive: Archive) throws {
+        let home = archive.folder.appendingPathComponent("failed-receipt")
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:false)
+        let store = try AgentStore(home,write:true)
+        let root = scanRoot+"/Documents/Code-Projekte/demo", proof = randomID("")
+        let service = StorageService(archive:archive)
+        let who = AgentRequest(requestID:"h_fixture",client:"codex",root:root,task:"coding")
+        let s = try service.startSession(who,db:store,proof:proof,paths:[root])
+        let events = ["begin","step_begin","step_end"].enumerated().map { n,phase in
+            HookDelivery(eventID:"lost\(n)",client:"codex",turnKey:"fixture",phase:phase,root:root,task:"unknown",
+                variant:"unknown",outcome:"open",hookVersion:"3.0",toolKey:n==0 ? nil:"lost",
+                seq:10+n,occurredAt:epoch(),partial:n==1,ambiguous:false,objects:[])
+        }
+        let failures = ["BEFORE INSERT ON run_steps",
+                        "BEFORE INSERT ON output_traces WHEN NEW.relativePath='review/1905.txt'",
+                        "BEFORE UPDATE ON hook_events WHEN NEW.state='recorded'"]
+        let objects = (0..<1999).map { TraceObject(path:"review/\($0).txt",object:"o\($0)",generation:"g",bytes:1,declared:false) }
+        for (i,whereSQL) in failures.enumerated() {
+            let at = epoch(), tool = "step\(i)", id = digest([s.runID,tool])
+            let event = HookDelivery(eventID:tool,client:"codex",turnKey:"fixture",phase:"step_begin",root:root,task:"unknown",
+                variant:"unknown",outcome:"open",hookVersion:"3.0",toolKey:tool,seq:i+1,occurredAt:at,partial:i==2,ambiguous:false,objects:objects)
+            func record(_ action:String) throws -> String {
+                try event.record(store,action:action,proof:proof,now:at,retry:action=="retry_wait" ? at+1:nil)
+            }
+            try store.run("CREATE TEMP TRIGGER fail \(whereSQL) BEGIN SELECT RAISE(ABORT,'forced'); END")
+            do { _ = try record("receive"); fatalError("unexpected delivery") }
+            catch let error as AgentError { precondition(error.code=="busy") }
+            try store.run("DROP TRIGGER fail")
+            let state = try store.scalar("SELECT state FROM hook_events WHERE eventID=?",[tool])
+            let steps = try store.scalar("SELECT count(*) FROM run_steps WHERE stepID=?",[id])
+            let traces = try store.scalar("SELECT count(*) FROM output_traces WHERE stepID=?",[id])
+            precondition(state=="received" && steps=="0" && traces=="0")
+            let retry = try record("retry_wait"), replay = try record("receive")
+            let attempts = try store.scalar("SELECT attempts FROM hook_events WHERE eventID=?",[tool])
+            precondition(retry=="retry_wait" && attempts=="1" && replay=="recorded")
+            _ = try record("retry_wait")
+            let again = try record("receive"), ack = try record("ack"), last = try record("receive")
+            let count = try store.scalar("SELECT count(*) FROM output_traces WHERE stepID=?",[id])
+            let code = try store.scalar("SELECT code FROM hook_events WHERE eventID=?",[tool])
+            precondition(again=="recorded" && ack=="acknowledged" && last==ack && count=="1999")
+            precondition(code == (i==2 ? "baseline_missing":""))
+        }
+        // A genuine SQLITE_FULL may undo every write in the step transaction.
+        let heavy = HookDelivery(eventID:"full",client:"codex",turnKey:"fixture",phase:"step_begin",root:root,
+            task:"unknown",variant:"unknown",outcome:"open",hookVersion:"3.0",toolKey:"full",seq:9,
+            occurredAt:epoch(),partial:false,ambiguous:false,objects:objects)
+        let limit = try store.scalar("PRAGMA max_page_count")!
+        let pages = try store.scalar("PRAGMA page_count")!
+        try store.run("PRAGMA max_page_count="+pages)
+        do {
+            _ = try heavy.record(store,action:"receive",proof:proof,now:epoch())
+            fatalError("expected SQLITE_FULL")
+        } catch let error as AgentError { precondition(error.code=="store_full") }
+        let partial = try store.scalar("SELECT count(*) FROM run_steps WHERE toolKey='full'")
+        precondition(partial=="0")
+        try store.run("PRAGMA max_page_count="+limit)
+        _ = try heavy.record(store,action:"receive",proof:proof,now:epoch())
+        _ = try heavy.record(store,action:"ack",proof:proof,now:epoch())
+        let restored = try store.scalar("SELECT count(*) FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey='full'")
+        precondition(restored=="1999")
+        for event in events {
+            _ = try event.record(store,action:"receive",proof:proof,now:epoch())
+            if event.phase=="begin" { _ = try event.record(store,action:"attach",proof:proof,now:epoch()) }
+        }
+        let before = try store.rows("SELECT revision,coverage FROM run_steps WHERE toolKey='lost'")
+        try store.run("UPDATE sessions SET endedAt=? WHERE id=?",[String(epoch()),s.id])
+        for (i,event) in events.enumerated() {
+            let state = try event.record(store,action:i==2 ? "expired":"receive",proof:nil,now:epoch())
+            let code = try store.scalar("SELECT code FROM hook_events WHERE eventID=?",[event.eventID])
+            precondition(state=="acknowledged" && code==(i==1 ? "baseline_missing":""))
+        }
+        let after = try store.rows("SELECT revision,coverage FROM run_steps WHERE toolKey='lost'")
+        precondition(before==after && before.count==1)
     }
 }

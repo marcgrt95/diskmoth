@@ -249,25 +249,32 @@ final class AgentStore {
     }
 
     func rows(_ sql: String, _ args: [String?] = []) throws -> [[String]] {
+        try withStatement(sql) { execute in try execute(args) }
+    }
+
+    func withStatement<T>(_ sql: String, _ body: (_ execute: ([String?]) throws -> [[String]]) throws -> T) throws -> T {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw failure() }
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_bind_parameter_count(statement) == Int32(args.count) else { throw AgentError.store }
-        for (i, arg) in args.enumerated() {
-            let index = Int32(i + 1)
-            let rc = arg.map { sqlite3_bind_text(statement, index, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
-                ?? sqlite3_bind_null(statement, index)
-            guard rc == SQLITE_OK else { throw failure() }
-        }
-        var result: [[String]] = []
-        while true {
-            switch sqlite3_step(statement) {
-            case SQLITE_DONE: return result
-            case SQLITE_ROW:
-                result.append((0..<sqlite3_column_count(statement)).map {
-                    sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
-                })
-            default: throw failure()
+        return try body { args in
+            guard sqlite3_reset(statement) == SQLITE_OK, sqlite3_clear_bindings(statement) == SQLITE_OK else { throw failure() }
+            guard sqlite3_bind_parameter_count(statement) == Int32(args.count) else { throw AgentError.store }
+            for (i, arg) in args.enumerated() {
+                let index = Int32(i + 1)
+                let rc = arg.map { sqlite3_bind_text(statement, index, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+                    ?? sqlite3_bind_null(statement, index)
+                guard rc == SQLITE_OK else { throw failure() }
+            }
+            var result: [[String]] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return result
+                case SQLITE_ROW:
+                    result.append((0..<sqlite3_column_count(statement)).map {
+                        sqlite3_column_text(statement, $0).map { String(cString: $0) } ?? ""
+                    })
+                default: throw failure()
+                }
             }
         }
     }
