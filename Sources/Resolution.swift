@@ -185,7 +185,7 @@ extension AgentStore {
         let live = !expired && !terminal && !active && v.free.map { $0 < z.target } == true
         let left = Set(z.filters.excludeProjects ?? [])
         let stacks = live ? try StackOffer.read(v,db:self,excluding:left):nil
-        let package = live ? try MergePackage.read(v,db:self)?.excluding(left,db:self).outside(stacks?.paths ?? []):nil
+        let package = live ? try MergePackage.read(v,db:self)?.excluding(left,db:self).outside(stacks?.selection ?? RecoverySelection(options:v.cleanup?.options ?? [])):nil
         let merge = package?.bytes ?? 0, stacked = stacks?.bytes ?? 0
         guard let checked = checkedSum([estimate,merge,stacked]) else { throw AgentError.store }
         let (missing,remaining) = Resolution.balance(target:z.target,free:v.free,checked:checked)
@@ -412,8 +412,9 @@ extension StorageService {
         let examined = Int(progress?[0] ?? "") ?? 0, began = Int(progress?[1] ?? "") ?? now
         // Nothing gets lost by merging, so it comes first. Deletions only cover what is left.
         let stacks = free >= target ? nil:try StackOffer.read(v,db:db,excluding:excluded), stacked = stacks?.bytes ?? 0
-        let merge = free >= target ? 0:try MergePackage.read(v,db:db)?.excluding(excluded,db:db).outside(stacks?.paths ?? []).bytes ?? 0
-        let need = max(0,target-free-merge-stacked)
+        let merge = free >= target ? 0:try MergePackage.read(v,db:db)?.excluding(excluded,db:db).outside(stacks?.selection ?? RecoverySelection(options:v.cleanup?.options ?? [])).bytes ?? 0
+        guard let gain = checkedSum([merge,stacked]) else { throw AgentError.store }
+        let need = max(0,max(0,target-free)-gain)
         // Only a deletion candidate costs a filesystem check. Every other area already has its
         // answer in the scan, so all of them fit into one round.
         func probes(_ a: SearchArea) -> Bool { byPath[a.path]?.option.automaticSuggestion == true }

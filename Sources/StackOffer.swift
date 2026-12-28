@@ -9,22 +9,23 @@ struct StackOffer {
 
     var parts = [Part]()
     var later: Later?
-    var paths = Set<String>()
+    var selection = RecoverySelection(options:[])
     var checkedAt: Int?
 
-    var bytes: Int64 { parts.reduce(0) { $0+$1.bytes } }
+    var bytes: Int64 { checkedSum(parts.map(\.bytes)) ?? 0 }
     var count: Int { parts.reduce(0) { $0+$1.count } }
 
     static func read(_ v: StorageView,db: AgentStore,excluding projects: Set<String> = []) throws -> StackOffer {
-        var offer = StackOffer()
+        var offer = StackOffer(selection:RecoverySelection(options:v.cleanup?.options ?? []))
         let rules = StackRules.read(v.archive)
         guard !rules.unreadable, let index = v.archive.stacks() else { return offer }
         let stacks = Dictionary(index.stacks.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
         let checks = StackEvidence.accepted(v.archive,index:index), skips = StackSkip.all(v.archive)
+        let proof = StackEvidence(policy:v.protection,rules:rules,skips:skips,now:v.now)
         let list = index.stacks.compactMap { stack -> StackCheck? in
             guard skips[stack.id] == nil, !rules.silent.contains(stack.id) else { return nil }
-            return checks[stack.id]?[rules.amount(stack.id)]
-        }
+            return proof.validated(checks[stack.id]?[rules.amount(stack.id)],for:stack)
+        }.sorted { $0.gain == $1.gain ? $0.stackID < $1.stackID:$0.gain > $1.gain }
         guard !list.isEmpty else { return offer }
         let map = projects.isEmpty ? [:]:try SearchHistory.projectMap(db)
         func out(_ path: String) -> Bool { !projects.isEmpty && (ProjectRoot(path) == nil || SearchHistory.excluded(path,projects,map,db)) }
@@ -33,22 +34,20 @@ struct StackOffer {
         var laterBytes: Int64 = 0, laterCount = 0, names = Set<String>()
         for check in list {
             // Rules, tasks and presence are asked again. Open files and content follow before the dialog.
-            let units = check.units.filter { u in
-                guard !out(u.path), let hold = gate.hold(u.path,changed:u.changed,born:u.born) else { return false }
-                var st = stat()
-                return hold.code == "activity_unknown" && lstat(u.path,&st) == 0 && st.st_birthtimespec.tv_sec == u.born
-            }
-            if !units.isEmpty {
-                let gain = units.count == check.units.count ? check.gain:try SetGain.read(units.map(\.path)).gain
-                offer.parts.append(.init(stackID:check.stackID,title:stacks[check.stackID]!.title,count:units.count,bytes:gain))
-                offer.paths.formUnion(units.map(\.path))
+            guard check.units.allSatisfy({ u in
+                !out(u.path) && u.witness.map(out) != true && gate.hold(u.path,changed:u.changed,born:u.born)?.code == "activity_unknown"
+            }) else { continue }
+            if !check.units.isEmpty {
+                guard offer.selection.accept(check) else { continue }
+                offer.parts.append(.init(stackID:check.stackID,title:stacks[check.stackID]!.title,count:check.units.count,bytes:check.gain))
             }
             if check.laterGain > 0, !out(stacks[check.stackID]!.place) {
-                laterBytes += check.laterGain; laterCount += check.waits.count; names.formUnion(check.laterProjects)
+                guard let sum = checkedSum([laterBytes,check.laterGain]) else { throw AgentError.store }
+                laterBytes = sum; laterCount += check.waits.count; names.formUnion(check.laterProjects)
             }
             offer.checkedAt = min(offer.checkedAt ?? check.at,check.at)
         }
-        offer.parts.sort { $0.bytes == $1.bytes ? $0.stackID < $1.stackID:$0.bytes > $1.bytes }
+        guard checkedSum(offer.parts.map(\.bytes)+[laterBytes]) != nil else { throw AgentError.store }
         if laterBytes > 0 { offer.later = .init(bytes:laterBytes,count:laterCount,projects:names.sorted()) }
         return offer
     }
@@ -62,18 +61,13 @@ struct StackOffer {
 
 extension MergePackage {
     /// Files inside a unit that may go leave with it. Merging them as well would count their blocks twice.
-    func outside(_ paths: Set<String>) -> MergePackage {
-        guard !paths.isEmpty else { return self }
-        func inside(_ path: String) -> Bool {
-            var part = path[...]
-            while !part.isEmpty {
-                if paths.contains(String(part)) { return true }
-                guard let cut = part.lastIndex(of:"/") else { break }
-                part = part[..<cut]
-            }
-            return false
-        }
-        return MergePackage(items:items.filter { !inside($0.source.path) && !inside($0.target.path) },held:held,at:at,
-                            indexedAt:indexedAt,revision:revision,coverage:coverage)
+    func outside(_ initial: RecoverySelection) throws -> MergePackage {
+        var selection = initial
+        let accepted = items.sorted {
+            if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
+            return RecoverySelection.mergeKey($0.source.path,$0.target.path) < RecoverySelection.mergeKey($1.source.path,$1.target.path)
+        }.filter { selection.accept(removing:[$0.target.path],keeping:[$0.source.path]) }
+        guard checkedSum(accepted.map(\.bytes)) != nil else { throw AgentError.store }
+        return MergePackage(items:accepted,held:held,at:at,indexedAt:indexedAt,revision:revision,coverage:coverage)
     }
 }

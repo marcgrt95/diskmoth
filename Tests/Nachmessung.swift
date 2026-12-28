@@ -60,6 +60,38 @@ struct NachmessungTest {
                                 scanAt:now,protection:Protection(paths:[root+"/kept"]),free:400*gb)
         precondition(recovery.total == 60 && recovery.stacks == 30 && recovery.merge == 13)
         precondition(recovery.stackID == "useful" && recovery.largestStackBytes == 30)
+        let reused = Recovery.Evidence(scanAt:now,groups:[
+            .init(revision:0,paths:[root+"/z",root+"/one"],bytes:7),
+            .init(revision:0,paths:[root+"/q",root+"/z"],bytes:5)])
+        let conflict = Recovery(folders:nil,options:[],stacks:nil,merge:reused,scanAt:now,protection:Protection(),free:gb)
+        precondition(conflict.total == 7)
+        group.members = [option("cache",17)]
+        let cache = plan(17)
+        let witness = root+"/safe/w"
+        let groups: [Recovery.Evidence.Group] = [
+            .init(revision:0,paths:[root+"/a"],bytes:30,stackID:"A",witnesses:[witness]),
+            .init(revision:0,paths:[root+"/SAFE"],bytes:25,stackID:"B"),
+            .init(revision:0,paths:[root+"/c"],bytes:20,stackID:"C",witnesses:[witness])]
+        let pairs = reused.groups + [
+            .init(revision:0,paths:[root+"/z",root+"/two"],bytes:6),
+            .init(revision:0,paths:[root+"/q",root+"/a/x"],bytes:4),
+            .init(revision:0,paths:[root+"/q",witness],bytes:3)]
+        for reversed in [false,true] {
+            let stacks = Recovery.Evidence(scanAt:now,groups:reversed ? Array(groups.reversed()):groups)
+            let merge = Recovery.Evidence(scanAt:now,groups:reversed ? Array(pairs.reversed()):pairs)
+            let selected = Recovery(folders:cache.suggestedBytes,options:cache.options,stacks:stacks,merge:merge,scanAt:now,protection:Protection(),free:gb)
+            precondition(selected.folders == 17 && selected.stacks == 50 && selected.merge == 13)
+            precondition(selected.total == 80 && selected.stackID == "A" && selected.largestStackBytes == 30)
+            let overflow = Recovery(folders:Int64.max,options:[],stacks:stacks,merge:nil,scanAt:now,protection:Protection(),free:gb)
+            precondition(overflow.total == nil && overflow.stackID == nil)
+        }
+        var selection = RecoverySelection(options:[])
+        precondition(selection.accept(removing:[root+"/foo"],keeping:[root+"/Ä"]))
+        precondition(!selection.accept(removing:[root+"/a\u{308}/x"],keeping:[]))
+        precondition(selection.accept(removing:[root+"/foobar"],keeping:[root+"/Ä"]))
+        precondition(!selection.accept(removing:[root+"/whole"],keeping:[root+"/whole/w"]))
+        precondition(selection.accept(removing:[root+"/whole"],keeping:[]))
+        precondition(!selection.accept(removing:["/System/Volumes/Data"+root+"/FOO"],keeping:[]))
         let oldPiles = Recovery.Evidence(scanAt:now,groups:[.init(revision:1,paths:[root + "/old"],bytes:88)])
         let expired = Recovery(folders:nil,options:[],stacks:oldPiles,merge:nil,scanAt:now,
                                protection:Protection(),free:gb)

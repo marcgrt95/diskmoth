@@ -117,7 +117,8 @@ struct StackPackage {
     var twins = [String:[StackTwin]]()
 
     /// A witness never leaves. Otherwise a chain of proofs could remove the last copy.
-    var sound: Bool {
+    var sound: Bool { Self.sound(units) }
+    static func sound(_ units: [StackUnit]) -> Bool {
         func parents(_ path: String) -> [String] {
             path.indices.dropFirst().filter { path[$0] == "/" }.map { String(path[..<$0]) }
         }
@@ -133,8 +134,9 @@ struct StackPackage {
     }
 
     /// Bound to every unit, its content, its proof and its witness.
-    var id: String {
-        var fields = ["stack-1",stack.id,String(keep),String(revision)]
+    var id: String { Self.identifier(stackID:stack.id,keep:keep,revision:revision,units:units) }
+    static func identifier(stackID: String,keep: Int,revision: Int,units: [StackUnit]) -> String {
+        var fields = ["stack-1",stackID,String(keep),String(revision)]
         for u in units { fields += [u.path,u.proof.rawValue,u.seal,u.witness ?? "",u.witnessSeal ?? ""] }
         return "s_"+digest(fields)
     }

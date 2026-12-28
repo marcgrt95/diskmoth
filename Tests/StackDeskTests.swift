@@ -18,13 +18,13 @@ import Foundation
         return Stack(id:id,sign:.pile,title:title,place:"/tmp/pendel/"+id,product:nil,members:Array(members.prefix(1000)),count:n,bytes:Int64(n)*each,
                      restingBytes:Int64(n-1)*each,restingCount:n-1,days:days,weekAgo:week,alarmAt:nil,alarmBytes:nil)
     }
-    static func package(_ s: Stack,keep: Int,proof: StackProof = .superseded,held: [String:StackPackage.Held] = [:],at: Int = now) -> StackPackage {
+    static func package(_ s: Stack,keep: Int,proof: StackProof = .superseded,held: [String:StackPackage.Held] = [:],at: Int = now,revision: Int = 1) -> StackPackage {
         let newest = s.members.prefix(keep).map(\.path)
         let units = s.members.dropFirst(keep).map { m in
             StackUnit(path:m.path,proof:proof,witness:proof == .temporary || proof == .chosen ? nil:newest[0],product:nil,bytes:m.bytes,files:m.files,
                       born:m.born,changed:m.changed,seal:"a",witnessSeal:proof == .temporary || proof == .chosen ? nil:"b")
         }
-        return StackPackage(stack:s,units:units,gain:units.reduce(0) { $0+$1.bytes },possible:0,held:held,kept:newest,unique:[],uniqueCount:0,keep:keep,at:at,revision:1)
+        return StackPackage(stack:s,units:units,gain:units.reduce(0) { $0+$1.bytes },possible:0,held:held,kept:newest,unique:[],uniqueCount:0,keep:keep,at:at,revision:revision)
     }
 
     static func fixtureIndex(_ archive: Archive,_ stacks: [Stack],at: Int,visible: Int64 = 0) throws -> StackIndex {
@@ -49,12 +49,68 @@ import Foundation
                      bytes:sample.bytes,restingBytes:sample.restingBytes,restingCount:sample.restingCount,days:sample.days,weekAgo:sample.weekAgo)
     }
 
+    static func confirmed(_ stack: Stack,_ archive: Archive,held: [String:StackPackage.Held] = [:]) -> StackCheck {
+        let policy = Protection.read(from:archive.folder)
+        var start = timespec()
+        precondition(clock_gettime(CLOCK_REALTIME,&start) == 0)
+        var c = StackCheck(package(stack,keep:3,held:held,at:epoch(),revision:policy.policyRevision))
+        c.checkedFromSec = start.tv_sec; c.checkedFromNsec = start.tv_nsec
+        c.previewLocks = StackEvidence.LockSnapshot(policy.locks ?? []).preview(stack,c)
+        return c
+    }
+
+    static func proofTests(_ archive: Archive,_ db: AgentStore) throws {
+        let stack = try files(self.stack("backs",5)), at = epoch()
+        let index = try fixtureIndex(archive,[stack],at:at)
+        try archive.save(index)
+        let row = confirmed(stack,archive)
+        func save(_ c: StackCheck) throws {
+            try archive.save(StackChecks(scanAt:at,items:[c],generation:index.generation))
+        }
+        try save(row)
+        let policy = Protection.read(from:archive.folder)
+        func valid(_ policy: Protection) -> Bool {
+            StackEvidence(policy:policy,rules:StackRules(),skips:[:],now:epoch()).validated(row,for:stack) != nil
+        }
+        check(valid(policy),"Aktueller Beleg")
+        let positive = StackAftermath.read(stack.place,archive:archive)
+        check(positive?["bytes"] as? Int64 == row.gain,"Beleg vor einer Sperre")
+        if let positive { check(try jsonBytes(positive).count <= 900,"Kurze Antwort am Aufgabenende") }
+        var active = policy
+        active.locks = (0..<100).map { SessionLock(path:scanRoot+"/other",code:"session_active",id:String($0)) }
+        check(valid(active),"Andere Projekte behalten ihre Auswahl")
+        let witness = row.units[0].witness!
+        active.locks = [SessionLock(path:witness,code:"session_active",id:"one")]
+        let a = StackEvidence.LockSnapshot(active.locks!).preview(stack,row)
+        check(!valid(active),"Sperre auf der bleibenden Kopie")
+        active.locks = [SessionLock(path:witness,code:"session_active",id:"two")]
+        check(StackEvidence.LockSnapshot(active.locks!).preview(stack,row) == a,"Wechsel der Meldung ändert die Vorschau nicht")
+        active.locks = []
+        check(valid(active),"Neue leere Sperrliste")
+        try save(confirmed(stack,archive))
+        check(StackAftermath.read(stack.place,archive:archive)?["bytes"] as? Int64 == row.gain,"Erneut geprüft")
+        active.policyRevision += 1
+        check(!valid(active),"Neue Regeln")
+        for (tick,expected) in [(99,true),(100,false),(101,false)] {
+            check(StackEvidence.before(timespec(tv_sec:9,tv_nsec:tick),sec:9,nsec:100) == expected,"Zeitgrenze auf die Nanosekunde")
+        }
+        let seal = try StackSeal.read(witness,removable:false)
+        var before = stat(), after = stat()
+        check(lstat(witness,&before) == 0,"Beleg vorhanden")
+        try Data([1,2,3]).write(to:URL(fileURLWithPath:witness+"/sample"))
+        check(lstat(witness,&after) == 0 && before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec &&
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,"Äußerer Stempel unverändert")
+        check(try StackSeal.read(witness,removable:false).seal != seal.seal,"Schlussprüfung erkennt geänderten Inhalt")
+        try FileManager.default.moveItem(atPath:witness,toPath:witness+"-away")
+        check(!valid(policy) && StackReport.brief(archive).readyCount == 0 && StackAftermath.read(stack.place,archive:archive) == nil,"Fehlende Kopie sperrt das ganze Paket")
+    }
+
     static func generationTests(_ archive: Archive,_ db: AgentStore,_ list: [Stack]) throws {
         for delta in [0,1] {
             let at = epoch()-2
             let a = try fixtureIndex(archive,list,at:at)
             try archive.save(a)
-            let positive = StackCheck(package(list[0],keep:3,at:epoch()))
+            let positive = confirmed(list[0],archive)
             let saved = StackChecks(scanAt:at,items:[positive],generation:a.generation)
             try archive.save(saved)
             check(StackReport.brief(archive).readyCount == 1,"Paket vor Scanwechsel")
@@ -101,7 +157,17 @@ import Foundation
             check(stored?.generation == b.generation && stored?.items.contains(where:{ $0.stackID == list[1].id }) == true &&
                   stored?.items.contains(where:{ $0.stackID == list[0].id }) == false,"Teilabbruch ohne Übernahme")
             check(StackReport.brief(try Archive()).readyCount == 0,"Neustart ohne alte Pakete")
+            check(StackReport.summary(archive).evidence == nil,"Eine leere Teilprüfung belegt keine Null")
             desk = nil
+            let resumed = DispatchSemaphore(value:0)
+            var seen = false
+            let retry = StackDesk(archive) { state in
+                if state.checking == list[0].id { seen = true }
+                if seen && state.checking == nil { resumed.signal() }
+            }
+            retry.refresh()
+            retry.wake()
+            check(resumed.wait(timeout:.now()+30) == .success,"Verworfene Prüfung ohne neue Messung nachholen")
             let duplicate = StackChecks(scanAt:at,items:[positive,positive],generation:a.generation)
             check(StackEvidence.accepted(duplicate,index:a,latest:at,stamp:a.scanStamp,now:epoch()).isEmpty,"Doppelte Prüfung")
         }
@@ -529,7 +595,7 @@ import Foundation
         let index = try fixtureIndex(archive,list,at:now)
         try archive.save(index)
         let held = ["session_active":StackPackage.Held(count:4,bytes:gb,until:nil,projects:[long,long,long])]
-        try archive.save(StackChecks(scanAt:now,items:list.map { StackCheck(package($0,keep:3,held:held)) },generation:index.generation))
+        try archive.save(StackChecks(scanAt:now,items:list.map { confirmed($0,archive,held:held) },generation:index.generation))
         let db = try AgentStore(archive.folder,write:true)
         var seen = Set<String>(), page: String?, calls = 0
         repeat {
@@ -579,10 +645,12 @@ import Foundation
         do { _ = try StackReport.ask(db,AgentRequest(id:package(list[0],keep:3,proof:.chosen).id),archive:archive,source:"MCP",now:now,commit:{ true }); check(false,"chosen vorgelegt") }
         catch { check((error as? AgentError)?.code == "stale" && StackWish.read(archive,now:now) == nil,"chosen abgelehnt") }
         // Without the running app nothing is offered.
-        try archive.save(StackChecks(scanAt:now,items:[StackCheck(package(list[0],keep:3))],generation:restoredIndex.generation))
-        do { _ = try StackReport.ask(db,AgentRequest(id:package(list[0],keep:3).id),archive:archive,source:"MCP",now:now,commit:{ true }); check(false,"ohne App vorgelegt") }
+        let current = confirmed(list[0],archive)
+        try archive.save(StackChecks(scanAt:now,items:[current],generation:restoredIndex.generation))
+        do { _ = try StackReport.ask(db,AgentRequest(id:current.packageID),archive:archive,source:"MCP",now:now,commit:{ true }); check(false,"ohne App vorgelegt") }
         catch { check((error as? AgentError)?.code == "app_unavailable","ohne App kein Vorschlag") }
         try generationTests(archive,db,Array(list.prefix(2)))
+        try proofTests(archive,db)
         try vetoes(archive,readablePath(ProcessInfo.processInfo.environment["DISKMOTH_WURZEL"]!))
         print(failed == 0 ? "Stapel: Regeln, Zeitleiste, Dialog und Agentenwege OK":"\(failed) Fehler")
         exit(failed == 0 ? 0:1)

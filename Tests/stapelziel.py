@@ -14,6 +14,7 @@ import tempfile
 import time
 sys.path.insert(0,str(Path(__file__).parent))
 import stapelwelt
+from mcp_client import Client
 from stapelfund import lzfse
 
 MIB = stapelwelt.MIB
@@ -45,6 +46,11 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stapelziel.
     assert {u["path"] for u in check["units"]} == {str(a) for a in apps[:5]}, check
     assert 5*59*MIB < check["gain"] < 5*62*MIB, check["gain"]
 
+    os.environ.update(env)
+    report = run("agent","stacks","--json")
+    assert len(json.dumps(report,ensure_ascii=False,separators=(",",":")).encode()) <= 4096
+    assert report["data"]["decision"]["gainBytes"] == check["gain"]
+    assert any(row.get("packageID")==check["packageID"] for row in report["data"]["items"])
     # The goal names both ways. Files in builds that may go are not offered for merging as well.
     goal = run("agent","resolve","--gain-gb","1","--request-id","ziel","--json")["data"]["decision"]
     assert goal["stackEstimateBytes"] == check["gain"], goal
@@ -60,6 +66,14 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stapelziel.
     cleanup = run("agent","cleanup","--json")["data"]
     assert cleanup["stackGB"] == check["gain"]/1e9 and cleanup["targetGB"] is None, cleanup
     assert cleanup["estimatedTotalGB"] == available["total"]/1e9, cleanup
+    for version in ("2025-11-25","2025-06-18"):
+        client = Client(version)
+        try:
+            assert client.tool("status")["recovery"] == available
+            assert client.tool("stacks")["decision"]["gainBytes"] == check["gain"]
+            assert client.tool("cleanup")["stackGB"] == cleanup["stackGB"]
+        finally:
+            client.close()
     print(f"ok   Ziel: {goal['stackEstimateBytes']/1e6:.0f} MB aus Stapeln und {merge/1e6:.0f} MB durch Zusammenlegen, ohne Überschneidung")
     left = run("agent","resolve","--gain-gb","2","--exclude-project","kiosk","--request-id","ohne","--json")["data"]["decision"]
     assert left["stackEstimateBytes"] == 0, left
@@ -73,13 +87,12 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stapelziel.
     assert held["stackEstimateBytes"] == 0, held
     print("ok   Während der Aufgabe bietet das Ziel nichts aus dem Stapel an")
 
-    # The end of the task names what stays behind, without a new measurement.
+    assert run("agent","stacks","--json")["data"]["decision"]["readyCount"] == 0
+    # Finishing starts a cooldown. Only a fresh check after that hold may offer the package again.
     end = run("agent","session","finish","--id",session,"--outcome","succeeded","--json",data=proof)["data"]
-    assert end["stacks"]["bytes"] == check["gain"]+check["laterGain"] and end["stacks"]["confirm"] == "app", end.get("stacks")
-    assert end["stacks"]["items"][0]["packageID"] == check["packageID"]
-    size = len(json.dumps(end["stacks"]))
-    assert size < 900, size
-    print(f"ok   Aufgabenende nennt {end['stacks']['bytes']/1e6:.0f} MB, {size} Byte Antwort")
+    assert "stacks" not in end
+    assert run("agent","stacks","--json")["data"]["decision"]["readyCount"] == 0
+    print("ok   Nach Aufgabenende bleibt der Vorschlag bis zur Nachprüfung offen")
     with sqlite3.connect(next(home.rglob("state.sqlite"))) as db:
         assert db.execute("SELECT count(*) FROM clone_plans").fetchone()[0] == 0
     for a in apps: assert a.exists()

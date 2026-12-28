@@ -38,8 +38,14 @@ enum StackReport {
         let latest = archive.scans().last, stamp = StackEvidence.scanStamp(archive,at:index.scanAt)
         let valid = StackEvidence.matches(index,latest:latest,stamp:stamp) && saved?.generation == index.generation && saved?.scanAt == index.scanAt
         let accepted = StackEvidence.accepted(saved,index:index,latest:latest,stamp:stamp,now:epoch())
+        let proof = StackEvidence(policy:Protection.read(from:archive.folder),rules:rules,skips:skips,now:epoch())
         var checks = [String:StackCheck]()
-        for (id,values) in accepted where skips[id] == nil && !rules.silent.contains(id) { checks[id] = values[rules.amount(id)] }
+        for stack in index.stacks {
+            checks[stack.id] = proof.validated(accepted[stack.id]?[rules.amount(stack.id)],for:stack)
+        }
+        let selected = RecoverySelection.stacks(Array(checks.values))
+        let waiting = checks.values.filter { $0.packageID == nil }
+        if checkedSum(selected.map(\.gain)+selected.map(\.laterGain)+waiting.map(\.laterGain)) == nil { checks.removeAll() }
         let list = index.stacks.map { stack in (stack:stack,check:rules.unreadable ? nil:checks[stack.id],silent:rules.silent.contains(stack.id)) }.sorted {
             let a = $0.silent ? -1:$0.check?.gain ?? 0, b = $1.silent ? -1:$1.check?.gain ?? 0
             let x = sizes[$0.stack.id]?.bytes ?? $0.stack.weight, y = sizes[$1.stack.id]?.bytes ?? $1.stack.weight
@@ -60,15 +66,23 @@ enum StackReport {
     private static func brief(_ s: Source) -> StackBrief { summary(s).brief }
 
     private static func summary(_ s: Source) -> (brief: StackBrief,evidence: Recovery.Evidence?) {
-        let live = s.stacks.filter { !$0.silent }, ready = live.filter { $0.check?.packageID != nil }
+        let live = s.stacks.filter { !$0.silent }
+        let offered = live.compactMap(\.check)
+        let ready = RecoverySelection.stacks(offered)
+        let waiting = offered.filter { $0.packageID == nil }
+        guard let gain = checkedSum(ready.map(\.gain)),
+              let later = checkedSum([gain]+ready.map(\.laterGain)+waiting.map(\.laterGain)) else {
+            return (StackBrief(state:"unchecked"),nil)
+        }
         let grown = live.compactMap { item in s.sizes[item.stack.id].map { (stack:item.stack,bytes:$0.fresh,upper:$0.freshUpper) } }
             .filter { $0.bytes >= StackRules.alarm }.max { $0.bytes < $1.bytes }
-        let brief = StackBrief(state:state(s),count:live.count,readyCount:ready.count,gainBytes:ready.reduce(0) { $0+($1.check?.gain ?? 0) },
-                          laterBytes:live.reduce(0) { $0+($1.check?.gain ?? 0)+($1.check?.laterGain ?? 0) },
-                          top:ready.first.map { name($0.stack.title) },checkedAt:ready.compactMap { $0.check?.at }.min(),
+        let brief = StackBrief(state:state(s),count:live.count,readyCount:ready.count,gainBytes:gain,
+                          laterBytes:later,top:live.first(where:{ $0.stack.id == ready.first?.stackID }).map { name($0.stack.title) },
+                          checkedAt:ready.map(\.at).min(),
                           growing:grown.map { name($0.stack.title) },growthBytes:grown.map { $0.stack.weekAgo.map { [stack = $0.stack] in stack.bytes-$0 } ?? $0.bytes },
                           growthOwnBytes:grown.map(\.bytes),growthOwnIsUpperBound:grown.map(\.upper))
-        return (brief, s.current ? .piles(ready.compactMap(\.check),scanAt:s.scanAt) : nil)
+        let measured = !s.rules.unreadable && (live.count == offered.count || !ready.isEmpty)
+        return (brief, s.current && measured ? .piles(offered,scanAt:s.scanAt,complete:live.count == offered.count) : nil)
     }
 
     private static func state(_ s: Source) -> String {
@@ -108,7 +122,7 @@ enum StackReport {
         row["units"] = c.units.count
         row["proofs"] = Dictionary(uniqueKeysWithValues:c.proofs.map { ($0.proof,$0.count) })
         row["waiting"] = held(c.held.filter { StackGate.passing.contains($0.reason) },2)
-        if !c.waits.isEmpty { row["gainAfterTasksBytes"] = c.gain+c.laterGain }
+        if !c.waits.isEmpty { row["gainAfterTasksBytes"] = nullable(checkedSum([c.gain,c.laterGain])) }
         row["uniqueFiles"] = c.uniqueCount
         return row
     }
