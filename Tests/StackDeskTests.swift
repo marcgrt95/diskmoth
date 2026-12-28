@@ -87,6 +87,17 @@ import Foundation
         check(StackEvidence.LockSnapshot(active.locks!).preview(stack,row) == a,"Wechsel der Meldung ändert die Vorschau nicht")
         active.locks = []
         check(valid(active),"Neue leere Sperrliste")
+        let git = Stack(id:"git-hold",sign:.checkpoint,title:"Git",place:stack.place,members:[],count:0,bytes:0,restingBytes:0,restingCount:0,days:[])
+        let gitRow = try StackDesk.judge(git,archive:archive)[3]!
+        let fresh = StackEvidence(policy:active,rules:StackRules(),skips:[:],now:epoch())
+        check(fresh.current(gitRow,for:git),"Git-Prüfung ohne Sperre")
+        active.locks = [SessionLock(path:stack.place,code:"cooldown",id:"after")]
+        var heldGit = gitRow
+        heldGit.previewLocks = StackEvidence.LockSnapshot(active.locks!).preview(git,gitRow)
+        let waiting = StackEvidence(policy:active,rules:StackRules(),skips:[:],now:epoch())
+        check(!waiting.current(gitRow,for:git) && waiting.current(heldGit,for:git),"Git-Sperre entwertet den alten Stand")
+        check(!fresh.current(heldGit,for:git),"Git nach der Ruhezeit erneut prüfen")
+        active.locks = []
         try save(confirmed(stack,archive))
         check(StackAftermath.read(stack.place,archive:archive)?["bytes"] as? Int64 == row.gain,"Erneut geprüft")
         active.policyRevision += 1

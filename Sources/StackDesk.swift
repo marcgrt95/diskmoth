@@ -617,11 +617,13 @@ final class StackDesk {
     /// Also used by a scan from the terminal, so its first answer is complete.
     static func judge(_ stack: Stack,archive: Archive,cancelled: @escaping () -> Bool = { false }) throws -> [Int:StackCheck] {
         guard stack.sign == .pile || stack.sign == .product else {
-            let locks = Self.locks(stack,Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+            let snapshot = StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+            let locks = snapshot.value(stack)
             return Dictionary(uniqueKeysWithValues:StackRules.choices.map { keep in
                 var check = StackCheck(StackPackage(stack:stack,units:[],gain:0,possible:0,held:["managed":.init(count:stack.count,bytes:stack.bytes)],kept:[],
                                                     unique:[],uniqueCount:0,keep:keep,at:epoch(),revision:0))
                 check.locks = locks
+                if stack.sign == .checkpoint { check.previewLocks = snapshot.preview(stack,check) }
                 return (keep,check)
             })
         }
@@ -666,10 +668,6 @@ final class StackDesk {
         let check = try StackCheckpoint.check(stack,db:db,service:service,cancelled:cancelled)
         if let finding = check.finding { return StackSteps(finding) }
         return StackSteps(reason:check.hold?.code ?? "changed",projects:check.hold?.projects ?? [])
-    }
-
-    private static func locks(_ stack: Stack,_ all: [SessionLock]) -> String {
-        StackEvidence.LockSnapshot(all).value(stack)
     }
 
     /// Keep the last witness scope while a lock prevents the judge from

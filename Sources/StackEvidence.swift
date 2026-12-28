@@ -135,6 +135,12 @@ struct StackEvidence {
     func current(_ check: StackCheck,for stack: Stack) -> Bool {
         guard !rules.unreadable, check.at <= now, check.stackID == stack.id, check.keep == rules.amount(stack.id),
               !rules.silent.contains(stack.id), skips[stack.id] == nil else { return false }
+        // The separate Git decision depends on the project lock as well.
+        // Expire its prior state when active work ends or the recheck releases it.
+        if stack.sign == .checkpoint {
+            return check.units.isEmpty && check.packageID == nil && !policy.unreadable
+                && check.previewLocks == snapshot.preview(stack,check)
+        }
         guard stack.sign == .pile || stack.sign == .product else { return check.units.isEmpty && check.packageID == nil }
         guard !policy.unreadable, policy.policyRevision == check.revision, check.previewLocks == snapshot.preview(stack,check),
               check.gain >= 0, check.laterGain >= 0, checkedSum([check.gain,check.laterGain]) != nil else { return false }
