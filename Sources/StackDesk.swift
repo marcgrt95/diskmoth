@@ -530,6 +530,14 @@ final class StackDesk {
             measure(index.stacks.filter { !rules.silent.contains($0.id) && crashed[$0.id] == nil })
             for stack in ordered(index.stacks) where !rules.silent.contains(stack.id) && crashed[stack.id] == nil {
                 guard !read({ stopCheck }) else { unfinished = true; break }
+                // A foreground scan just verified these alternatives. Repeating the
+                // same read at background speed would hide the offer for minutes.
+                let now = epoch()
+                if let rows = previews[stack.id], rows[rules.amount(stack.id)]?.units.isEmpty == false,
+                   StackRules.choices.allSatisfy({ keep in
+                       guard let row = rows[keep] else { return false }
+                       return row.at <= now && row.at > now - 60
+                   }) { continue }
                 judge(stack)
                 if unfinished { break }
             }

@@ -249,6 +249,8 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="diskmoth-stack-windo
     sketch = folders[4]/"skizze.png"
     sketch.write_bytes(__import__("base64").b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
     stapelwelt.arrive(folders[4],now-13*day)
+    # Refresh the proof after introducing the unique file, before testing manual selection.
+    subprocess.run([app,"erfassen"],env=env,check=True,capture_output=True)
     (base/"preview.txt").unlink(missing_ok=True)
     screen = window("confirm","""const list=document.querySelectorAll('[data-pile-pick]');
       if(!list.length){document.querySelector('[data-action=stackPick]')?.click();return;}
