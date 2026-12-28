@@ -222,7 +222,7 @@ final class TwinIndexer {
                 guard st.st_size >= TwinIndex.minimum, st.st_nlink == 1, st.st_uid == getuid(), st.st_dev == volume,
                       st.st_flags == 0, st.st_mode & 0o7133 == 0 else { continue }
                 let path = String(cString:raw)
-                guard TwinRules.excluded(path) == nil else { continue }
+                guard autoreleasepool(invoking:{ TwinRules.excluded(path) == nil }) else { continue }
                 files.append(TwinIndex.File(path,st))
             default: continue
             }
@@ -242,10 +242,12 @@ final class TwinIndexer {
         _ = fcntl(fd,F_NOCACHE,1)
         let limit = automatic ? Int64(BackgroundReads.block) : 4*mib
         let block = sample ? 65536:Int(min(limit,max(1,file.size)))
-        let offsets = sample ? [0,(file.size/2/4096)*4096,((file.size-Int64(block))/4096)*4096]:
-            Array(stride(from:Int64(0),to:file.size,by:block))
+        // Avoid allocating an offset table proportional to the file size.
+        let offsets = [0,(file.size/2/4096)*4096,((file.size-Int64(block))/4096)*4096]
         var hash = SHA256(), buffer = Data(count:block)
-        for offset in offsets {
+        let count = sample ? offsets.count : Int((file.size-1)/Int64(block))+1
+        for i in 0..<count {
+            let offset = sample ? offsets[i] : Int64(i)*Int64(block)
             // A file that was begun is finished. Otherwise a short portion could start a large one again and again.
             guard running() else { return nil }
             let length = Int(min(Int64(block),file.size-offset))
@@ -255,7 +257,15 @@ final class TwinIndexer {
             readBytes += Int64(length)
             afterBlock?(file.path)
         }
-        return same() ? hash.finalize().map { String(format:"%02x",$0) }.joined():nil
+        return same() ? digestHex(hash.finalize()):nil
+    }
+
+    private func sampleDigest(_ file: TwinIndex.File) -> String? {
+        if let hit = looks[file.path] ?? book.digest(file,sample:true) { return hit }
+        guard let sample = read(file,sample:true) else { return nil }
+        looks[file.path] = sample
+        book.note(file,sample,sample:true)
+        return sample
     }
 
     private func cached(_ file: TwinIndex.File) throws -> String? {
@@ -289,6 +299,9 @@ final class TwinIndexer {
         portion = seconds.isFinite ? Date().addingTimeInterval(seconds):.distantFuture
         var groups = [TwinIndex.Group](), examined = 0, open = false, done: Int64 = 0
         let total = sizes.reduce(Int64(0)) { $0+$1[0].size*Int64($1.count) }
+        // An imported digest or a rebuilt book may lack short samples.
+        // Never let repairs consume an entire slice of a large comparison.
+        var repairs = 8
         for group in sizes {
             guard running() else { break }
             var hashes = [String:String](), samples = [String:[TwinIndex.File]]()
@@ -296,16 +309,40 @@ final class TwinIndexer {
                 if let hash = try cached(file) { hashes[file.path] = hash }
                 else if !reading() { open = true }
                 else if file.size <= 262_144 { samples["",default:[]].append(file) }
-                else if let sample = looks[file.path] ?? book.digest(file,sample:true) {
-                    samples[sample,default:[]].append(file)
-                } else if let sample = read(file,sample:true) {
-                    looks[file.path] = sample
-                    book.note(file,sample,sample:true)
+                else if let sample = sampleDigest(file) {
                     samples[sample,default:[]].append(file)
                 }
             }
-            // One digest already on file can match any sample, so those are read as well.
-            for list in samples.values where list.count > 1 || !hashes.isEmpty {
+            // A warm group often has just one new file. Exclude a singleton
+            // only when *every* cached full digest has a known, different
+            // three-block sample. A match always needs the full SHA-256.
+            var knownSamples = Set<String>(), missingSample = false
+            if !hashes.isEmpty, samples.values.contains(where:{ $0.count == 1 }) {
+                // After a verified merge the clone has a new inode but the
+                // same full digest. Prefer the sample of any indexed copy
+                // before scheduling I/O, regardless of iteration order.
+                var uncovered = Set(hashes.values)
+                if group[0].size > 262_144 {
+                    for file in group {
+                        guard let hash = hashes[file.path], uncovered.contains(hash),
+                              let sample = looks[file.path] ?? book.digest(file,sample:true) else { continue }
+                        knownSamples.insert(sample)
+                        uncovered.remove(hash)
+                        if uncovered.isEmpty { break }
+                    }
+                    let start = readBytes
+                    for file in group where !uncovered.isEmpty {
+                        guard repairs > 0, readBytes-start+3*65536 <= file.size else { break }
+                        guard let hash = hashes[file.path], uncovered.contains(hash) else { continue }
+                        repairs -= 1
+                        guard reading(), let sample = sampleDigest(file) else { break }
+                        knownSamples.insert(sample)
+                        uncovered.remove(hash)
+                    }
+                }
+                missingSample = !uncovered.isEmpty
+            }
+            for (sample,list) in samples where list.count > 1 || missingSample || knownSamples.contains(sample) {
                 for file in list {
                     guard reading() else { open = true; break }
                     guard let hash = read(file,sample:false) else { continue }

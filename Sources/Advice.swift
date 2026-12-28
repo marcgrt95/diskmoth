@@ -1349,6 +1349,9 @@ struct CleanupCheck: Codable {
     var kind: String?
     var manifest: String?
     var policy: PolicyDecision?
+    // A description of the dialog, never authorization for a different action.
+    var dialogStatus: String?
+    var dialogHint: String?
 }
 
 extension Adviser {
@@ -1357,7 +1360,9 @@ extension Adviser {
         let initial = paths.reduce(into: [String: DirectoryStamp]()) { stamps, path in
             stamps[path] = DirectoryStamp.read(path)
         }
-        let advice = advise(scan: scan, target: 0, free: free, budget: 0, only: Set(paths))
+        let wanted = Set(paths)
+        let advice = advise(scan: scan, target: 0, free: free, budget: 0, only: wanted)
+        let scanned = Set(scan.entries.lazy.map(\.path).filter(wanted.contains))
         let indexed = Dictionary((advice.measures + advice.protected).flatMap { measure in
             measure.members.map { ($0.path, (action: measure.action, member: $0, kind: measure.kind)) }
         }, uniquingKeysWith: { first, _ in first })
@@ -1379,12 +1384,22 @@ extension Adviser {
                 reasons = item.member.reasons + [dm("Verwalte den Ordner im zuständigen Werkzeug.")]
             } else {
                 if privateAgentPath(path) { reasons = [dm("Persönlicher oder verwalteter Bereich. Behalten.")] }
-                else if scan.entries.contains(where:{ $0.path == path }) { reasons = [dm("Im Scan erfasst. Für diesen Pfad fehlt eine sichere Löschregel.")] }
+                else if scanned.contains(path) { reasons = [dm("Im Scan erfasst. Für diesen Pfad fehlt eine sichere Löschregel.")] }
                 else { reasons = [dm("Kein Einzeleintrag im Scan. Erneut messen oder die Größe des Pfads prüfen.")] }
             }
+            let status: String
+            if canDelete { status = "dialog" }
+            else if let item, Discovery.reviewKinds.contains(item.kind) { status = "manual_review" }
+            else if changed {
+                var st = stat()
+                let file = initial[path] == nil && lstat(path,&st) == 0 && st.st_mode & S_IFMT == S_IFREG
+                    && DirectoryStamp.read((path as NSString).deletingLastPathComponent) != nil
+                status = file ? "file_only":"path_unverified"
+            } else if item == nil { status = scanned.contains(path) ? "no_rule":"not_indexed" }
+            else { status = "insufficient_evidence" }
             return CleanupCheck(path: path, checkedAt: epoch(), scanAt: scan.at, bytes: item?.member.bytes,
                                 eligibleForDialog: canDelete, reasons: reasons, kind: item?.kind,
-                                manifest: item?.member.manifest, policy: item?.member.policy)
+                                manifest: item?.member.manifest, policy: item?.member.policy, dialogStatus:status)
         }
     }
 }

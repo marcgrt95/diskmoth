@@ -78,7 +78,7 @@ struct HealthTests {
         precondition(budget.reserve(block,now:10) == 2.0/32)
         precondition(budget.reserve(block,now:15) == 0)
         let a = scanRoot+"/first", b = scanRoot+"/second"
-        let bytes = Data(repeating:1,count:block+23)
+        let bytes = Data(repeating:1,count:2*block+23)
         try bytes.write(to:URL(fileURLWithPath:a))
         try bytes.write(to:URL(fileURLWithPath:b))
         var amounts = [Int]()
@@ -90,13 +90,39 @@ struct HealthTests {
             precondition(StackBytes.data(a) == bytes)
             precondition(amounts.reduce(0,+) == bytes.count)
         }
+        // A second retention choice can ask the reverse question. The cache
+        // belongs only to one automatic preview, never to a final check.
+        amounts.removeAll()
+        BackgroundReads.$preview.withValue(preview) {
+            precondition(StackBytes.compare(b,a) == true && amounts.isEmpty)
+        }
+        let fresh = BackgroundReads.Preview(cancelled:{false},pace:{ amounts.append($0) })
+        BackgroundReads.$preview.withValue(fresh) { precondition(StackBytes.compare(a,b) == true) }
+        precondition(amounts.reduce(0,+) == bytes.count*2)
         let stopped = BackgroundReads.Preview(cancelled:{true},pace:{ _ in fatalError() })
         BackgroundReads.$preview.withValue(stopped) { precondition(StackBytes.compare(a,b) == nil) }
         precondition(BackgroundReads.preview == nil && StackBytes.same(a,b))
         var changed = bytes
         changed[changed.endIndex-1] = 2
         try changed.write(to:URL(fileURLWithPath:b))
+        amounts.removeAll()
         precondition(BackgroundReads.$preview.withValue(preview) { StackBytes.compare(a,b) } == false)
+        precondition(amounts.reduce(0,+) == 4*65536)
+        precondition(!StackBytes.same(a,b))
+        try bytes.write(to:URL(fileURLWithPath:b),options:.atomic)
+        changed = bytes
+        changed[changed.count / 2] = 3
+        try changed.write(to:URL(fileURLWithPath:b),options:.atomic)
+        precondition(BackgroundReads.$preview.withValue(preview) { StackBytes.compare(a,b) } == false)
+        try bytes.write(to:URL(fileURLWithPath:b),options:.atomic)
+        var cancel = false
+        let interrupted = BackgroundReads.Preview(cancelled:{cancel},pace:{ _ in cancel = true })
+        precondition(BackgroundReads.$preview.withValue(interrupted) { StackBytes.compare(a,b) } == nil)
+        cancel = false
+        precondition(BackgroundReads.$preview.withValue(interrupted) { StackBytes.compare(a,b) } == nil)
+        let all = Data((0...255).map(UInt8.init))
+        precondition(digestHex(all) == all.map { String(format:"%02x",$0) }.joined())
+        precondition(digestHex(all.suffix(2)) == "feff" && digestHex(Data()).isEmpty)
     }
 
     private static func rules(_ archive: Archive) throws {

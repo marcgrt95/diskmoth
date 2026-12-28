@@ -29,13 +29,30 @@ func randomID(_ prefix: String) -> String {
     return prefix + (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
 }
 
+// One UTF-8 buffer instead of formatting a separate NSString per byte.
+// This is the existing lower-case representation, including leading zeroes.
+private let hexDigits = Array("0123456789abcdef".utf8)
+func digestHex(_ value: some ContiguousBytes) -> String {
+    value.withUnsafeBytes { bytes in
+        String(unsafeUninitializedCapacity: bytes.count * 2) { buffer in
+            var i = 0
+            for byte in bytes {
+                buffer[i] = hexDigits[Int(byte >> 4)]
+                buffer[i+1] = hexDigits[Int(byte & 15)]
+                i += 2
+            }
+            return i
+        }
+    }
+}
+
 func digest(_ fields: [String]) -> String {
     var hash = SHA256()
     for field in fields {
         hash.update(data: Data("\(field.utf8.count):".utf8))
         hash.update(data: Data(field.utf8))
     }
-    return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    return digestHex(hash.finalize())
 }
 
 func encoded<T: Encodable>(_ value: T) throws -> String {

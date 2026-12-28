@@ -300,12 +300,16 @@ final class StorageService {
             var checks = current.dialogChecks(paths.filter(visible),adviser:adviser).makeIterator()
             let items: [JSONObject] = try paths.map { path in
                 guard visible(path), let check = checks.next(), check.path == path else {
-                    return ["path":NSNull(),"eligibleForDialog":false,"reasons":["private_or_unreadable"]]
+                    return ["path":NSNull(),"eligibleForDialog":false,"dialogStatus":"private_or_unreadable","reasons":["private_or_unreadable"]]
                 }
                 var item = try jsonValue(check) as? JSONObject ?? [:]
                 item.removeValue(forKey: "manifest")
-                let manual = check.kind.map(Discovery.reviewKinds.contains) ?? false
-                let codes = check.policy?.reasonCodes ?? (check.eligibleForDialog ? ["regenerable"] : [manual ? "manual_review" : "protected"])
+                let codes: [String]
+                if let policy = check.policy, check.eligibleForDialog || policy.verdict == "protected" {
+                    codes = policy.reasonCodes
+                } else {
+                    codes = check.eligibleForDialog ? ["regenerable"] : [check.dialogStatus ?? "insufficient_evidence"]
+                }
                 item["reasons"] = codes
                 // Never export filenames, PIDs, branches or user-defined rules from local explanations.
                 let messages = ["manual_review":dm("Nur einzeln prüfen. Kein Löschvorschlag."),
@@ -313,7 +317,8 @@ final class StorageService {
                     "pending_review":dm("Abnahme offen."), "deferred":dm("Später erneut prüfen."),
                     "regenerable":dm("Im Dialog wählbar."), "preferred":dm("Im Dialog wählbar."),
                     "keep":dm("Geschützt."), "insufficient_evidence":dm("Belege reichen nicht aus.")]
-                item["explanation"] = codes.map { messages[$0] ?? dm("In DiskMoth prüfen.") }
+                item.removeValue(forKey:"dialogHint")
+                item["explanation"] = check.dialogHint.map { [$0] } ?? codes.map { messages[$0] ?? dm("In DiskMoth prüfen.") }
                 return item
             }
             return AgentResponse(["total":items.count,"items":items,"nextPage":NSNull(),"source":"scan/measured@scanAt"])

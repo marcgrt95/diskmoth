@@ -216,6 +216,13 @@ struct AgentTests {
         let rule = Preference(id:"test",scope:"path",selector:paths[0],effect:"defer",until:now+50,revision:1)
         let prefer = Preference(id:"first",scope:"category",selector:"tmp",effect:"prefer",until:nil,revision:1)
         let policy = Protection(preferences:[rule,prefer])
+        let unclassifiedRun = scanRoot+"/Documents/Code-Projekte/demo/review/run"
+        let projectRule = Preference(id:"pr",scope:"project",selector:"demo/build",effect:"keep",until:nil,revision:1)
+        let categoryRule = Preference(id:"cr",scope:"category",selector:"build",effect:"defer",until:now+50,revision:1)
+        precondition(!policy.unresolvedKindRule(unclassifiedRun))
+        precondition(Protection(preferences:[projectRule]).unresolvedKindRule(unclassifiedRun))
+        precondition(!Protection(preferences:[projectRule]).unresolvedKindRule(unclassifiedRun.replacingOccurrences(of:"/demo/",with:"/other/")))
+        precondition(Protection(preferences:[categoryRule]).unresolvedKindRule(unclassifiedRun))
         precondition(policy.decision(paths[0],kind:"tmp",eligible:true).retryAfter == now+50)
         precondition(policy.decision(paths[1],kind:"tmp",eligible:true).priority == 1)
         precondition(policy.decision(paths[1],kind:"tmp",eligible:false).verdict == "protected")

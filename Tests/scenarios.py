@@ -107,7 +107,7 @@ for client in clients:
                     ("incidents",{"id":"L","focus":"delete"}),("incidents",{"from":4,"to":2})):
         assert client.tool(op,args,True)["code"]=="invalid_arguments"
 caps = call("capabilities")
-assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="48"
+assert caps["schema"]==6 and caps["productVersion"]=="5.0" and caps["build"]=="49"
 if sys.argv[2] >= "3.2":
     providers = check("providers")
     assert len(providers["items"]) == 7
@@ -552,6 +552,20 @@ assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
 assert (root.parent/"restart/dirty").read_text()=="changed"
 # Pressure and invalid links. No fixture outside this synthetic checkout may be visited.
 subprocess.run([binary,"erfassen"],env=bridge.ENV,timeout=60,check=True)
+# Only after the first full scan. This checkout and its small output
+# did not exist in it. An explicit session lock must still take precedence.
+for probeClient in bridge.CLIENTS:
+    late = tree/("Documents/Code-Projekte/late-probe-"+probeClient)
+    subprocess.run(["git","init","-q",str(late)],env=bridge.ENV,check=True)
+    subprocess.run(["git","-C",str(late),"-c","user.name=Test","-c","user.email=test@example.invalid",
+                "commit","-qm","fixture","--allow-empty"],env=bridge.ENV,check=True)
+    with tempfile.TemporaryDirectory(dir=late) as output:
+        sid,proof = bridge.execute(["session","start","--client",probeClient,"--root",str(late),
+                                    "--task","coding","--request-id",bridge.uuid.uuid4().hex])
+        held = call("check",path=output)["items"][0]
+        assert held["dialogStatus"]=="protected" and not held["eligibleForDialog"],held
+        assert "session_active" in held["reasons"],held
+        bridge.execute(["session","finish","--id",sid,"--outcome","cancelled"],proof)
 foreign = tree/"original.mov"
 foreign.write_bytes(b"fixture")
 (builds/"link").symlink_to(foreign)
