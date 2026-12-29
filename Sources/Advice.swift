@@ -1352,6 +1352,7 @@ struct CleanupCheck: Codable {
     // A description of the dialog, never authorization for a different action.
     var dialogStatus: String?
     var dialogHint: String?
+    var projectReview: ProjectReview?
 }
 
 extension Adviser {

@@ -440,7 +440,8 @@ func runCommandLine(_ args: [String]) -> Bool {
     case "messen": options = ["--json", "--wait", "--pfad", "--client", "--task", "--variant"]
     case "assistent": options = ["--json", "--frisch"]
     case "projekte": options = ["--json", "--frisch", "--stunden", "--projekt"]
-    case "loeschpruefung", "empfehlungen", "marke", "vergleich": options = ["--json"]
+    case "loeschpruefung": options = ["--json","--compare"]
+    case "empfehlungen", "marke", "vergleich": options = ["--json"]
     case "erfassen", "--scan", "--system", "hilfe", "--help", "-h", "help": break
     default: fail(dm("Unbekannter Befehl „\(command)“. Mit „hilfe“ siehst du die Befehle."))
     }
@@ -455,7 +456,7 @@ func runCommandLine(_ args: [String]) -> Bool {
         guard argument.hasPrefix("-") else { rest.append(argument); continue }
         guard options.contains(argument) else { fail(dm("Unbekannte Option „\(argument)“ für „\(command)“.")) }
         guard argument == "--pfad" || values[argument] == nil else { fail(dm("Option „\(argument)“ ist doppelt angegeben.")) }
-        if ["--json", "--frisch"].contains(argument) {
+        if ["--json", "--frisch", "--compare"].contains(argument) {
             values[argument] = []
         } else {
             guard let value = input.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
@@ -544,7 +545,9 @@ func runCommandLine(_ args: [String]) -> Bool {
         let archive = open()
         let view = StorageView(archive,now:epoch(),free:capacity(at:scanRoot)?.free)
         guard view.scan != nil else { fail(dm("Noch kein Vollscan im Verlauf.")) }
-        let checks = view.dialogChecks(rest,adviser:Adviser())
+        let compare = values["--compare"] != nil
+        guard !compare || (rest.count == 1 && json && validAgentPath(rest[0])) else { fail(AgentError.invalid.message) }
+        let checks = view.dialogChecks(rest,adviser:Adviser(),compare:compare)
         if json {
             if checks.count == 1 { emit(checks[0]) } else { emit(checks) }
             break

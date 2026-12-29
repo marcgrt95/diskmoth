@@ -201,3 +201,27 @@ Build 50 writes history in batches of up to 256 samples to a single file that ea
 Build 49 checks both ends of large files first during automatic stack previews. Only a mismatch can end the comparison early. Each preview can reuse up to 4,096 results for unchanged file pairs. Duplicate detection uses samples to rule out candidates. Final checks still verify the content independently.
 
 In Build 48, DiskMoth shared an 8 MiB/s content read budget for 45 seconds and then 16 MiB/s between automatic duplicate and stack checks. Metadata, manual checks and final verification are separate. Space readings and targeted probes continue. Use `agent sessions --json` for tool activity and `agent health --json` for `sinceUpdate`. A heartbeat protects an open task but does not prove progress. Older clients may only send heartbeats. Steps appear once the client sends tool events. Missing history stays marked.
+
+### Verschachtelte Testausgaben prüfen
+
+Prüfe bei einer pauschalen Sitzungssperre den betroffenen Lauf unter `review` oder `builds`. Ein Pfad je Vergleich genügt. Die Prüfung verwendet den vorhandenen Scan und läuft nur auf Anfrage.
+
+```bash
+"$diskmoth" loeschpruefung --compare --json "$PWD/review/lab"
+"$diskmoth" agent check --path "$PWD/review/lab" --compare --json
+```
+
+MCP nutzt `storage_check` mit einem absoluten Pfad in `paths` und `compare: true`. Der Kurzbericht nennt die Anzahl. Die Details stehen unter `projectReview.findings`. Ohne Vergleich bleibt die normale Prüfung unverändert.
+
+- `identical_app` nennt die zweite App unter `keep`. DiskMoth vergleicht die Struktur, Namen, Dateimodi und SHA-256 über alle Dateien. Eine Signaturprüfung und der Abgleich mit den Projektbelegen bleiben Aufgabe des Projekts.
+- Melde in der laufenden Projektsitzung ein neu erzeugtes künstliches TIFF über `agent register --session "$sessionID" --path "$datei" --kind review-evidence --purpose synthetic-tiff-v1 --retain until-finish --json`. Nutze wie bei den übrigen Meldungen den privaten Besitznachweis über stdin. MCP hält ihn innerhalb der Verbindung. Erst nach erfolgreichem Abschluss zählt die unveränderte Generation als `declared_synthetic_export`. Die Meldung belegt die Aussage der Sitzung. Die tatsächliche Herkunft prüft das Projekt.
+- `raster_log_only` verweist auf ein früheres Messprotokoll. Prüfe Herkunft und Aufbewahrung im Projekt. `needingProof` zählt TIFFs ohne abgeschlossene Meldung.
+- `scopedSessions` zählt alte Sitzungssperren, die für den Einzelfund auf andere Bereiche begrenzt werden konnten. `hold` nennt einen verbleibenden Hinderungsgrund. Ein fehlender Wert erlaubt die fachliche Prüfung. Verweise, Originale, Berichte und benötigte Vergleichskopien bleiben geschützt.
+
+Die Projektprüfung erteilt keine Löschfreigabe. Die Auswahl im Dialog bleibt an `eligibleForDialog` gebunden. Bei `partial` prüfe einen kleineren Teilbaum. Bei überlappenden Abfragen darfst du weder die Größen addieren noch die erhaltene Kopie in einer zweiten Auswahl entfernen.
+
+### Inspect nested test outputs
+
+Use `agent check --path "$PWD/review/lab" --compare --json` on one project directory under `review` or `builds`. MCP accepts `storage_check` with a single absolute path in `paths` and `compare: true`. The optional comparison runs on demand. Check `projectReview.findings` for duplicate app bundles and synthetic TIFF exports. Always preserve the `keep` copy. Verify signatures and project references separately. A `hold` blocks the item. If `partial` is true, narrow the request. Never sum overlapping results.
+
+In the owning session, register each new synthetic TIFF using `kind=review-evidence`, `purpose=synthetic-tiff-v1` and `retain=until-finish`. Only a successful session and the same file generation qualify. A raster log alone calls for owner review. Neither a declaration nor an advisory finding grants deletion permission.
