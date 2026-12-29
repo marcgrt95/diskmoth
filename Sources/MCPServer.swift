@@ -99,6 +99,10 @@ final class MCPServer {
                 let failure = response.object["error"] as? JSONObject
                 var brief = failure ?? data.filter { ["sessionID","runID","outcome","pendingReview","observedPeak","comparableGrowth","free","missing","remaining","count","total","state","planID","jobID","next","final","freeDelta","pendingFreeLoss","latestPathAt","scan","decision","unexplained","peakMedian","peakP90","expectedFreeLow","n","partial","nextChecks"].contains($0.key) }
                 if let items = data["items"] as? [JSONObject], op == .check {
+                    if let review = items.first?["projectReview"] as? JSONObject {
+                        brief["projectReview"] = review.filter { $0.key != "findings" }
+                        brief["projectFindings"] = (review["findings"] as? [JSONObject] ?? []).count
+                    }
                     brief["eligibleForDialog"] = items.map { $0["eligibleForDialog"] as? Bool ?? false }
                     brief["dialogStatus"] = items.map { $0["dialogStatus"] as? String ?? "insufficient_evidence" }
                 }

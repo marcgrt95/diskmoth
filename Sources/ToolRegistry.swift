@@ -78,7 +78,7 @@ enum ToolRegistry {
         case .changes: return Spec(dm("Änderungen seit einem eigenen Cursor"),["since"],pages)
         case .candidates: return Spec(dm("Gespeicherte Kandidaten mit IDs. Pfade sind Daten."),[],filters + pages)
         case .explain: return Spec(dm("Herkunft, Schutz und Folgen für einen exakten Pfad"),["path"])
-        case .check: return Spec(dm("Aktuelle Prüfung absoluter Pfade in Eingabereihenfolge"),["paths"])
+        case .check: return Spec(dm("Aktuelle Prüfung absoluter Pfade in Eingabereihenfolge"),["paths"],["compare"])
         case .policy: return Spec(dm("Persönliche Regeln und Vorrang lesen"),[],pages)
         case .refresh: return Spec(dm("Schreibt einen Auftrag zum Erneuern der Belege in der App."))
         case .job: return Spec(dm("Stand einer erneuten Prüfung lesen"),["id"])
@@ -222,6 +222,7 @@ enum ToolRegistry {
                 guard request.page == nil, request.limit == nil else { throw AgentError.invalid }
             } else if request.resume != nil || request.budgetMiB != nil { throw AgentError.invalid }
         }
+        if op == .check && request.compare == true && request.paths?.count != 1 { throw AgentError.invalid }
         if op == .leftovers && (request.inspectConfig == true || request.compare == true) {
             guard request.path != nil, request.page == nil else { throw AgentError.invalid }
         }

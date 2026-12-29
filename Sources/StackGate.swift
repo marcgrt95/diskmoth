@@ -9,6 +9,7 @@ struct StackGate {
     /// Reasons that end by themselves. A person may decide now and let the removal follow later.
     static let passing: Set<String> = ["session_active","session_uncertain","cooldown","process_open"]
 
+    private let db: AgentStore
     private let base: MergeGate
     private let protection: Protection
     private let claims, linked: [String]
@@ -20,6 +21,7 @@ struct StackGate {
 
     /// `v` may be older than the rules. Those and the claims are always read again.
     init(_ v: StorageView,db: AgentStore,now: Int? = nil,ignoring plan: String = "") throws {
+        self.db = db
         protection = Protection.read(from:v.archive.folder,now:now ?? epoch())
         base = try MergeGate(v,db:db,protection:protection,now:now,ignoring:plan,stack:true)
         claims = try db.rows("SELECT path FROM plan_claims").map { $0[0] }
@@ -65,6 +67,15 @@ struct StackGate {
     }
 
     func hold(_ path: String,_ seal: StackSeal? = nil,changed: Int,born: Int? = nil) -> Hold? {
+        evaluate(path,seal,changed:changed,born:born,projectProof:nil)
+    }
+
+    // Only the project report may discount a stale root. A report cannot create a stack unit.
+    func projectHold(_ path: String,_ seal: StackSeal,proof: String) -> Hold? {
+        evaluate(path,seal,changed:seal.changed,born:nil,projectProof:proof)
+    }
+
+    private func evaluate(_ path: String,_ seal: StackSeal?,changed: Int,born: Int?,projectProof: String?) -> Hold? {
         if let code = Self.outside(path) { return Hold(code:code) }
         guard !protection.unreadable else { return Hold(code:"policy_unreadable") }
         // A copy or an unpacked archive keeps old dates. Only the last change of the item itself is honest.
@@ -80,7 +91,14 @@ struct StackGate {
         if tracked.contains(path) || !checked.contains(path) && Self.repository(path) != nil { return Hold(code:"tracked") }
         if linked.contains(where:{ isUnder($0,own) }) { return Hold(code:"referenced") }
         if claims.contains(where:{ overlaps(path,$0) }) { return Hold(code:"reserved") }
-        if base.registered.contains(own) { return Hold(code:"registered") }
+        if base.registered.contains(own) {
+            guard projectProof == "declared_synthetic_export",
+                  (try? ProjectReview.declaration(path,db:db)) == true,
+                  let others = try? db.rows("""
+                      SELECT canonicalPath FROM artifacts WHERE replacedAt IS NULL AND canonicalPath<>?
+                      UNION SELECT path FROM review_cases WHERE state='released'
+                      """,[path]), !others.contains(where:{ overlaps($0[0],path) }) else { return Hold(code:"registered") }
+        }
         if base.cleanup.contains(own) { return Hold(code:"cleanup") }
         let names = project.map { [$0.name] } ?? []
         // A mixed folder keeps itself. Its parts are judged one by one.
@@ -91,7 +109,12 @@ struct StackGate {
         }
         // The strongest reason counts, so a passing one never hides a permanent one.
         if let lock = locks.first(where:{ !Self.passing.contains($0.lock.code) }) { return Hold(code:lock.lock.code,projects:names) }
-        if let lock = locks.first {
+        let predatesSessions = locks.allSatisfy { entry in
+            guard let start = started[entry.lock.id] else { return false }
+            return max(changed,born ?? changed) < start
+        }
+        if let lock = locks.first, projectProof == nil || !predatesSessions ||
+           !ProjectReview.onlyStaleRoots(locks.map(\.lock),path:path,db:db,now:now) {
             // What the running task may have made itself is not up for decision.
             let since = locks.compactMap { started[$0.lock.id] }.min()
             let fresh = lock.lock.code != "cooldown" && (since.map { max(changed,born ?? changed) >= $0 } ?? true)

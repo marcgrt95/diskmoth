@@ -297,7 +297,7 @@ final class StorageService {
             func visible(_ path: String) -> Bool {
                 !privateAgentPath(path) && !scan.denied.contains { isUnder(path,$0.path) }
             }
-            var checks = current.dialogChecks(paths.filter(visible),adviser:adviser).makeIterator()
+            var checks = current.dialogChecks(paths.filter(visible),adviser:adviser,compare:args.compare == true,cancelled:cancelled).makeIterator()
             let items: [JSONObject] = try paths.map { path in
                 guard visible(path), let check = checks.next(), check.path == path else {
                     return ["path":NSNull(),"eligibleForDialog":false,"dialogStatus":"private_or_unreadable","reasons":["private_or_unreadable"]]

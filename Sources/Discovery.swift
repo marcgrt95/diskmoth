@@ -56,7 +56,19 @@ extension Protection {
 
 extension StorageView {
     // A positive recheck is useful only for the exact selection the UI offers.
-    func dialogChecks(_ paths: [String], adviser: Adviser) -> [CleanupCheck] {
+    func dialogChecks(_ paths: [String], adviser: Adviser, compare: Bool = false,
+                      cancelled: @escaping () -> Bool = { false }) -> [CleanupCheck] {
+        let until = Date().addingTimeInterval(30)
+        return baselineChecks(paths,adviser:adviser).map { check in
+            var result = check
+            if compare && !check.eligibleForDialog && check.policy?.reasonCodes != ["private_or_unreadable"] {
+                result.projectReview = ProjectReview.inspect(check.path,view:self,deadline:until,cancelled:cancelled)
+            }
+            return result
+        }
+    }
+
+    private func baselineChecks(_ paths: [String], adviser: Adviser) -> [CleanupCheck] {
         guard let scan else { return [] }
         let selectable = Dictionary(candidates().map { ($0.path,$0) }, uniquingKeysWith: { first,_ in first })
         return adviser.checkCleanup(paths,scan:scan,free:free ?? 0).map { check in
