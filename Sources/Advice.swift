@@ -1353,6 +1353,9 @@ struct CleanupCheck: Codable {
     var dialogStatus: String?
     var dialogHint: String?
     var projectReview: ProjectReview?
+    var ownerReview: String?
+    var ownerScope: String?
+    var dialogOnlyReasons: [String]?
 }
 
 extension Adviser {

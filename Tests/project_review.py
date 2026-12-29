@@ -75,10 +75,25 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="dm-project-") as tmp
         claim(camera,fail=True)
         camera.unlink()
         (area/".DS_Store").touch()
-        claim(out)
         assert "projectReview" not in cli("loeschpruefung",area)
-        assert all(x.get("hold") for x in review()["findings"])
+        def check_owner():
+            plain=cli("loeschpruefung",area)
+            assert plain["ownerReview"]=="project_rules_now" and not plain["eligibleForDialog"],plain
+            for response in (cli("loeschpruefung","--compare",area),
+                             cli("agent","check","--compare","--path",area)["data"]["items"][0],
+                             client.tool("check",dict(paths=[str(area)],compare=True))["items"][0]):
+                assert response["ownerReview"]=="project_rules_now" and not response["eligibleForDialog"],response
+                copies=[x for x in response["projectReview"]["findings"] if x.get("keep")]
+                assert len(copies)==1 and copies[0]["proof"]=="identical_app",response
+                assert copies[0]["next"]=="verify_unused_copy" and copies[0].get("hold"),copies
+        check_owner()
+        (area/".keep").touch()
+        assert "ownerReview" not in cli("loeschpruefung",area)
+        assert not any(x.get("keep") for x in review()["findings"])
+        (area/".keep").unlink()
+        claim(out)
         client.tool("session_finish",dict(id=sid,outcome="succeeded"))
+        check_owner()
         db=sqlite3.connect(home/"agent/state.sqlite")
         with db:
             db.execute("UPDATE sessions SET recheckAt=NULL WHERE endedAt IS NOT NULL")
@@ -143,7 +158,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="dm-project-") as tmp
         # Outputs created by the uncertain task still need protection.
         make("new-d",b"4567")
         make("new-e",b"4567")
-        assert review()["heldApps"]>=2
+        assert any(x.get("hold") and x.get("next")=="verify_unused_copy" for x in review()["findings"])
         receipt=area/"legacy"/"test.tif"
         receipt.parent.mkdir()
         receipt.write_bytes(tiff())
@@ -161,7 +176,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="dm-project-") as tmp
         assert all(x.get("hold") for x in review()["findings"])
         (one.parent/".keep").touch()
         out.write_bytes(tiff())
-        assert not review()["findings"]
+        assert not any(x.get("path") in [str(one),str(two),str(out)] for x in review()["findings"])
         assert old.exists() and one.exists() and two.exists()
         db.close()
     finally: client.close()

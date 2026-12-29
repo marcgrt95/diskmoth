@@ -94,6 +94,46 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
+    def test_pressure_keeps_both_clients(self):
+        # Reproduce an 8 MiB burst without touching any real archive.
+        for n in range(8):
+            f=b.BASE/("%022d-%032x.json"%(n,n))
+            b.atomic(f,{})
+            with f.with_suffix(".sample").open("wb") as s:
+                s.truncate(1048576)
+        sample=dict(version=1,fields="a"*100000)
+        for client in b.CLIENTS:
+            b.enqueue(client,"PreToolUse","step_begin","s","extra","key",int(b.time.time()),
+                      None,[str(self.root)],{str(self.root):("coding","unknown",sample,False,None,0)})
+            packet,=[f for f in b.BASE.glob("*.json") if f.stat().st_size>2 and b.read(f)["seq"]==1 and b.read(f)["phase"]=="step_begin"]
+            reduced=b.read(packet)
+            self.assertTrue(reduced["partial"])
+            self.assertEqual((reduced["gap"],reduced["objects"]),("transport",[]))
+            packet.unlink()
+            for event in ("UserPromptSubmit","PreToolUse","PostToolUse","Stop"):
+                b.receive(client,dict(hook_event_name=event,session_id="fake",turn_id="one",
+                        cwd=str(self.root),tool_use_id="fake",tool_name="Bash"))
+        rows=[b.read(f) for f in sorted(b.BASE.glob("*.json")) if f.stat().st_size>2]
+        for client in b.CLIENTS:
+            seen=[e for e in rows if e["client"]==client]
+            self.assertEqual([e["phase"] for e in seen],["begin","step_begin","step_end","end"])
+            self.assertEqual([e["seq"] for e in seen],[1,2,3,4])
+        self.assertFalse((b.BASE/"overflow").exists())
+
+    def test_pressure_keeps_sequence_across_roots(self):
+        names=[str(self.root),str(self.root.parent/"other")]
+        sample=dict(version=1,fields="a"*900000)
+        for i in range(6):
+            b.enqueue("codex","PreToolUse","step_begin","s","turn",str(i),int(b.time.time()),
+                      None,names,{k:("coding","unknown",sample,False,None,0) for k in names})
+        rows=[b.read(f) for f in b.BASE.glob("*.json")]
+        self.assertEqual(len(rows),12)
+        for root in names:
+            self.assertEqual(sorted(r["seq"] for r in rows if r["root"]==root),list(range(1,7)))
+        self.assertTrue(any(r["gap"]=="transport" and r["partial"] for r in rows))
+        self.assertLessEqual(sum(f.stat().st_size for f in b.BASE.glob("*.sample")),8388608)
+        self.assertFalse((b.BASE/"overflow").exists())
+
     def test_grouped_checkout(self):
         tree = b.HOME/"Worktrees/demo/group/topic"
         tree.mkdir(parents=True)
@@ -128,7 +168,7 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
-            self.assertEqual(row["receiver"],52)
+            self.assertEqual(row["receiver"],53)
             self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
         for i in range(2500):

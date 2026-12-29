@@ -65,7 +65,7 @@ final class MCPServer {
                   client["name"] is String, client["version"] is String else { error(-32602,"Invalid initialization",id); return }
             channel.identify(client["name"] as? String ?? "")
             phase = .initializing
-            reply(["protocolVersion":Self.versions.contains(requested) ? requested : Self.versions[0],
+            reply(["instructions":AgentScope.note,"protocolVersion":Self.versions.contains(requested) ? requested : Self.versions[0],
                    "capabilities":["tools":["listChanged":false]],"serverInfo":["name":"diskmoth","version":AgentStore.product,"build":AgentStore.build,"planFormat":AgentStore.planFormat]])
             return
         }
@@ -104,6 +104,7 @@ final class MCPServer {
                         brief["projectFindings"] = (review["findings"] as? [JSONObject] ?? []).count
                     }
                     brief["eligibleForDialog"] = items.map { $0["eligibleForDialog"] as? Bool ?? false }
+                    brief["ownerReview"] = items.map { $0["ownerReview"] ?? NSNull() }
                     brief["dialogStatus"] = items.map { $0["dialogStatus"] as? String ?? "insufficient_evidence" }
                 }
                 if let insight = data["insight"] as? JSONObject { brief["verdict"] = insight["verdict"] }

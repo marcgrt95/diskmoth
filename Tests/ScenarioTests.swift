@@ -316,8 +316,15 @@ struct ScenarioTests {
         let complete = epoch()+2
         HookDelivery.reconcile(db,scannedFrom:complete)
         precondition(HookDelivery.gapTime(location) != nil)
-        try FileManager.default.removeItem(at:queued)
+        let follow = HookDelivery(eventID:"fresh",client:"codex",turnKey:"test",phase:"begin",root:scanRoot,
+            task:"coding",variant:"unknown",outcome:"open",hookVersion:"3.0",toolKey:nil,
+            seq:1,occurredAt:complete,partial:false,ambiguous:false,objects:[])
+        try JSONEncoder().encode(follow).write(to:queued)
+        precondition(chmod(queued.path,0o600) == 0)
+        HookDelivery.reconcile(db,scannedFrom:complete+1)
+        precondition(HookDelivery.gapTime(location) != nil)
         HookDelivery.reconcile(db,scannedFrom:complete)
+        precondition(FileManager.default.fileExists(atPath:queued.path))
         precondition(HookDelivery.gapTime(location) == nil)
         precondition(!FileManager.default.fileExists(atPath:warning.path))
         try FileManager.default.removeItem(at:q)

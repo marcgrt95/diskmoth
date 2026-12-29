@@ -9,6 +9,7 @@ struct ProjectReview: Codable {
         let keep: String?
         let privateBytes: Int64?
         let hold: String?
+        var next: String?
     }
     var findings = [Finding]()
     var hookGap = false
@@ -154,7 +155,7 @@ struct ProjectReview: Codable {
         // Never spend the read budget on a blocked group or reserve its witness.
         let safe = Set(apps.filter { file in
             guard let seal = seals[file], !view.protection.unresolvedKindRule(file) else { return false }
-            return gate.projectHold(file,seal,proof:"identical_app") == nil
+            return gate.comparisonHold(file,seal,proof:"identical_app") == nil
         })
         result.heldApps = apps.count - safe.count
         let worthReading = Set(shapes.values.flatMap { group -> [String] in
@@ -167,11 +168,18 @@ struct ProjectReview: Codable {
         func record(_ file: String,_ proof: String,_ seal: StackSeal,_ own: Int64?,_ witness: String?) {
             guard !stop(), !marked(file), let current = try? StackSeal.read(file,deadline:deadline,cancelled:cancelled),
                   current.seal == seal.seal else { result.partial = true; return }
+            if let stopReason = gate.comparisonHold(file,current,proof:proof) {
+                if witness != nil { result.partial = true }
+                else { result.findings.append(Finding(path:file,proof:proof,keep:nil,privateBytes:nil,
+                    hold:stopReason.code)) }
+                return
+            }
             let hold = view.protection.unresolvedKindRule(file) ? "policy_unresolved" :
                 gate.projectHold(file,current,proof:proof)?.code
             if hold == nil { result.scopedSessions = max(result.scopedSessions,
                 (view.protection.locks ?? []).filter { $0.code == "session_uncertain" && $0.covers(file) }.count) }
-            result.findings.append(Finding(path:file,proof:proof,keep:witness,privateBytes:own,hold:hold))
+            result.findings.append(Finding(path:file,proof:proof,keep:witness,privateBytes:hold == nil ? own:nil,hold:hold,
+                next:hold == "policy_unresolved" ? nil : (witness == nil ? "verify_unused_export":"verify_unused_copy")))
         }
         for file in exports+apps {
             if stop() { result.partial = true; break }
@@ -200,7 +208,7 @@ struct ProjectReview: Codable {
         for group in groups.values where group.count > 1 {
             let sorted = group.sorted { $0.1.changed == $1.1.changed ? $0.0 < $1.0 : $0.1.changed > $1.1.changed }
             let (keep,seal,_) = sorted[0]
-            guard !stop(), !marked(keep), gate.projectHold(keep,seal,proof:"identical_app") == nil,
+            guard !stop(), !marked(keep), gate.comparisonHold(keep,seal,proof:"identical_app") == nil,
                   (try? StackSeal.read(keep,deadline:deadline,cancelled:cancelled))?.seal == seal.seal
                 else { result.partial = true; continue }
             for (file,s,own) in sorted.dropFirst() { record(file,"identical_app",s,own,keep) }

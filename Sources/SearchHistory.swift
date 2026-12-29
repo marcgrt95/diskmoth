@@ -121,6 +121,8 @@ struct SearchHistory {
                 let locked = member.policy?.reasonCodes.first { ["keep","pending_review","retained","deferred","session_active","session_uncertain"].contains($0) }
                 let reason: String
                 if let c { reason = c.option.automaticSuggestion ? "candidate":"manual" }
+                else if let codes = member.policy?.reasonCodes,
+                        view.protection.ownerCanReview(member.path,codes:codes,scan:scan) { reason = "needs_review" }
                 else if locked == "pending_review" { reason = "needs_review" }
                 else if let locked { reason = ["keep","retained"].contains(locked) ? "kept":locked == "session_active" ? "in_use":locked }
                 else if member.verdict == "geschützt" || privateAgentPath(member.path) { reason = "protected" }

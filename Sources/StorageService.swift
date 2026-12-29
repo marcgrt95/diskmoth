@@ -146,6 +146,7 @@ struct StorageView {
             if report.summary.evidenceAt == nil { warnings.append("activity_unverified") }
         } else { warnings.append("inventory_missing") }
         if scan?.exportsLimited == true { warnings.append("export_inventory_limited") }
+        result["actionScope"] = AgentScope.note
         result["manualFindings"] = try jsonValue(advice?.manualFindings ?? [])
         result["openSessions"] = protection.locks?.filter { $0.code.hasPrefix("session_") }.count ?? 0
         result["mode"] = Reserve.mode(settings.target)

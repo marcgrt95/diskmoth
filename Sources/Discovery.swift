@@ -41,7 +41,37 @@ enum Discovery {
     }
 }
 
+extension SessionLock {
+    static let context: Set<String> = ["session_active","session_uncertain","cooldown"]
+}
+
 extension Protection {
+    func ownerCanReview(_ path: String, codes: [String], scan: Scan) -> Bool {
+        guard !codes.isEmpty, codes.allSatisfy(SessionLock.context.contains),
+              !scan.denied.contains(where:{ overlaps(path,$0.path) }) else { return false }
+        guard !unreadable, let project = ProjectRoot(path), path != project.path,
+              !privateAgentPath(path), !protectedMaterial(path), !unresolvedKindRule(path),
+              !paths.contains(where:{ overlaps(path,$0) }),
+              !preferences.contains(where:{ $0.effect != "prefer" && $0.matches(path,"unknown") }),
+              StackGate.outside(path) == nil, ArtifactStamp.read(path) != nil,
+              !StackMarks.marked(path,upTo:project.path) else { return false }
+        let parts = path.dropFirst(project.path.count+1).split(separator:"/")
+        guard let first = parts.first, !parts.contains(".git"),
+              ["review","builds","build",".build","dist","out","target","node_modules",".next","DerivedData"].contains(first)
+                || parts.suffix(2).elementsEqual([".godot","imported"]) else { return false }
+        for lock in locks ?? [] where lock.covers(path) {
+            guard SessionLock.context.contains(lock.code), lock.movedDevice == nil,
+                  lock.path == project.path else { return false }
+        }
+        var held = false
+        RuleIndex.walk(path) { name in
+            guard isUnder(name,project.path) else { return }
+            var st = stat()
+            if lstat(name+"/.keep",&st) == 0 || (errno != ENOENT && errno != ENOTDIR) { held = true }
+        }
+        return !held
+    }
+
     // When the scan has no kind, a category rule cannot be ruled out.
     // Do not turn uncertainty into a keep decision for unrelated projects.
     func unresolvedKindRule(_ path: String) -> Bool {
@@ -61,6 +91,16 @@ extension StorageView {
         let until = Date().addingTimeInterval(30)
         return baselineChecks(paths,adviser:adviser).map { check in
             var result = check
+            // Session liveness describes the app dialog, not the owner's authority.
+            // Never hand this advisory result to execution or a plan as permission.
+            if !check.eligibleForDialog, let codes = check.policy?.reasonCodes,
+               let scan, protection.ownerCanReview(check.path,codes:codes,scan:scan) {
+                result.ownerReview = "project_rules_now"
+                result.ownerScope = "individual_outputs_only"
+                result.dialogOnlyReasons = codes
+                result.dialogHint = AgentScope.session + " " + AgentScope.review
+                result.reasons = [AgentScope.review]
+            }
             if compare && !check.eligibleForDialog && check.policy?.reasonCodes != ["private_or_unreadable"] {
                 result.projectReview = ProjectReview.inspect(check.path,view:self,deadline:until,cancelled:cancelled)
             }

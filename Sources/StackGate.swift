@@ -77,7 +77,13 @@ struct StackGate {
         evaluate(path,seal,changed:seal.changed,born:nil,projectProof:proof)
     }
 
-    private func evaluate(_ path: String,_ seal: StackSeal?,changed: Int,born: Int?,projectProof: String?) -> Hold? {
+    // For comparison only. Direct use, refs, tracked files, claims and markers
+    // are still checked. This method cannot produce an executable stack unit.
+    func comparisonHold(_ path: String,_ seal: StackSeal,proof: String) -> Hold? {
+        evaluate(path,seal,changed:seal.changed,born:nil,projectProof:proof,comparison:true)
+    }
+
+    private func evaluate(_ path: String,_ seal: StackSeal?,changed: Int,born: Int?,projectProof: String?,comparison: Bool = false) -> Hold? {
         if let code = Self.outside(path) { return Hold(code:code) }
         guard !protection.unreadable else { return Hold(code:"policy_unreadable") }
         // A copy or an unpacked archive keeps old dates. Only the last change of the item itself is honest.
@@ -115,7 +121,10 @@ struct StackGate {
             guard let start = started[entry.lock.id] else { return false }
             return max(changed,born ?? changed) < start
         }
-        if let lock = locks.first, projectProof == nil || !predatesSessions ||
+        let ownerContext = comparison && locks.allSatisfy {
+            SessionLock.context.contains($0.lock.code) && $0.lock.movedDevice == nil && $0.lock.path == project?.path
+        }
+        if !ownerContext, let lock = locks.first, projectProof == nil || !predatesSessions ||
            !ProjectReview.onlyStaleRoots(locks.map(\.lock),path:path,db:db,now:now) {
             // What the running task may have made itself is not up for decision.
             let since = locks.compactMap { started[$0.lock.id] }.min()
@@ -123,7 +132,7 @@ struct StackGate {
             return Hold(code:fresh ? "session_output":lock.lock.code,projects:names)
         }
         // A date in the future says nothing about rest.
-        if changed > now-base.quiet { return Hold(code:"recent",until:changed > now ? nil:changed+base.quiet) }
+        if changed > now || (!comparison && changed > now-base.quiet) { return Hold(code:"recent",until:changed > now ? nil:changed+base.quiet) }
         guard let activity, activity.openFilesRead, activity.processListRead else { return Hold(code:"activity_unknown") }
         if Self.used(path,activity) || seal.map({ s in s.entries.contains { $0.regular && activity.held(s.device,$0.inode) } }) == true {
             let pids = (seal?.entries ?? []).filter(\.regular).reduce(activity.working(in:path)) { $0.union(activity.holding(seal!.device,$1.inode)) }
