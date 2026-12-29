@@ -61,7 +61,7 @@ struct HookWindow: Codable {
                 let n = Int(row[3]) ?? 0
                 total += n
                 if row[1].hasPrefix("step_") {
-                    let modern = row[4] == "3.0.r51" || row[4].hasPrefix("3.0.r51.")
+                    let modern = row[4] == "3.0.r52" || row[4].hasPrefix("3.0.r52.") || row[4] == "3.0.r51" || row[4].hasPrefix("3.0.r51.")
                     if row[4].contains(".links") { withLinks += n }
                     if modern { current += n } else { legacy += n }
                     if row[0] == "acknowledged", row[2] == "baseline_missing" {

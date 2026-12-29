@@ -283,7 +283,7 @@ def safe_name(name):
 
 
 def index(root, declared, deadline, excluded=None):
-    objects, partial, remaining = [], False, 8192
+    objects, partial, remaining = [], False, 16384
     size = 0
     device = root.stat().st_dev
     stack = [root / p for p in reversed(("builds","review","test-results","build","tmp"))]
@@ -310,8 +310,8 @@ def index(root, declared, deadline, excluded=None):
         obj = dict(path=rel, object=hashed(st.st_dev,st.st_ino,st.st_birthtime)[:24],
                    generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
                    bytes=st.st_blocks*512, declared=rel in declared)
-        size += len(encode(obj))+1
-        if size <= 1572864:
+        size += len(rel.encode("utf-8")) + 160
+        if size <= 4194304:
             objects.append(obj)
 
     while stack:
@@ -372,7 +372,7 @@ def index(root, declared, deadline, excluded=None):
                                 partial = True
                             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                                 observe(key,info)
-                                if size > 1572864:
+                                if size > 4194304:
                                     return objects, True
                     if st.st_ctime_ns != os.fstat(fd).st_ctime_ns or not os.path.samestat(st,p.lstat()):
                         partial = True
@@ -384,7 +384,7 @@ def index(root, declared, deadline, excluded=None):
             continue
         except (OSError,RuntimeError):
             partial = True
-    if size > 1572864:
+    if size > 4194304:
         partial = True
     return objects, partial
 
@@ -544,9 +544,41 @@ class HookInput:
 
 
 
+def receiver_workspace(value):
+    # The long-lived worker keeps its proofs. Its original workspace() recognises
+    # these same checkouts via the temporary identity supplied on receipt.
+    direct = workspace(value)
+    if direct is not None or not isinstance(value, str) or len(value) > 4096 or any(ord(c)<32 for c in value):
+        return direct
+    path = Path(HOME / value[2:] if value.startswith("~/") else value)
+    base = HOME / "Worktrees"
+    if not path.is_relative_to(base) or ".." in path.parts:
+        return None
+    current = base
+    try:
+        for i, part in enumerate(path.relative_to(base).parts[:8], 1):
+            if part.startswith(".") or part.lower().endswith(".app") or part.lower() in (
+                    "library","movies","music","pictures","applications","backups","backups.backupdb","node_modules"):
+                return None
+            current /= part
+            if current.resolve(strict=True) != current or not current.is_dir():
+                return None
+            marker = current / ".git"
+            try:
+                mode = marker.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if i >= 3 and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                return current
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
 def wire_objects(objects, partial, *, extended=False):
     """Fit the existing worker. Never turn a truncated sample into a complete one."""
-    if len(encode(objects)) <= 55000:
+    if len(objects) <= 500 and len(encode(objects)) <= 55000:
         return objects, partial
     import base64
     import zlib
@@ -562,7 +594,7 @@ def wire_objects(objects, partial, *, extended=False):
     packed = dict(version=1, count=len(rows), length=len(raw), ids=b64(ids),
                   fields=b64(compressor.compress(raw)+compressor.flush()),
                   checksum=b64(hashlib.sha256(ids+raw).digest()))
-    if len(rows) <= 8192 and len(raw) <= 1048576 and len(encode(packed)) <= (524288 if extended else 62500):
+    if len(rows) <= 16384 and len(raw) <= 2097152 and len(encode(packed)) <= (1048576 if extended else 62500):
         return packed, partial
     # Highly variable names or an exceptional number of files may still
     # exceed the envelope. Retain the original priority order and mark the gap.
@@ -615,7 +647,7 @@ def receive(client, payload):
         return
     phase = ("end" if event in END else "begin" if event == "UserPromptSubmit" else
              "step_begin" if event == "PreToolUse" else "step_end")
-    deadline = time.monotonic() + (.38 if phase == "step_begin" else .28)
+    deadline = time.monotonic() + .55
     def identifier(name):
         value = payload.get(name)
         if value is not None and (not isinstance(value,str) or len(value) > 4096):
@@ -631,7 +663,7 @@ def receive(client, payload):
                                                       for k in ("command","cmd","code","input","path","file_path","notebook_path")):
             signature = hashed(name, sorted(inputs.items()))
     now = int(time.time())
-    current = list(dict.fromkeys(str(p) for x in locations(payload) if (p:=workspace(x))))[:6]
+    current = list(dict.fromkeys(str(p) for x in locations(payload) if (p:=receiver_workspace(x))))[:6]
     samples = {}
     for i,name in enumerate(current):
         root = Path(name)
@@ -778,7 +810,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous,receiver=51,gap=gap,excludedLinks=excluded)
+                    ambiguous=ambiguous,receiver=52,gap=gap,excludedLinks=excluded)
         size = len(encode(data))
         target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
         snapshot = None
@@ -804,7 +836,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
 
 
 def receipt(e, action, proof=None, retry=None):
-    msg = dict(event=e, action=action, proof=proof.decode().strip() if proof else None, retryAt=retry)
+    msg = dict(grouped=True, event=e, action=action, proof=proof.decode().strip() if proof else None, retryAt=retry)
     return subprocess.run([str(BINARY),"hook-receive"],input=encode(msg),capture_output=True,timeout=10,
                           check=True,env=ENV,cwd="/").stdout.decode().strip()
 
@@ -827,7 +859,7 @@ class Worker:
             return
         root = Path(e["root"])
         if state == "start":
-            if workspace(str(root)) != root:
+            if receiver_workspace(str(root)) != root:
                 receipt(e,"expired")
                 return
             try:

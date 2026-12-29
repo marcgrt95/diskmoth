@@ -22,5 +22,10 @@ if CommandLine.arguments.dropFirst().elementsEqual(["hook-receive"]) {
 }
 
 if !runCommandLine(CommandLine.arguments) {
+    // A build product must never silently become the production monitor.
+    if Bundle.main.bundleURL.resolvingSymlinksInPath().pathComponents.contains(".build") {
+        guard Archive.testLocation != nil, scanRoot != dataRoot, scanRoot != "/",
+              DirectoryStamp.read(readablePath(scanRoot)) != nil else { exit(2) }
+    }
     runApplication()
 }

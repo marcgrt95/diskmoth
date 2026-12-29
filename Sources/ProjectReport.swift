@@ -16,6 +16,28 @@ struct ProjectRoot: Codable {
 
     static let reservedParents = builtInParents + [codex, trees, home + "/Documents/ChatGPT/"].map { String($0.dropLast()) }
 
+    // Resolve only branch groups, never recurse into an enclosing checkout.
+    static func nestedTree(_ input: String) -> String? {
+        guard input.hasPrefix(trees) else { return nil }
+        let parts = input.dropFirst(trees.count).split(separator:"/", maxSplits:8)
+        guard parts.count >= 3 else { return nil }
+        var path = String(trees.dropLast())
+        for (i,part) in parts.prefix(8).enumerated() {
+            guard !part.hasPrefix("."), !part.lowercased().hasSuffix(".app"),
+                  !["library","movies","music","pictures","applications","backups","backups.backupdb","node_modules"].contains(part.lowercased()) else { return nil }
+            path += "/" + part
+            var info = stat()
+            guard lstat(path,&info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            if lstat(path+"/.git",&info) == 0 {
+                guard i >= 2, [S_IFDIR,S_IFREG].contains(info.st_mode & S_IFMT),
+                      !privateAgentPath(path), DirectoryStamp.read(path) != nil else { return nil }
+                return path
+            }
+            if errno != ENOENT { return nil }
+        }
+        return nil
+    }
+
     init?(_ input: String) {
         let prefix: String
         if let match = Self.main.first(where: { input.hasPrefix($0) }) { prefix = match }
@@ -42,6 +64,11 @@ struct ProjectRoot: Codable {
                   !privateAgentPath(prefix + first) else { return nil }
         }
         name = String(parts[prefix == Self.codex ? 1 : 0])
+        if prefix == Self.trees, let nested = Self.nestedTree(input) {
+            path = nested
+            worktree = String(nested.dropFirst((prefix+first+"/").count))
+            return
+        }
         worktree = primary ? nil : String(parts[prefix == Self.codex ? 0 : 1])
         path = primary ? prefix + name : prefix + String(parts[0]) + "/" + String(parts[1])
     }
@@ -57,6 +84,8 @@ struct ProjectRoot: Codable {
         let custom = ProjectFolders.shared.active.flatMap { choice in
             choice.single ? [choice.path] : folders(choice.prefix)
         }.filter { ProjectRoot($0)?.path == $0 }
+        // TwinIndex walks the group once, including loose files. Per-file
+        // attribution resolves the checkout without a second directory walk.
         return main.flatMap(folders) + custom + [codex,trees].flatMap { folders($0).flatMap { folders($0+"/") } }
     }
 }

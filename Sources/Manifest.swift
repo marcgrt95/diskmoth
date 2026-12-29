@@ -18,10 +18,39 @@ let personalExtensions: Set<String> = videoExtensions.union([
     "pem","keychain","sqlitebackup","imovielibrary","fcplibrary","fcpbackup","safetensors"
 ])
 
+private let protectedComponents = ["/mobilesync/backup/", "/coresimulator/", "/.android/avd/", "/android/sdk/system-images/",
+        "/final cut backups/", "/original media/", "/.git/", "/.ssh/", "/voices/", "/stimmen/"]
+private let privateComponents = ["/library/messages/", "/library/mail/", "/library/keychains/",
+        "/library/safari/", "/.gnupg/", "/.aws/", "/.config/gh/", "/.password-store/", "/.env/",
+        "/library/application support/addressbook/", "/library/mobile documents/"]
+
+// A newly appended name can complete a protected sequence only if it
+// matches the last component. Always use the full policy for such names.
+private let protectedLeaves = Set((protectedComponents + privateComponents).compactMap {
+    $0.split(separator:"/").last.map(String.init)
+})
+
+struct SamplePathCheck {
+    private var parent = ""
+    mutating func allows(_ path: String) -> Bool {
+        guard validAgentPath(path) else { return false }
+        guard path.utf8.allSatisfy({ $0 < 128 }), let slash = path.lastIndex(of:"/") else {
+            return !privateAgentPath(path)
+        }
+        let directory = String(path[..<slash])
+        if directory != parent {
+            guard !privateAgentPath(directory) else { return false }
+            parent = directory
+        }
+        let name = path[path.index(after:slash)...].lowercased()
+        if protectedLeaves.contains(name) { return !privateAgentPath(path) }
+        return !personalExtensions.contains((name as NSString).pathExtension)
+    }
+}
+
 func protectedMaterial(_ path: String) -> Bool {
     let lower = path.lowercased()
-    if ["/mobilesync/backup/", "/coresimulator/", "/.android/avd/", "/android/sdk/system-images/",
-        "/final cut backups/", "/original media/", "/.git/", "/.ssh/", "/voices/", "/stimmen/"].contains(where: {
+    if protectedComponents.contains(where: {
         (lower + "/").contains($0)
     }) { return true }
     return lower.split(separator: "/").contains { personalExtensions.contains(($0.description as NSString).pathExtension) }
@@ -29,9 +58,7 @@ func protectedMaterial(_ path: String) -> Bool {
 
 func privateAgentPath(_ path: String) -> Bool {
     let lower = path.lowercased() + "/"
-    return protectedMaterial(path) || ["/library/messages/", "/library/mail/", "/library/keychains/",
-        "/library/safari/", "/.gnupg/", "/.aws/", "/.config/gh/", "/.password-store/", "/.env/",
-        "/library/application support/addressbook/", "/library/mobile documents/"].contains { lower.contains($0) }
+    return protectedMaterial(path) || privateComponents.contains { lower.contains($0) }
 }
 
 /// Reject unsupported content, changes below an unchanged root, links and volume boundaries.

@@ -154,7 +154,7 @@ def install_round_trip():
     module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
     info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
     info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"51","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"52","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
     module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
     jobs = []
     module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
@@ -180,7 +180,7 @@ def install_round_trip():
             assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
         marker.write_bytes(b"a_" + b"0"*32)
         supported_info = info.read_bytes()
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="50")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="51")))
         try:
             module.main()
             raise AssertionError("old apps cannot decode the new format")
@@ -204,10 +204,10 @@ def install_round_trip():
         module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
         sys.argv = ["install","update","--confirm",module.DIGEST]
         # A receiver upgrade needs the new decoder even on a legacy worker.
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="50")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="51")))
         try:
             module.main()
-            raise AssertionError("updating the receiver requires build 51")
+            raise AssertionError("updating the receiver requires build 52")
         except SystemExit as error:
             assert "App-Version" in str(error)
         assert module.PLIST.read_bytes() == job and not module.TARGET.exists()
@@ -271,6 +271,85 @@ def install_round_trip():
         sys.argv = saved
 
 install_round_trip()
+def complete_clients():
+    import tempfile
+    from contextlib import closing, ExitStack
+    global clients
+    saved = bridge.HOME, bridge.ARCHIVE, bridge.BASE, bridge.ENV, os.environ.copy(), clients
+    with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp, ExitStack() as stack:
+        try:
+            home = Path(tmp)/"history"
+            work = Path(tmp)/"tree"
+            project = work/"Worktrees/demo/group/branch"
+            project.mkdir(parents=True)
+            home.mkdir()
+            bridge.HOME,bridge.ARCHIVE,bridge.BASE = work,home,home/"hooks-v3"
+            os.environ.update(HOME=str(work),DISKMOTH_HOME=str(home),DISKMOTH_WURZEL=str(work),
+                              GIT_CONFIG_GLOBAL="/dev/null",GIT_CONFIG_NOSYSTEM="1")
+            bridge.ENV = dict(os.environ)
+            subprocess.run(["git","init","-q",project],check=True)
+            subprocess.run(["git","-C",project,"-c","user.name=Test","-c","user.email=test@example.invalid",
+                            "commit","-qm","fixture","--allow-empty"],check=True)
+            subprocess.run([binary,"erfassen"],check=True,capture_output=True,timeout=60)
+            bridge.BASE.mkdir(mode=0o700,exist_ok=True)
+            directory = project/"review/r"
+            directory.mkdir(parents=True)
+            for i in range(9400):
+                (directory/f"probe-{i:04}.txt").touch()
+            store = stack.enter_context(closing(sqlite3.connect(home/"agent/state.sqlite",isolation_level=None)))
+            archive, = store.execute("SELECT archiveID FROM meta").fetchone()
+            version = plistlib.loads((Path(binary).parents[1]/"Info.plist").read_bytes())["CFBundleVersion"]
+            stamp = home/"agent/hook-window-v1"
+            with stamp.open("x") as f:
+                json.dump(dict(build=str(version),archive=archive,since=int(time.time()),counts={}),f)
+            assert stamp.stat().st_mode & 0o777 == 0o600
+            worker = bridge.Worker()
+            # Exercise the original in-memory worker for one client too.
+            source = Path(bridge.__file__).read_text()
+            source = source[source.index("def receipt("):source.index("def main():")]
+            legacy = dict(vars(bridge))
+            exec(source.replace("receiver_workspace(str(root))","workspace(str(root))").replace("grouped=True, ",""),legacy)
+            for client in bridge.CLIENTS:
+                if client == "claude":
+                    worker = legacy["Worker"]()
+                def send(event, tool=None):
+                    obj = dict(hook_event_name=event,session_id="demo",turn_id="one",cwd=str(project))
+                    if tool:
+                        obj.update(tool_use_id=tool,tool_name="Bash",tool_input={"command":"pwd"})
+                    bridge.receive(client,obj)
+                    worker.drain()
+                    assert not worker.retry and not list(bridge.BASE.glob("*.json"))
+                send("UserPromptSubmit")
+                if client == "claude":
+                    assert store.execute("SELECT count(*) FROM project_folders WHERE path=?",[str(project)]).fetchone()==(0,)
+                for tool in ["X","Y"]:
+                    send("PreToolUse",tool)
+                    sid, body = store.execute("SELECT stepID,packet FROM hook_baselines JOIN run_steps USING(stepID) WHERE endedAt IS NULL").fetchone()
+                    assert json.loads(body)["count"] == 9400 and len(body)<1048576
+                    assert store.execute("SELECT coverage FROM run_steps WHERE stepID=?",[sid]).fetchone()==("baseline_missing",)
+                    (directory/"probe-0000.txt").write_text(client+tool)
+                    send("PostToolUse",tool)
+                    assert not store.execute("SELECT 1 FROM hook_baselines").fetchall()
+                    assert store.execute("SELECT coverage FROM run_steps WHERE stepID=?",[sid]).fetchone()!=("baseline_missing",)
+                    assert store.execute("SELECT change,relativePath FROM output_traces WHERE stepID=?",[sid]).fetchall() == [("overwritten","review/r/probe-0000.txt")]
+                send("Stop")
+                assert store.execute("""SELECT count(*) FROM run_steps t JOIN runs r ON r.id=t.runID
+                    JOIN sessions s ON s.id=r.sessionID WHERE s.client=? AND t.basis='hook' AND t.endedAt IS NOT NULL""",
+                    (client,)).fetchone()==(2,)
+            clients = [stack.enter_context(closing(Client(v))) for v in ("2025-11-25","2025-06-18")]
+            health = check("health",days=7)
+            assert health["decision"]["state"]=="ok"
+            assert len(health["sinceUpdate"]["clients"])==2
+            for c in health["sinceUpdate"]["clients"]:
+                assert (c["state"],c["acknowledged"],c["received"],c["currentSignals"],c["baselineMissing"])==("ok",6,6,4,0)
+        finally:
+            bridge.HOME,bridge.ARCHIVE,bridge.BASE,bridge.ENV,env,clients = saved
+            os.environ.clear()
+            os.environ.update(env)
+
+
+complete_clients()
+
 worker = bridge.Worker()
 for c in bridge.CLIENTS:
     foreign = dict(type="command",command="echo unrelated")
@@ -313,9 +392,9 @@ for c in bridge.CLIENTS:
         submit("PreToolUse",tool="a",drain=False)
         queued, = bridge.BASE.glob("*.json")
         payload = bridge.read(queued)
-        assert payload["excludedLinks"] == 1 and payload["receiver"] == 51
+        assert payload["excludedLinks"] == 1 and payload["receiver"] == 52
         assert not payload["partial"] and payload["objects"]["count"] >= 1481
-        for change in ({"count":2001},{"length":393217},{"checksum":"AA=="},
+        for change in ({"unwanted":"secret"},{"count":2001},{"length":393217},{"checksum":"AA=="},
                        {"fields":"AAAA"},{"ids":""},{"version":2}):
             broken = copy.deepcopy(payload)
             broken["objects"].update(change)
@@ -365,7 +444,10 @@ for c in bridge.CLIENTS:
         try:
             worker.drain()
             assert not queued.exists()
-            assert db.execute("SELECT count(*) FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey=? AND relativePath LIKE ?",[wide["toolKey"],"review/"+Path(large).name+"/%"]).fetchone()[0]==3800
+            import zlib, base64
+            packet = json.loads(db.execute("SELECT packet FROM hook_baselines JOIN run_steps USING(stepID) WHERE toolKey=?",[wide["toolKey"]]).fetchone()[0])
+            paths = json.loads(zlib.decompress(base64.b64decode(packet["fields"]),-15))["paths"]
+            assert sum(p.startswith("review/"+Path(large).name+"/") for p in paths)==3800
             submit("PostToolUse",tool="wide")
         finally:
             bridge.receipt = original_receipt

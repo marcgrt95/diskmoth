@@ -37,7 +37,7 @@ def exercise(binary, tree, home):
     dbfile = home/"agent/state.sqlite"
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True,isolation_level=None)) as db:
         build = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())["CFBundleVersion"]
-        assert build=="51"
+        assert build=="52"
         identity, = db.execute("SELECT archiveID FROM meta").fetchone()
         with (home/"agent/hook-window-v1").open("x") as f:
             json.dump(dict(build=build,archive=identity,since=int(time.time()),counts={}),f)
@@ -55,9 +55,10 @@ def exercise(binary, tree, home):
             submit("UserPromptSubmit")
             for key in ("first","second"):
                 submit("PreToolUse",key)
-                count, = db.execute("""SELECT count(*) FROM output_traces JOIN run_steps USING(stepID)
-                     WHERE endedAt IS NULL AND change='baseline' AND relativePath LIKE 'review/r/%'""").fetchone()
-                assert count == 3812, count
+                import zlib, base64
+                packet, = db.execute("SELECT packet FROM hook_baselines JOIN run_steps USING(stepID) WHERE endedAt IS NULL").fetchone()
+                names = json.loads(zlib.decompress(base64.b64decode(json.loads(packet)["fields"]),-15))["paths"]
+                assert set(names)=={f"review/r/probe-{i:04}.txt" for i in range(3812)}
                 submit("PostToolUseFailure" if client=="claude" and key=="second" else "PostToolUse",key)
             submit("StopFailure" if client=="claude" else "Interrupt")
             assert not worker.live

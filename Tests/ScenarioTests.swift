@@ -5,6 +5,13 @@ struct ScenarioTests {
     static func main() throws {
         guard let location = Archive.testLocation, location.path.hasPrefix("/private/tmp/diskmoth-fixtures.") else { fatalError() }
         let release = CommandLine.arguments[1]
+        var gate = SamplePathCheck()
+        for parent in ["review","review/x","review/Library","review/MobileSync","review/.aws","review/片","review/test.mp4"] {
+            for leaf in ["file-42.txt","out","a.MOV","messages","backup","keychains","test","VOICES",".env","../bad","/tmp","bad\\nname","Ä.jpg","a/.git/x","a.png"] {
+                let path = "/test/" + parent + "/" + leaf
+                precondition(gate.allows(path) == (validAgentPath(path) && !privateAgentPath(path)))
+            }
+        }
         let archive = try Archive()
         let db = try AgentStore(archive.folder,write:true)
         let fixtures = URL(fileURLWithPath:"Tests/Scenarios")

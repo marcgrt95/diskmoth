@@ -19,6 +19,11 @@ with tempfile.TemporaryDirectory(prefix="diskmoth-load.", dir="/private/tmp") as
     home.mkdir()
     os.environ.update(DISKMOTH_HOME=str(home), DISKMOTH_WURZEL=str(root), DISKMOTH_RUHE="0", DISKMOTH_LANGUAGE="en")
 
+    # Missing root must fail before claiming or writing the isolated history.
+    invalid = dict(os.environ,DISKMOTH_WURZEL="")
+    assert subprocess.run([binary,"--background"],env=invalid,timeout=8).returncode == 2
+    assert not list(home.iterdir())
+
     def cli(*args):
         reply = subprocess.check_output([binary, "agent", *args, "--json"],timeout=30)
         return json.loads(reply)["data"]

@@ -85,10 +85,35 @@ final class ProjectFolders {
         return !ProjectRoot.reservedParents.contains { overlaps(path,$0) }
     }
 
+    // A pre-52 worker cannot discover a grouped branch by itself. Hand it
+    // the same checked identity as a single checkout, only between receive
+    // and attach. Worktrees is a reserved prefix, never a user selection.
+    static var builtInTrees: String { ProjectRoot.home + "/Worktrees/" }
+    static func bridgeTree(_ path: String, start: Bool, db: AgentStore) throws {
+        guard path.hasPrefix(builtInTrees), path.dropFirst(builtInTrees.count).split(separator:"/").count >= 3 else { return }
+        if !start {
+            if try db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_folders'") != nil {
+                try db.run("DELETE FROM project_folders WHERE path=? AND single=1",[path])
+            }
+            return
+        }
+        var st = stat(), base = stat()
+        guard ProjectRoot.nestedTree(path) == path, let stamp = DirectoryStamp.read(path),
+              stat(ProjectRoot.home,&base) == 0, stamp.device == base.st_dev,
+              lstat(path,&st) == 0, st.st_ino == stamp.inode, st.st_dev == stamp.device,
+              !overlaps(path,Archive.physical(Archive.location())),
+              Archive.testLocation == nil || Archive.permitsTestConfirmation(paths:[path]) else { throw AgentError.invalid }
+        try db.run("CREATE TABLE IF NOT EXISTS project_folders(path TEXT PRIMARY KEY, inode TEXT NOT NULL, birth INTEGER NOT NULL, single INTEGER NOT NULL CHECK(single IN (0,1)))")
+        // The worker delivers serially. Clear an abandoned handoff after a crash.
+        try db.run("DELETE FROM project_folders WHERE substr(path,1,length(?))=? AND single=1",[builtInTrees,builtInTrees])
+        guard let count = Int(try db.scalar("SELECT count(*) FROM project_folders") ?? ""), count < 64 else { throw AgentError.store }
+        try db.run("INSERT INTO project_folders VALUES(?,?,?,1)",[path,String(stamp.inode),String(st.st_birthtimespec.tv_sec)])
+    }
+
     // A separate table is added on the first selection. Existing schema-6 stores stay readable.
     private static func read(_ db: AgentStore) throws -> [Entry] {
         guard try db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_folders'") != nil else { return [] }
-        let rows = try db.rows("SELECT path,inode,birth,single FROM project_folders ORDER BY path LIMIT 65")
+        let rows = try db.rows("SELECT path,inode,birth,single FROM project_folders WHERE substr(path,1,length(?))<>? ORDER BY path LIMIT 65",[builtInTrees,builtInTrees])
         let list = rows.compactMap { Entry($0) }
         guard list.count == rows.count, list.count <= 64 else { throw Issue.failed }
         return list
@@ -143,6 +168,9 @@ final class ProjectFolders {
             try db.run("CREATE TABLE IF NOT EXISTS project_folders(path TEXT PRIMARY KEY, inode TEXT NOT NULL, birth INTEGER NOT NULL, single INTEGER NOT NULL CHECK(single IN (0,1)))")
             if let add {
                 guard previous.count < 64 else { throw Issue.limit }
+                if previous.count == 63, try db.scalar("SELECT count(*) FROM project_folders") == "64" {
+                    throw Issue.busy
+                }
                 guard !previous.contains(where:{ folded($0.path) == folded(path) }) else { throw Issue.duplicate }
                 guard !previous.contains(where:{ overlaps($0.path,path) }) else { throw Issue.intersecting }
                 try db.run("INSERT INTO project_folders VALUES(?,?,?,?)",[path,String(add.inode),String(add.created),add.single ? "1" : "0"])

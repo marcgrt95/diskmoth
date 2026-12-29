@@ -138,6 +138,11 @@ struct SessionRecord {
     // a configured root, a matching Git checkout and a fresh directory identity.
     private static func validRecordedRoot(_ path: String, project: String) -> Bool {
         if let root = ProjectRoot(path), root.path == path { return true }
+        let prefix = ProjectRoot.home + "/Worktrees/"
+        if path.hasPrefix(prefix), !privateAgentPath(path) {
+            let parts = path.dropFirst(prefix.count).split(separator:"/")
+            return (3...8).contains(parts.count) && parts.first.map(String.init) == project && !parts.contains { $0.hasPrefix(".") }
+        }
         return !privateAgentPath(path) && (path as NSString).lastPathComponent == project &&
             (ProjectFolders.validParent(path) || ProjectFolders.validParent((path as NSString).deletingLastPathComponent))
     }

@@ -130,6 +130,9 @@ Die Tests `bash Tests/gaps.sh` und `python3 -B Tests/gap-window.py BINARY` nutze
 
 ## Entwicklung
 
+Build 52 startet die Oberfläche unter `.build` nur mit eigenem Testverlauf und eigenem Scanordner. Die private und die öffentliche App teilen eine Sperre für den Hintergrundbetrieb. Bei geschlossenem Fenster entfallen die Berechnungen für die Detailansicht. Eine neue Messung aktualisiert weiterhin die Menüleiste und die Warnungen. Die [Hooks](Tools/Hooks/README.md) erkennen gruppierte Worktrees und verarbeiten größere Ausgangsmessungen.
+
+
 Swift und AppKit mit lokaler WebKit-Oberfläche. Die Tests verwenden künstliche Daten. Für eigene Prüfinstanzen immer einen neuen temporären Verlauf und eine künstliche Wurzel setzen.
 
 ```bash

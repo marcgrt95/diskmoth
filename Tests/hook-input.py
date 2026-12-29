@@ -94,6 +94,20 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
+    def test_grouped_checkout(self):
+        tree = b.HOME/"Worktrees/demo/group/topic"
+        tree.mkdir(parents=True)
+        (tree/".git").touch()
+        (tree/"fixture/.git").mkdir(parents=True)
+        self.assertEqual(b.receiver_workspace(str(tree/"fixture")),tree)
+        self.assertIsNone(b.receiver_workspace(str(tree.parent)))
+        alias = tree.parent/"alias"
+        alias.symlink_to(tree)
+        self.assertIsNone(b.receiver_workspace(str(alias)))
+        (tree/".git").unlink()
+        (tree/".git").symlink_to(self.root/".git")
+        self.assertIsNone(b.receiver_workspace(str(tree/"fixture")))
+
     def test_large_review(self):
         # The old JSON stopped at ~370 objects. A large review must retain the
         # whole baseline on both sides, including file identities and lengths.
@@ -114,7 +128,7 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
-            self.assertEqual(row["receiver"],51)
+            self.assertEqual(row["receiver"],52)
             self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
         for i in range(2500):
@@ -132,7 +146,7 @@ class Receiver(unittest.TestCase):
             self.assertEqual(json.loads(blob)["count"],3981)
             self.assertEqual(len(list(b.BASE.glob("*.sample"))),1)
         # Exceed the visit budget. Dropped observations must remain explicit.
-        for i in range(6800):
+        for i in range(13000):
             (review/("extra-%04d.txt"%i)).touch()
         row=self.send("PreToolUse",turn_id="one",call_id="secret-b")
         self.assertTrue(row["partial"])

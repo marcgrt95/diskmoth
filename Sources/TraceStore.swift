@@ -100,6 +100,9 @@ extension AgentStore {
         let unused = Int(try scalar("PRAGMA freelist_count") ?? "") ?? 0
         let pressure = (pages-unused) * size >= 52 * 1024 * 1024
         let details = String(now - (pressure ? 1:7) * 86400)
+        if try scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_baselines'") != nil {
+            try run("DELETE FROM hook_baselines WHERE stepID IN (SELECT s.stepID FROM run_steps s JOIN runs r ON s.runID=r.id WHERE (r.endedAt IS NOT NULL AND s.updatedAt<?) OR s.updatedAt<?)",[details,String(now-7*86400)])
+        }
         try run("DELETE FROM loss_points WHERE at<?",[details])
         try run("DELETE FROM loss_roots WHERE episodeID IN (SELECT id FROM loss_episodes WHERE toAt<? AND state IN ('closed','partial'))",[details])
         try run("DELETE FROM loss_episodes WHERE toAt<? AND state IN ('closed','partial')",[String(now-30*86400)])

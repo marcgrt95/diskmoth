@@ -25,9 +25,28 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
     private var web: WKWebView!
     private var error: String?
 
+    // Both editions share one production sampler per login. Keep the descriptor
+    // open for the GUI lifetime. An isolated fixture still has its own archive lock.
+    private var samplerLock: Int32 = -1
+    private func claimSampler() -> Bool {
+        guard let cache = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else { return false }
+        let fd = open(cache.appendingPathComponent("io.github.marcgrt95.diskmoth.monitor.lock").path,
+                      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        var st = stat()
+        guard fstat(fd,&st) == 0, st.st_uid == getuid(), st.st_nlink == 1,
+              st.st_mode & S_IFMT == S_IFREG, flock(fd,LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return false
+        }
+        samplerLock = fd
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Never two symbols: whoever comes second shows the first one and leaves.
         if let pid = (try? Archive(create:false))?.owner(), pid != getpid() { yield(pid) }
+        guard testing || claimSampler() else { exit(2) }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let symbol = NSImage(named: "MenuBarTemplate")
         symbol?.isTemplate = true
