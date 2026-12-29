@@ -311,7 +311,14 @@ struct ScenarioTests {
         try Data().write(to:warning)
         HookDelivery.reconcile(db,scannedFrom:epoch()-2)
         precondition(FileManager.default.fileExists(atPath:warning.path))
-        HookDelivery.reconcile(db,scannedFrom:epoch()+2)
+        let queued = q.appendingPathComponent("pending.json")
+        try Data().write(to:queued)
+        let complete = epoch()+2
+        HookDelivery.reconcile(db,scannedFrom:complete)
+        precondition(HookDelivery.gapTime(location) != nil)
+        try FileManager.default.removeItem(at:queued)
+        HookDelivery.reconcile(db,scannedFrom:complete)
+        precondition(HookDelivery.gapTime(location) == nil)
         precondition(!FileManager.default.fileExists(atPath:warning.path))
         try FileManager.default.removeItem(at:q)
         let base = 1_800_100_000

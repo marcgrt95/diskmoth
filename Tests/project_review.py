@@ -92,6 +92,26 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="dm-project-") as tmp
         for response in (cli("agent","check","--compare","--path",area)["data"],
                          client.tool("check",dict(paths=[str(area)],compare=True))):
             assert len(response["items"][0]["projectReview"]["findings"])==2,response
+        queue=home/"hooks-v3"
+        queue.mkdir(mode=0o700,exist_ok=True)
+        marker=queue/"overflow"
+        marker.touch(mode=0o600)
+        for response in (cli("loeschpruefung","--compare",area),
+                         cli("agent","check","--compare","--path",area)["data"]["items"][0],
+                         client.tool("check",dict(paths=[str(area)],compare=True))["items"][0]):
+            r=response["projectReview"]
+            assert r["hookGap"] and r["next"]=="await_hook_reconciliation",r
+            assert len(r["findings"])==2 and all(x.get("hold")=="hook_gap" for x in r["findings"]),r
+            assert not response["eligibleForDialog"],response
+        for broken in (home/"behalten.json",queue/"bad.json"):
+            broken.write_text("{")
+            broken.chmod(0o600)
+            blocked=cli("loeschpruefung","--compare",area)
+            assert not blocked["eligibleForDialog"] and "projectReview" not in blocked,blocked
+            broken.unlink()
+        assert marker.exists()
+        marker.unlink()
+        assert not review()["hookGap"]
         witness=next(row["keep"] for row in result["findings"] if row.get("keep"))
         with db: db.execute("INSERT INTO plan_claims VALUES('demo','obj','g','k','p',?,?)",(int(time.time())+600,witness))
         assert not any(x.get("keep") for x in review()["findings"])

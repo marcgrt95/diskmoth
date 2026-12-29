@@ -2817,6 +2817,9 @@ function deskClick(action,value) {
 // Prefer the largest individual step. Its button only opens the evidence.
 function nextSource(rows, amounts) {
   const { gain, merge, piles } = amounts;
+  if (board.protection?.unreadable && board.protection.hookGap) return {
+    title:translateUI("DiskMoth fehlen Sitzungsmeldungen."), note:translateUI("Bis zum automatischen Abgleich bleiben Löschungen gesperrt.")
+  };
   if (board.protection?.unreadable) return {title:translateUI("Die Liste „Behalten“ ist nicht lesbar."), note:translateUI("Löschungen sind gesperrt.")};
   const candidates = [];
   if (merge > 0 && !board.advising) candidates.push({

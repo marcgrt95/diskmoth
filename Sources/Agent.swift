@@ -230,7 +230,7 @@ func printAgentReport(_ report: AgentReport) {
             print(dm("  \(group.title) · \(group.suggestedCount) von \(group.count) vorgeschlagen · \(format(group.suggestedBytes)) privat im Vorschlag · \(group.unknownCount) offen · \(group.recurringCount) wieder da") + (group.lowReturnCount > 0 ? dm(" · \(group.lowReturnCount) mit geringem Gewinn") : ""))
         }
     }
-    if report.protection.unreadable { print(dm("Die Liste „Behalten“ ist nicht lesbar. Keine Löschfreigabe.")) }
+    if report.protection.unreadable { print(report.protection.blockedMessage) }
     if !report.protection.paths.isEmpty { print(dm("Dauerhaft geschützte Pfade: \(report.protection.paths.count)")) }
     if report.cleanup == nil { print(dm("Für den neuesten Scan fehlen Belege. Mit „assistent --frisch“ neu prüfen.")) }
     print(dm("\nBis zu fünf Kandidaten nach zuletzt gemessenem Zuwachs"))

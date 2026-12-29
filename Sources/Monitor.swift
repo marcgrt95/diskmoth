@@ -271,6 +271,26 @@ final class Monitor {
         didSet { updateSampling() }
     }
     private var lastGapScan = 0
+    private var hookScanFrom: Int?
+    private var hookScanDue = false
+
+    // A busy bridge at scan completion must not cost another inventory.
+    private func checkHookGap() {
+        guard let gap = HookDelivery.gapTime(archive.folder) else {
+            hookScanFrom = nil
+            hookScanDue = false
+            return
+        }
+        guard let from = hookScanFrom, gap < from, !gapPending else {
+            hookScanFrom = nil
+            hookScanDue = true
+            return
+        }
+        hookScanDue = false
+        if let db = try? AgentStore(archive.folder,write:true) {
+            HookDelivery.reconcile(db,scannedFrom:from)
+        }
+    }
     private var scanGap = 0
     private var actionObserved = false {
         didSet { updateSampling() }
@@ -1622,6 +1642,7 @@ final class Monitor {
         }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {
             lastWork = at
+            if !board.scanning { checkHookGap() }
             drain()
             checkSessions(at)
             if !startup.pending(.maintenance) {
@@ -1679,7 +1700,7 @@ final class Monitor {
         let cooldown = scan.map { Self.scanDelay(duration:$0.at-$0.from) } ?? 120
         if !board.scanning && !board.probing && wanted == nil && at - lastAttempt >= 120
             && (scan == nil || age >= cooldown || age < 0)
-            && ((gapPending && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump || age < 0) {
+            && (((gapPending || hookScanDue) && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump || age < 0) {
             beginScan(background:true)
         } else {
             publish()
@@ -1790,7 +1811,8 @@ final class Monitor {
         archive.publishDiskAccess(DiskAccessProbe.measure())
         ProjectFolders.shared.reload()
         scanGap = watcher.gapVersion
-        if gapPending { lastGapScan = epoch() }
+        if gapPending || hookScanDue { lastGapScan = epoch() }
+        hookScanFrom = nil
         board.scanning = true
         if claim >= 0 { board.error = nil }
         lastAttempt = epoch()
@@ -1815,9 +1837,12 @@ final class Monitor {
                     if !result.incomplete {
                         watcher.clearGap(under:result.root ?? readablePath(scanRoot),through:scanGap)
                     }
+                    if !result.incomplete && !gapPending && result.free != nil && claim >= 0 {
+                        hookScanFrom = result.from
+                        checkHookGap()
+                    }
                     if let previous, let a = previous.free, let b = result.free,
                        let db = try? AgentStore(archive.folder,write:true) {
-                        if !result.incomplete && !gapPending { HookDelivery.reconcile(db,scannedFrom:result.from) }
                         let diff = compare(after:result,before:previous)
                         let other = LossAnalysis.volumeDelta(previous,result).flatMap {
                             checkedSum($0.filter { $0.role != "Data" }.map(\.amount))
