@@ -100,10 +100,25 @@ with tempfile.TemporaryDirectory(dir="/private/tmp",prefix="dm-project-") as tmp
                          cli("agent","check","--compare","--path",area)["data"]["items"][0],
                          client.tool("check",dict(paths=[str(area)],compare=True))["items"][0]):
             r=response["projectReview"]
-            assert r["hookGap"] and r["next"]=="await_hook_reconciliation",r
-            assert len(r["findings"])==2 and all(x.get("hold")=="hook_gap" for x in r["findings"]),r
+            assert r["hookGap"] and r["next"]=="check_project_references",r
+            assert len(r["findings"])==2 and all(not x.get("hold") for x in r["findings"]),r
             assert not response["eligibleForDialog"],response
-        for broken in (home/"behalten.json",queue/"bad.json"):
+        # Missing history must not mask known, path-specific pending work.
+        queued=queue/"pending.json"
+        queued.write_text(json.dumps(dict(eventID="event",client="codex",turnKey="turn",phase="step_begin",
+            root=str(repo),task="coding",variant="unknown",outcome="open",hookVersion="3.0",seq=1,
+            occurredAt=int(time.time()),partial=True,ambiguous=True,objects=[])))
+        queued.chmod(0o600)
+        pending=cli("loeschpruefung","--compare",area)
+        assert pending["policy"]["reasonCodes"]==["session_uncertain"],pending
+        assert not pending["eligibleForDialog"],pending
+        queued.unlink()
+        broken_event=queue/"bad.json"
+        broken_event.write_text("{")
+        broken_event.chmod(0o600)
+        assert review()["hookGap"]
+        broken_event.unlink()
+        for broken in (home/"behalten.json",):
             broken.write_text("{")
             broken.chmod(0o600)
             blocked=cli("loeschpruefung","--compare",area)

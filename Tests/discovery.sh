@@ -69,6 +69,24 @@ file.write_bytes(b"fixture")
 link = small/"link"
 link.symlink_to(small)
 history = pathlib.Path(os.environ["DISKMOTH_HOME"])
+queue=history/"hooks-v3"
+queue.mkdir(mode=0o700,exist_ok=True)
+gap=queue/"overflow"
+gap.write_text("1")
+assert check(jest)["eligibleForDialog"] and not check(browser)["eligibleForDialog"]
+assert "hook_gap" in run("agent","status")["warnings"]
+assert {x["path"] for x in run("assistent")["cleanup"]["options"]}==options
+assert gap.exists()
+gap.unlink()
+# Even a saturated queue must retain known locks without vetoing a different project.
+sample = json.dumps(dict(root=web,task="coding",phase="step_begin",ambiguous=True,eventID="demo"))
+for i in range(4097):
+    envelope=queue/(str(i)+".json")
+    envelope.write_text(sample if i==4096 else "{")
+    envelope.chmod(0o600)
+assert check(jest)["eligibleForDialog"]
+assert not check(web+"/node_modules")["eligibleForDialog"]
+for i in range(4097): (queue/(str(i)+".json")).unlink()
 unruled = history.parent/"root"/"unsorted"
 inputs = [str(p) for p in (small,file,link,small/"absent",unruled)]
 states = ["not_indexed","file_only","path_unverified","path_unverified","no_rule"]

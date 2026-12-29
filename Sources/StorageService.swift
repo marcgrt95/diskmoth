@@ -116,7 +116,8 @@ struct StorageView {
         let cursor = try? currentCursor()
         var warnings = [String]()
         if cursor == nil { warnings.append("snapshot_pending") }
-        if protection.unreadable { warnings.append(protection.hookGap == true ? "hook_gap":"policy_unreadable") }
+        if protection.unreadable { warnings.append("policy_unreadable") }
+        if protection.hookGap == true { warnings.append("hook_gap") }
         if free == nil { warnings.append("capacity_unknown") }
         let bundles = cleanup?.bundles ?? []
         let groups: [JSONObject] = bundles.prefix(5).map { group in
