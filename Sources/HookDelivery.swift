@@ -12,14 +12,14 @@ struct HookDelivery: Codable {
     var gap: String?
 
     private var revision: String {
-        guard let receiver, receiver == 48 || receiver == 51 || receiver == 52 else { return hookVersion }
+        guard let receiver, receiver == 48 || receiver == 51 || receiver == 52 || receiver == 53 else { return hookVersion }
         let reason = partial && ["input","identity","index","transport"].contains(gap ?? "") ? "." + gap! : ""
         return "3.0.r\(receiver)" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
     }
 
     func observations(_ db: AgentStore) throws -> ([TraceObject],Data?) {
         guard let ref = _objects.reference else { return (objects,nil) }
-        guard receiver == 51 || receiver == 52 else { throw AgentError.invalid }
+        guard receiver == 51 || receiver == 52 || receiver == 53 else { throw AgentError.invalid }
         let (rows,data) = try ref.load(db)
         guard TraceObject.validBatch(rows,root) else { throw AgentError.invalid }
         return (rows,data.first == 123 ? data:nil)
@@ -178,16 +178,17 @@ struct HookDelivery: Codable {
         return try process("attach")
     }
 
-    static func queue(_ db: AgentStore) throws -> [HookDelivery] {
+    static func queue(_ db: AgentStore, duringRecovery: Bool = false) throws -> [HookDelivery] {
         let dir = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
         var info = stat()
         if lstat(dir.path,&info) != 0 && errno == ENOENT { return [] }
         guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o777 == 0o700 else { throw AgentError.store }
         let files = try FileManager.default.contentsOfDirectory(atPath:dir.path)
-        guard !files.contains("overflow"), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
+        guard (duringRecovery || !files.contains("overflow")), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
         var events = [HookDelivery]()
         for name in files where name.hasSuffix(".json") {
             let fd = open(dir.appendingPathComponent(name).path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
+            if fd < 0 && errno == ENOENT { continue } // worker committed between list and open
             guard fd >= 0 else { throw AgentError.store }
             defer { close(fd) }
             guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
@@ -238,7 +239,7 @@ struct HookDelivery: Codable {
         var buckets = Set<String>()
         for f in entries.values {
             guard f.at >= 0, (1...1_000_000_000).contains(f.count), ["codex","claude","unknown"].contains(f.client),
-                  ["invalid_event","oversize","expired","version_mismatch","input_invalid"].contains(f.code),
+                  ["invalid_event","oversize","expired","version_mismatch","input_invalid","queue_full","queue_busy","queue_io"].contains(f.code),
                   buckets.insert(f.bucket).inserted else { throw AgentError.store }
         }
         return entries.values.filter { $0.at >= since }
@@ -284,8 +285,13 @@ struct HookDelivery: Codable {
               info.st_mode & 0o777 == 0o700,
               fstatat(fd,"overflow",&info,AT_SYMLINK_NOFOLLOW) == 0,info.st_mode & S_IFMT == S_IFREG,
               info.st_uid == getuid(),info.st_nlink == 1, info.st_mtimespec.tv_sec < scannedFrom,
-              let files = try? FileManager.default.contentsOfDirectory(atPath:dir.path),
-              !files.contains(where:{ $0.hasSuffix(".json") }) else { return }
+              let events = try? queue(db,duringRecovery:true),
+              events.allSatisfy({ $0.occurredAt >= scannedFrom && $0.occurredAt <= epoch()+300 }) else { return }
+        // New work after the inventory started cannot keep an older gap alive.
+        // Leave every event, its project guard and the fault history intact.
+        var latest = stat()
+        guard fstatat(fd,"overflow",&latest,AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_dev == latest.st_dev, info.st_ino == latest.st_ino else { return }
         _ = unlinkat(fd,"overflow",0)
     }
 
@@ -326,13 +332,17 @@ struct HookDelivery: Codable {
 
 extension AgentStore {
     func health(days: Int, now: Int) throws -> JSONObject {
-        let queue = try? HookDelivery.queue(self)
         let first = now-days*86400, window = HookWindow.read(self)
+        // Report current deliveries even while an earlier build's gap awaits
+        // reconciliation. It still invalidates the historical delivery rate.
+        let gap = HookDelivery.gapTime(directory.deletingLastPathComponent())
+        let historical = gap.flatMap { at in window.map { at < $0.since } } ?? false
+        let queue = try? HookDelivery.queue(self,duringRecovery:historical)
         let faults = try? HookDelivery.readFaults(self,since:min(first,window.map { $0.since/86400*86400 } ?? first))
         let hasLog = HookDelivery.hasLog(self)
         try run("SAVEPOINT hook_health")
         do {
-            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog)
+            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog,priorGap:historical)
             try run("RELEASE hook_health")
             return result
         } catch {
@@ -343,11 +353,11 @@ extension AgentStore {
     }
 
     private func reportHealth(days: Int,now: Int,window: HookWindow?,queue: [HookDelivery]?,
-                              allFaults: [HookDelivery.Fault]?,hasLog: Bool) throws -> JSONObject {
+                              allFaults: [HookDelivery.Fault]?,hasLog: Bool,priorGap: Bool) throws -> JSONObject {
         let first = now-days*86400, since = String(first)
         let faults = (allFaults ?? []).filter { $0.at >= first }
         let backlogView = try HookBacklog(self,queue:queue)
-        let usable = backlogView.valid && allFaults != nil && faults.isEmpty && hasLog
+        let usable = !priorGap && backlogView.valid && allFaults != nil && faults.isEmpty && hasLog
         var summaries = [String:[[String]]]()
         var knownPairs = [String:HookCoverage]()
         var clients = [JSONObject](), total = 0, ack = 0, backlog = 0, observed: Int?
@@ -446,6 +456,7 @@ extension AgentStore {
         let reason = !backlogView.valid ? "queue_unreadable":causes.contains("steps_missing") ? "steps_missing":total == 0 || !usable ? "no_log":good ? "complete":"missing_signals"
         var fields = coverage
         fields["queued"] = !usable || total == 0 ? NSNull() as Any : total
+        fields["priorGap"] = priorGap
         fields["transportErrors"] = faults.reduce(0) { $0+$1.count }
         fields["pending"] = !backlogView.valid ? NSNull() as Any:backlog
         fields["acknowledged"] = ack

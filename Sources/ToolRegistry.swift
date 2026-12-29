@@ -52,7 +52,7 @@ enum ToolRegistry {
         case .receipt: return Spec(dm("Ergebnis und Nachmessungen einer Aktion lesen."),["id"],pages)
         case .health: return Spec(dm("Zeigt die Systemlast und die Zustellung von Hooks. Mit at kannst du die Auslastung zu einem früheren Zeitpunkt in Unix-Sekunden abfragen. days legt den Zeitraum von 1 bis 30 Tagen nur für Hooks fest."),[],["days","at"])
         case .incidents: return Spec(dm("Einbrüche im Zeitraum oder ein Fall mit optionalem Detail."),[],["from","to","id","focus"]+pages)
-        case .cleanup: return Spec(dm("Schlägt vor, wie du Platz freigeben kannst. Ein Ziel für den freien Speicher ist optional. Mit fresh prüft DiskMoth eine Stichprobe. Zum Löschen musst du die Auswahl in der App bestätigen."),[],["targetGB","fresh","limit"])
+        case .cleanup: return Spec(dm("Schlägt vor, wie du Platz freigeben kannst. Ein Ziel für den freien Speicher ist optional. Mit fresh prüft DiskMoth eine Stichprobe.") + " " + dm("Nur wenn du über DiskMoth löschst, bestätigst du das in der App."),[],["targetGB","fresh","limit"])
         case .quality: return Spec(dm("Lücken zwischen Scan, Projektbestand, Empfehlungen und Dialog prüfen. fresh prüft bis zu zehn Pfade."),[],["fresh","limit"])
         case .learning: return Spec(dm("Einzelabbrüche, Löschungen und gemessene Folgen je Projekt und Typ."),[],["project","kind"]+pages)
         case .leftovers: return Spec(dm("Alte Projektdateien und Tool-Caches. Standard ab 7 Tagen ohne bekannte Sperre. Nur prüfen, nie zur Löschung verwenden. state=all für die Gesamtbilanz, mixed für gemischte Ordner. focus für Herkunft und Verweise. Nur mit path die Inhalte über compare oder inspectConfig prüfen."),[],filters + pages + ["days","state","path","focus","compare","inspectConfig"])

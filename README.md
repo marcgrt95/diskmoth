@@ -16,6 +16,14 @@ Prüfe die Vorschläge und entscheide selbst, was weg kann. DiskMoth zeigt dir v
   <img src="https://github.com/user-attachments/assets/99dba6ec-5d24-4f57-b455-4e6fe15ea46a" alt="DiskMoth mit Mondfalter in der Seitenleiste. Die Ansicht Aufräumen zeigt den Speicherverlauf und Vorschläge mit Beispieldaten.">
 </picture>
 
+## DiskMoth 5.0 · Build 53
+
+DiskMoth unterstützt Codex und Claude auf Wunsch. Die zuständige Projektsitzung darf eigene, belegbar reproduzierbare und ungenutzte Ausgaben nach ihren Projektregeln selbst beurteilen. Der Bestätigungsdialog gilt für Aktionen in DiskMoth. Eine aktive Sitzung, eine Meldelücke und die 15 Minuten Ruhezeit erfordern keine Wartezeit für die Projektprüfung.
+
+Bei einer reinen Sitzungssperre nennt die Pfadprüfung für bekannte Ausgabeordner `ownerReview: project_rules_now`. Prüfe jede einzelne Ausgabe auf Herkunft, Verweise, Schutzmarker und aktuelle Nutzung. Die Angabe gilt nie pauschal für den Ordner. `--compare` zeigt auch bei laufender Sitzung identische Test-Apps mit dem nächsten Schritt `verify_unused_copy`. Das Vergleichsexemplar bleibt erhalten. Bei Teilprüfungen, Originalen, Belegen, fremden Dateien und unklarer Nutzung bleibt das Ergebnis offen. DiskMoth verändert über diese Hinweise keine Dateien.
+
+DiskMoth is optional for both Codex and Claude. Session and cooldown flags govern DiskMoth actions. The project owner can check individual reproducible outputs right away under the project rules. Verify origin, references, protection markers and actual use. Keep the comparison copy, originals, evidence and work in progress. A match never authorizes deletion.
+
 ## In drei Schritten starten
 
 1. Installiere auf deinem Mac die Xcode Command Line Tools mit `xcode-select --install`, falls dir Git oder Swift fehlen. Du brauchst eine aktuelle Swift-Toolchain mit macOS-SDK.

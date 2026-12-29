@@ -391,6 +391,10 @@ def index(root, declared, deadline, excluded=None):
 
 # Receiver-only code. Parse one JSON object with bounded working memory. An
 # ignored response may come *before* the event name or contain forged keys.
+class QueueLimit(Exception):
+    pass
+
+
 class InputLimit(ValueError):
     pass
 
@@ -682,7 +686,7 @@ def receive(client, payload):
 def locked():
     fd = os.open(BASE,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
-        until = time.monotonic()+.07
+        until = time.monotonic()+.35
         while True:
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -768,7 +772,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
     state["roots"] = list(dict.fromkeys(state["roots"] + current))[:12]
     turns[group] = state
     files = list(BASE.glob("*.json"))
-    total = 0
+    envelopes = snapshots = 0
     # Under the enqueue lock. The resident worker removes the matching JSON
     # only after delivery. Retries keep the exact original snapshot.
     for part in BASE.glob("*.sample"):
@@ -783,12 +787,12 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
                         and info.st_nlink == 1 and info.st_mode & 0o777 == 0o600):
                     part.unlink()
                 continue
-            total += info.st_size
+            snapshots += info.st_size
         except FileNotFoundError:
             pass
     for p in files:
         try:
-            total += p.lstat().st_size
+            envelopes += p.lstat().st_size
         except FileNotFoundError:
             pass
     outgoing = []
@@ -810,24 +814,32 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous,receiver=52,gap=gap,excludedLinks=excluded)
+                    ambiguous=ambiguous,receiver=53,gap=gap,excludedLinks=excluded)
         size = len(encode(data))
         target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
         snapshot = None
+        # Reserve delivery capacity independently of optional file evidence.
+        # Avoid dropping an entire multi-root turn when just one sample is large.
         if size > LIMIT and isinstance(objects,dict):
-            snapshot = objects
             blob = encode(objects)
-            total += len(blob)
-            data["objects"] = dict(sample=target.stem,sha256=hashlib.sha256(blob).hexdigest())
-            size = len(encode(data))
-        total += size
-        if size > LIMIT or total > 8388608 or len(files)+len(outgoing) >= 4096:
-            atomic(BASE/"overflow",now)
-            return
+            if snapshots + len(blob) <= 8 * 1024 * 1024:
+                snapshot = objects
+                snapshots += len(blob)
+                data["objects"] = dict(sample=target.stem,sha256=hashlib.sha256(blob).hexdigest())
+                size = len(encode(data))
+        if size > LIMIT or envelopes + size > 6 * 1024 * 1024:
+            if snapshot is not None:
+                snapshots -= len(blob)
+                snapshot = None
+            if objects:
+                data.update(objects=[],partial=True,gap="transport")
+                size = len(encode(data))
+        envelopes += size
+        if size > LIMIT or envelopes > 8 * 1024 * 1024 or len(files)+len(outgoing) >= 4096:
+            raise QueueLimit()
         outgoing.append((target,data,snapshot))
     if len(encode(turns)) > 1048576:
-        atomic(BASE/"overflow",now)
-        return
+        raise QueueLimit()
     atomic(path,turns)
     for target,data,snapshot in outgoing:
         if snapshot is not None:
@@ -976,7 +988,14 @@ def main():
         except InputLimit:
             fault("oversize",client)
             return
-        receive(client,payload)
+        try:
+            receive(client,payload)
+        except QueueLimit:
+            fault("queue_full",client)
+        except BlockingIOError:
+            fault("queue_busy",client)
+        except OSError:
+            fault("queue_io",client)
 
 
 if __name__ == "__main__":

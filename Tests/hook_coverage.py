@@ -37,7 +37,7 @@ def exercise(binary, tree, home):
     dbfile = home/"agent/state.sqlite"
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True,isolation_level=None)) as db:
         build = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())["CFBundleVersion"]
-        assert build=="52"
+        assert build=="53"
         identity, = db.execute("SELECT archiveID FROM meta").fetchone()
         with (home/"agent/hook-window-v1").open("x") as f:
             json.dump(dict(build=build,archive=identity,since=int(time.time()),counts={}),f)
@@ -77,6 +77,15 @@ def exercise(binary, tree, home):
                 assert data == reply
             finally:
                 client.close()
+        # An older gap must not erase the new window or claim an unbroken history.
+        marker=bridge.BASE/"overflow"
+        marker.touch(mode=0o600)
+        old=int(time.time())-600
+        os.utime(marker,(old,old))
+        state=json.loads(subprocess.check_output([binary,"agent","health","--days","7","--json"]))["data"]
+        assert state["decision"]["priorGap"] and state["decision"]["state"] != "ok"
+        assert all(c["state"]=="ok" and c["acknowledged"]==6 for c in state["sinceUpdate"]["clients"])
+        assert marker.exists()
     print("Je sechs bestätigte Meldungen und zwei vollständige Werkzeugpaare über CLI und beide MCP-Versionen")
 
 

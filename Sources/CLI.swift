@@ -553,6 +553,11 @@ func runCommandLine(_ args: [String]) -> Bool {
             break
         }
         for check in checks {
+            if check.ownerReview != nil {
+                print(check.path)
+                if let hint = check.dialogHint { print("  " + hint) }
+                continue
+            }
             print(check.eligibleForDialog ? dm("Für den Löschdialog geeignet") : (["no_rule","not_indexed","file_only"].contains(check.dialogStatus ?? "") ? dm("Kein passender Löschdialog") : dm("Pfad stehen lassen und prüfen")))
             print(check.path)
             if let hint = check.dialogHint, check.dialogStatus != "protected" { print("  " + hint) }

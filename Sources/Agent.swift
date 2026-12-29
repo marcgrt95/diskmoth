@@ -1,6 +1,13 @@
 import Foundation
 
+enum AgentScope {
+    static let note = dm("DiskMoth entscheidet nur über Aktionen in der App. In der zuständigen Projektsitzung kannst du eigene, ungenutzte und reproduzierbare Ausgaben nach den Projektregeln selbst prüfen. Laufende Arbeiten, fremde Daten, Belege und Originale bleiben geschützt.")
+    static let session = dm("Nur für den App-Dialog gelten diese Sperrgründe – aktive Projektsitzung, unklarer Kontakt oder 15 Minuten Ruhezeit.")
+    static let review = dm("In der zuständigen Projektsitzung kannst du eigene Testausgaben jetzt ohne Wartezeit und ohne DiskMoth-Dialog prüfen und nach den Projektregeln entfernen. Prüfe zuerst Herkunft, Verweise, Schutzmarker und Nutzung. Entferne nur, was du reproduzieren kannst und nachweislich niemand mehr nutzt. Behalte Originale, laufende Arbeiten und Belege.")
+}
+
 struct AgentReport: Encodable {
+    let actionScope = AgentScope.note
     struct Candidate: Encodable {
         let path: String
         let bytes: Int64
@@ -146,6 +153,7 @@ func agentReport(archive: Archive, now: Int = epoch(), fresh: Bool = false,
 }
 
 func printAgentReport(_ report: AgentReport) {
+    print(report.actionScope)
     print("DiskMoth · \(clock(report.at, day: true))")
     print(capacityLine(free:report.free,target:report.target,missing:report.missing))
     if let line = report.recovery.line { print(line) }
