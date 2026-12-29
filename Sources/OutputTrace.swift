@@ -5,6 +5,14 @@ struct TraceObject: Codable {
     let bytes: Int64
     let declared: Bool
     var stampOnly: Bool?
+    static func validBatch(_ rows: [TraceObject], _ root: String) -> Bool {
+        var check = SamplePathCheck()
+        return rows.allSatisfy { o in
+            o.bytes >= 0 && o.bytes <= 1<<55 && sessionKey(o.object) && sessionKey(o.generation)
+                && check.allows(root + "/" + o.path)
+        }
+    }
+
     func valid(_ root: String) -> Bool {
         let absolute = root + "/" + path
         return bytes >= 0 && bytes <= 1<<55 && sessionKey(object) && sessionKey(generation)
@@ -14,20 +22,59 @@ struct TraceObject: Codable {
 }
 
 extension AgentStore {
-    func recordStep(_ e: HookDelivery, objects: [TraceObject], run id: String, late: Bool) throws {
+    func recordStep(_ e: HookDelivery, objects: [TraceObject], packet: Data? = nil, run id: String, late: Bool) throws {
         guard let tool = e.toolKey else { throw AgentError.invalid }
         let step = digest([id,tool]), at = String(e.occurredAt)
         let opening = e.phase == "step_begin"
         let old = try rows("SELECT startedAt,endedAt,coverage FROM run_steps WHERE stepID=?",[step]).first
         if old?[1].isEmpty == false || opening && old != nil { return }
-        let unknown = late || e.partial || (old == nil && !opening) || old?[2] == "baseline_missing"
+        var unknown = late || e.partial || (old == nil && !opening) || old?[2] == "baseline_missing"
         let initial = unknown ? "baseline_missing":"missing_end"
         try run("""
             INSERT OR IGNORE INTO run_steps(stepID,runID,toolKey,task,variant,platform,configuration,basis,startedAt,coverage,updatedAt)
             VALUES(?,?,?,?,?,?,?,'hook',?,?,?)
             """,[step,id,tool,e.task,e.variant,e.variant.hasPrefix("macos") ? "macos":nil,
                   e.variant.split(separator:"-").last.map(String.init),opening ? at:nil,initial,at])
-        let prior: [[String]] = opening ? [] : try rows("SELECT pathKey,objectID,generation,beforeBytes,relativePath FROM output_traces WHERE stepID=?",[step])
+        // A wide, authenticated sample already contains all identities, sizes and
+        // paths. Keep one immutable packet instead of inserting and deleting
+        // thousands of indexed rows. Both operations share the receipt transaction.
+        if opening, !unknown, objects.count >= 2000, let packet,
+           let body = String(data:packet,encoding:.utf8), body.utf8.count == packet.count {
+            // Packed paths are already checked for uniqueness by HookObjects.
+            try run("""
+                CREATE TABLE IF NOT EXISTS hook_baselines(
+                  stepID TEXT PRIMARY KEY REFERENCES run_steps(stepID) ON DELETE CASCADE,
+                  checksum TEXT NOT NULL, packet TEXT NOT NULL)
+                """)
+            // A previous binary (or a missing packet) must not treat a
+            // pre-existing file as newly created. Only verified packets lift this.
+            try run("UPDATE run_steps SET coverage='baseline_missing' WHERE stepID=?",[step])
+            try run("INSERT INTO hook_baselines VALUES(?,?,?)",[step,digest([step,e.root,body]),body])
+            return
+        }
+        let prior: [[String]]
+        if opening {
+            prior = []
+        } else if try scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_baselines'") != nil,
+                  let row = try rows("SELECT checksum,packet FROM hook_baselines WHERE stepID=?",[step]).first {
+            if row[1].utf8.count <= 1048576, digest([step,e.root,row[1]]) == row[0],
+               let saved = try? JSONDecoder().decode(HookObjects.self,from:Data(row[1].utf8)),
+               saved.reference == nil, (2000...16384).contains(saved.wrappedValue.count),
+               TraceObject.validBatch(saved.wrappedValue,e.root) {
+                prior = saved.wrappedValue.map { o in
+                    [digest([archiveID,e.root + "/" + o.path]),o.object,o.generation,
+                     o.stampOnly == true ? "" : String(o.bytes),o.path]
+                }
+                guard Set(prior.map { $0[0] }).count == prior.count else { throw AgentError.store }
+                unknown = late || e.partial || old == nil
+            } else {
+                unknown = true
+                prior = []
+            }
+            try run("DELETE FROM hook_baselines WHERE stepID=?",[step])
+        } else {
+            prior = try rows("SELECT pathKey,objectID,generation,beforeBytes,relativePath FROM output_traces WHERE stepID=?",[step])
+        }
         var byPath = Dictionary(uniqueKeysWithValues:prior.map { ($0[0],$0) })
         let beforeIDs = Set(prior.map { $0[1] })
         let start = old?.first ?? at

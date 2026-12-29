@@ -12,17 +12,17 @@ struct HookDelivery: Codable {
     var gap: String?
 
     private var revision: String {
-        guard let receiver, receiver == 48 || receiver == 51 else { return hookVersion }
+        guard let receiver, receiver == 48 || receiver == 51 || receiver == 52 else { return hookVersion }
         let reason = partial && ["input","identity","index","transport"].contains(gap ?? "") ? "." + gap! : ""
         return "3.0.r\(receiver)" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
     }
 
-    func observations(_ db: AgentStore) throws -> [TraceObject] {
-        guard let ref = _objects.reference else { return objects }
-        guard receiver == 51 else { throw AgentError.invalid }
-        let rows = try ref.load(db)
-        guard rows.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
-        return rows
+    func observations(_ db: AgentStore) throws -> ([TraceObject],Data?) {
+        guard let ref = _objects.reference else { return (objects,nil) }
+        guard receiver == 51 || receiver == 52 else { throw AgentError.invalid }
+        let (rows,data) = try ref.load(db)
+        guard TraceObject.validBatch(rows,root) else { throw AgentError.invalid }
+        return (rows,data.first == 123 ? data:nil)
     }
 
     var requestID: String { "h_" + String(turnKey.prefix(62)) }
@@ -36,11 +36,12 @@ struct HookDelivery: Codable {
             let action: String
             let proof: String?
             let retryAt: Int?
+            let grouped: Bool?
         }
         guard let message = try? JSONDecoder().decode(Message.self,from:Data(buffer.prefix(n))) else { throw AgentError.invalid }
         let archive = try Archive(create:true)
         let db = try AgentStore(archive.folder,write:true)
-        let result = try message.event.record(db,action:message.action,proof:message.proof,now:epoch(),retry:message.retryAt)
+        let result = try message.event.record(db,action:message.action,proof:message.proof,now:epoch(),retry:message.retryAt,grouped:message.grouped == true)
         let event = message.event
         if message.action == "attach",result=="recorded",event.phase=="step_begin",
            !event.partial,!event.ambiguous,["swift","xcodebuild","godot-export","gradle"].contains(event.task),
@@ -60,17 +61,17 @@ struct HookDelivery: Codable {
         return digest(fields)
     }
 
-    func record(_ db: AgentStore, action: String, proof: String?, now: Int, retry: Int? = nil) throws -> String {
+    func record(_ db: AgentStore, action: String, proof: String?, now: Int, retry: Int? = nil, grouped: Bool = false) throws -> String {
         guard ["codex","claude"].contains(client), ["begin","step_begin","step_end","end"].contains(phase),
               [eventID,turnKey,toolKey ?? "a"].allSatisfy(sessionKey), !phase.hasPrefix("step") || toolKey != nil,
               ["read","coding","unknown","swift","xcodebuild","godot-export","gradle","playwright","test"].contains(task),
               ["unknown","debug","release","macos-debug","macos-release"].contains(variant),
               ["open","failed","cancelled","succeeded","unknown"].contains(outcome),
               hookVersion == "3.0", validAgentPath(root), seq >= 0, occurredAt >= 0, occurredAt <= now+300,
-              (0...8192).contains(excludedLinks ?? 0), objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
+              (0...16384).contains(excludedLinks ?? 0), objects.count <= 2000, objects.allSatisfy({ $0.valid(root) }) else { throw AgentError.invalid }
         // Validate before a missing begin can start a session. Read again on
         // attach, before taking the write lock. Ack needs only the fingerprint.
-        let observed = action == "receive" || action == "attach" ? try observations(db) : []
+        let (observed,packet) = action == "receive" || action == "attach" ? try observations(db) : ([],nil)
         let fingerprint = try payloadDigest()
         // Preserve the receipt across a failed step, even if SQLITE_FULL rolls
         // back the entire second transaction. Recheck ownership under its lock.
@@ -118,6 +119,7 @@ struct HookDelivery: Codable {
                     return "recorded"
                 }
                 if action == "expired" || action == "retry_wait" {
+                    try ProjectFolders.bridgeTree(root,start:false,db:db)
                     return try mark(action == "expired" ? "failed":"retry_wait", action)
                 }
                 if ambiguous { return try mark("ambiguous","missing_identity") }
@@ -128,7 +130,7 @@ struct HookDelivery: Codable {
                         if s.ended != nil {
                             if phase == "end" { return try mark("acknowledged",session:owner) }
                             if phase.hasPrefix("step"), s.root == root {
-                                try db.recordStep(self,objects:observed,run:s.runID,late:true)
+                                try db.recordStep(self,objects:observed,packet:packet,run:s.runID,late:true)
                             }
                             return try mark("ambiguous","late",session:owner)
                         }
@@ -145,6 +147,7 @@ struct HookDelivery: Codable {
                         }
                         if previous?.first == "recorded" { return "recorded" }
                     } else if phase == "end" { return try mark("ambiguous","missing_begin") }
+                    if !grouped, owner == nil { try ProjectFolders.bridgeTree(root,start:true,db:db) }
                     return owner == nil ? "start":"received"
                 }
                 guard let owner, let proof else { throw AgentError.invalid }
@@ -155,10 +158,15 @@ struct HookDelivery: Codable {
                     guard previous?.first == "received" || previous?.first == "retry_wait" else { throw AgentError.conflict }
                     guard s.ended == nil else { return try mark("ambiguous","late",session:owner) }
                     _ = try mark("attached",session:owner)
-                    if phase.hasPrefix("step") { try db.recordStep(self,objects:observed,run:s.runID,late:false) }
+                    if phase.hasPrefix("step") { try db.recordStep(self,objects:observed,packet:packet,run:s.runID,late:false) }
                     return try mark("recorded",partial ? "baseline_missing":nil)
                 }
-                if action == "attach" { return try recordOwned(s) }
+                if action == "attach" {
+                    if !grouped && (phase == "begin" || previous?[3].isEmpty == true) {
+                        try ProjectFolders.bridgeTree(root,start:false,db:db)
+                    }
+                    return try recordOwned(s)
+                }
                 guard action == "ack", previous?.first == "recorded", phase != "end" || s.ended != nil else { throw AgentError.conflict }
                 return try mark("acknowledged",previous?[2].isEmpty == false ? previous?[2]:nil)
             }

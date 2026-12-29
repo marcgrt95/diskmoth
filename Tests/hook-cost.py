@@ -117,6 +117,9 @@ def exercise(path, binary, client, report):
                 if phase=="PreToolUse":
                     count, = db.execute("""SELECT count(*) FROM output_traces JOIN run_steps USING(stepID)
                           WHERE endedAt IS NULL AND change='baseline' AND relativePath LIKE 'review/r/%'""").fetchone()
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_baselines'").fetchone():
+                        for body, in db.execute("SELECT packet FROM hook_baselines"):
+                            count += json.loads(body)["count"]
                     metrics["baseline_count"]=count
                     assert count==(0 if i==-1 else 3812), (count,metrics["deadline_left_ms"])
             assert db.execute("SELECT count(*) FROM run_steps WHERE basis='hook' AND endedAt IS NOT NULL").fetchone()[0]==i+2

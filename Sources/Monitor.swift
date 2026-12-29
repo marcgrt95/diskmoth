@@ -169,7 +169,6 @@ final class Monitor {
     private var executing = false
     private var resumingGit = false
     private var publishing = false
-    private var publishAgain = false
     private var refreshJob: String?
     private var interruptedID: String?
     private var maintenance = 0
@@ -1206,8 +1205,17 @@ final class Monitor {
         } catch { board.error = Self.storeAway }
     }
 
-    private func recordRevision() {
-        guard claim >= 0, !publishing else { publishAgain = true; return }
+    private var publishedInputs: String?
+    private var nextReconcile = DispatchTime.now()
+    private var pendingInputs: String?
+
+    private func recordRevision(_ inputs: String) {
+        guard claim >= 0 else { return }
+        if publishing { pendingInputs = inputs; return }
+        // Only coalesce identical background updates. Any new evidence,
+        // policy, proposal or result bypasses the periodic reconciliation.
+        if !watching, Archive.testLocation == nil, inputs == publishedInputs,
+           DispatchTime.now() < nextReconcile { return }
         publishing = true
         revisions.async { [self] in
             var saved = true
@@ -1224,7 +1232,9 @@ final class Monitor {
                 revisionFailures = done ? 0:revisionFailures+1
                 if done { settled(Self.revisionLost) }
                 else if revisionFailures >= 3 { board.error = Self.revisionLost }
-                if publishAgain { publishAgain = false; recordRevision() }
+                publishedInputs = done ? inputs : nil
+                nextReconcile = .now() + .seconds(60)
+                if let pendingInputs { self.pendingInputs = nil; recordRevision(pendingInputs) }
             }
         }
     }
@@ -1367,13 +1377,17 @@ final class Monitor {
         board.protection = Protection.read(from: archive.folder)
         board.budgetWarnings = []
         board.pendingDialogs = []
+        var resultRevision = "?"
         if let db = try? AgentStore(archive.folder) {
+            resultRevision = (try? db.scalar("SELECT resultRevision FROM meta")) ?? "?"
             board.budgetWarnings = (try? BuildBudget.warnings(db,free:board.free)) ?? []
-            board.sessions = (try? db.overview(now:now)) ?? []
             board.pendingDialogs = (try? PendingDialog.list(db,now:now)) ?? []
-            board.reviewCount = (try? ReviewQueue.cases(db).filter { $0.state=="pending" }.count) ?? 0
-            board.traces = try? TracePanel.read(db,now:now,previous:board.traces)
-            board.reviews = (try? db.pendingReviews()) ?? []
+            board.sessions = (try? db.overview(now:now)) ?? []
+            if watching || Archive.testLocation != nil {
+                board.reviewCount = (try? ReviewQueue.cases(db).filter { $0.state=="pending" }.count) ?? 0
+                board.traces = try? TracePanel.read(db,now:now,previous:board.traces)
+                board.reviews = (try? db.pendingReviews()) ?? []
+            }
         }
         if claim >= 0, let rawAdvice, rawAdvice.current(for: board.scanAt, at: now),
            (rawAdvice.policyRevision ?? 0) == board.protection.policyRevision, !board.protection.unreadable {
@@ -1410,31 +1424,40 @@ final class Monitor {
         }
         board.trend = SpaceTrend(pulses, now: now)
         board.rate = board.trend?.perMinute ?? 0
-        let from = now - board.range
-        let lines = series(pulses, from: from, to: now)
         let found = findIncidents(pulses, minimum: jump, now: now)
-        var shown = marks.values.filter { $0.at >= from }
-        shown += probes.filter { $0.at >= from }.map {
-            TimelineMark(at: $0.at, kind: "probe", note: dm("Nachmessung: ") + ($0.changes.first.map { "\(format($0.amount, signed: true)) in \($0.path)" } ?? dm("keine Änderung über 16 MiB")))
+        if watching || Archive.testLocation != nil {
+            let from = now - board.range
+            let lines = series(pulses, from: from, to: now)
+            var shown = marks.values.filter { $0.at >= from }
+            shown += probes.filter { $0.at >= from }.map {
+                TimelineMark(at: $0.at, kind: "probe", note: dm("Nachmessung: ") + ($0.changes.first.map { "\(format($0.amount, signed: true)) in \($0.path)" } ?? dm("keine Änderung über 16 MiB")))
+            }
+            shown += board.actions.filter { $0.at >= from && $0.freeAfter != nil }.map {
+                TimelineMark(at: $0.at, kind: "action", note: dm("\($0.title): \(format(($0.freeAfter ?? $0.freeBefore) - $0.freeBefore, signed: true)) freier Platz"))
+            }
+            board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps, gapDetails: lines.details,
+                                    marks: shown.sorted { $0.at < $1.at }, incidents: found.filter { $0.to >= from })
+            if let picked = board.selection {
+                let margin = max(900, (picked[1] - picked[0]) * 3 / 2)
+                let start = picked[0] - margin
+                let end = min(now, picked[1] + margin)
+                let fine = series(pulses, from: start, to: end)
+                board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, gapDetails: fine.details, marks: [], incidents: [])
+            } else {
+                board.zoom = nil
+            }
+            board.freshness = freshness(archive: archive, pulses: pulses, now: now, events: watcher.running)
         }
-        shown += board.actions.filter { $0.at >= from && $0.freeAfter != nil }.map {
-            TimelineMark(at: $0.at, kind: "action", note: dm("\($0.title): \(format(($0.freeAfter ?? $0.freeBefore) - $0.freeBefore, signed: true)) freier Platz"))
-        }
-        board.history = History(from: from, to: now, points: lines.points, gaps: lines.gaps, gapDetails: lines.details,
-                                marks: shown.sorted { $0.at < $1.at }, incidents: found.filter { $0.to >= from })
-        if let picked = board.selection {
-            let margin = max(900, (picked[1] - picked[0]) * 3 / 2)
-            let start = picked[0] - margin
-            let end = min(now, picked[1] + margin)
-            let fine = series(pulses, from: start, to: end)
-            board.zoom = History(from: start, to: end, points: fine.points, gaps: fine.gaps, gapDetails: fine.details, marks: [], incidents: [])
-        } else {
-            board.zoom = nil
-        }
-        board.freshness = freshness(archive: archive, pulses: pulses, now: now, events: watcher.running)
         schedulePanel()
         incidentCount = found.count
-        recordRevision()
+        let files = ["\(scan?.at ?? 0).scan","empfehlungen.lzfse","nachmessungen.lzfse","massnahmen.json","einstellungen.json"].map { name -> String in
+            var st = stat()
+            guard lstat(archive.folder.appendingPathComponent(name).path,&st) == 0 else { return "-" }
+            return "\(st.st_ino).\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
+        }
+        let options = board.cleanup?.options.map { $0.path + ":" + String($0.recentDeletes) } ?? []
+        recordRevision(digest(files + [revision, String(board.target), resultRevision,
+            String(board.protection.policyRevision), String(board.protection.unreadable)] + options))
         let copy = board
         board.message = nil
         DispatchQueue.main.async { self.update(copy) }

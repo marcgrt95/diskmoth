@@ -8,7 +8,7 @@ import Foundation
 struct HookObjects: Codable {
     struct Reference: Codable {
         let sample, sha256: String
-        func load(_ db: AgentStore) throws -> [TraceObject] {
+        func load(_ db: AgentStore) throws -> ([TraceObject],Data) {
             let folder = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
             guard sample.utf8.count == 55, sample.range(of:"^[0-9]{22}-[0-9a-f]{32}$",options:.regularExpression) != nil,
                   Archive.physical(folder) == folder.path else { throw AgentError.invalid }
@@ -21,23 +21,41 @@ struct HookObjects: Codable {
             guard fd >= 0 else { throw errno == ENOENT || errno == ELOOP ? AgentError.invalid : AgentError.store }
             defer { close(fd) }
             guard fstat(fd,&st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1,
-                  st.st_uid == getuid(), st.st_mode & 0o777 == 0o600, (1...524288).contains(st.st_size),
-                  let data = try FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:524289),
+                  st.st_uid == getuid(), st.st_mode & 0o777 == 0o600, (1...1048576).contains(st.st_size),
+                  let data = try FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:1048577),
                   data.count == st.st_size, digestHex(SHA256.hash(data:data)) == sha256 else { throw AgentError.invalid }
             guard let value = try? JSONDecoder().decode(HookObjects.self,from:data),
-                  value.reference == nil, !value.wrappedValue.isEmpty, value.wrappedValue.count <= 8192 else { throw AgentError.invalid }
-            return value.wrappedValue
+                  value.reference == nil, !value.wrappedValue.isEmpty, value.wrappedValue.count <= 16384 else { throw AgentError.invalid }
+            return (value.wrappedValue,data)
         }
     }
     private(set) var reference: Reference?
     let wrappedValue: [TraceObject]
     init(wrappedValue: [TraceObject]) { self.wrappedValue = wrappedValue }
 
+    private struct Field: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+    }
+    private static func requireKeys(_ decoder: Decoder, _ keys: Set<String>) throws {
+        let actual = try decoder.container(keyedBy:Field.self).allKeys
+        guard Set(actual.map(\.stringValue)) == keys else { throw AgentError.invalid }
+    }
     private struct Packed: Decodable {
         let version, count, length: Int
         let ids, fields, checksum: Data
     }
     private struct Columns: Decodable {
+        private enum CodingKeys: String, CodingKey { case paths, blocks, flags }
+        init(from decoder: Decoder) throws {
+            try HookObjects.requireKeys(decoder,["paths","blocks","flags"])
+            let values = try decoder.container(keyedBy:CodingKeys.self)
+            paths = try values.decode([String].self,forKey:.paths)
+            blocks = try values.decode([Int64].self,forKey:.blocks)
+            flags = try values.decode([UInt8].self,forKey:.flags)
+        }
         let paths: [String]
         let blocks: [Int64]
         let flags: [UInt8]
@@ -54,9 +72,10 @@ struct HookObjects: Codable {
             wrappedValue = []
             return
         }
+        try Self.requireKeys(decoder,["version","count","length","ids","fields","checksum"])
         let p = try container.decode(Packed.self)
-        guard p.version == 1, (1...8192).contains(p.count), p.ids.count == 24*p.count,
-              (1...1048576).contains(p.length), !p.fields.isEmpty else { throw AgentError.invalid }
+        guard p.version == 1, (1...16384).contains(p.count), p.ids.count == 24*p.count,
+              (1...2097152).contains(p.length), !p.fields.isEmpty else { throw AgentError.invalid }
         let raw = try Self.inflate(p.fields,length:p.length)
         var hash = SHA256()
         hash.update(data:p.ids)
