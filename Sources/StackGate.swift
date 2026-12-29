@@ -71,13 +71,15 @@ struct StackGate {
     }
 
     // Only the project report may discount a stale root. A report cannot create a stack unit.
+    var projectGap: Bool { protection.hookGap == true }
+
     func projectHold(_ path: String,_ seal: StackSeal,proof: String) -> Hold? {
         evaluate(path,seal,changed:seal.changed,born:nil,projectProof:proof)
     }
 
     private func evaluate(_ path: String,_ seal: StackSeal?,changed: Int,born: Int?,projectProof: String?) -> Hold? {
         if let code = Self.outside(path) { return Hold(code:code) }
-        guard !protection.unreadable else { return Hold(code:"policy_unreadable") }
+        guard !protection.unreadable || (projectProof != nil && projectGap) else { return Hold(code:"policy_unreadable") }
         // A copy or an unpacked archive keeps old dates. Only the last change of the item itself is honest.
         let changed = max(changed,Self.touched(path))
         let own = folded(path), project = ProjectRoot(path)

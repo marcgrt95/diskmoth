@@ -178,13 +178,13 @@ struct HookDelivery: Codable {
         return try process("attach")
     }
 
-    static func queue(_ db: AgentStore) throws -> [HookDelivery] {
+    static func queue(_ db: AgentStore, readingGap: Bool = false) throws -> [HookDelivery] {
         let dir = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
         var info = stat()
         if lstat(dir.path,&info) != 0 && errno == ENOENT { return [] }
         guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o777 == 0o700 else { throw AgentError.store }
         let files = try FileManager.default.contentsOfDirectory(atPath:dir.path)
-        guard !files.contains("overflow"), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
+        guard readingGap || !files.contains("overflow"), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
         var events = [HookDelivery]()
         for name in files where name.hasSuffix(".json") {
             let fd = open(dir.appendingPathComponent(name).path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
@@ -265,6 +265,14 @@ struct HookDelivery: Codable {
         }
     }
 
+    static func gapTime(_ folder: URL) -> Int? {
+        var info = stat()
+        let marker = folder.appendingPathComponent("hooks-v3/overflow")
+        guard lstat(marker.path,&info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == getuid(), info.st_nlink == 1 else { return nil }
+        return info.st_mtimespec.tv_sec
+    }
+
     // Only the monitor can close a gap. Keep a newer gap if it appeared during the scan.
     static func reconcile(_ db: AgentStore, scannedFrom: Int) {
         let dir = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
@@ -281,8 +289,8 @@ struct HookDelivery: Codable {
         _ = unlinkat(fd,"overflow",0)
     }
 
-    static func queueLocks(_ db: AgentStore) throws -> [SessionLock] {
-        try queue(db).compactMap { e in
+    static func queueLocks(_ db: AgentStore, readingGap: Bool = false) throws -> [SessionLock] {
+        try queue(db,readingGap:readingGap).compactMap { e in
             guard e.phase != "end", e.task != "read" else { return nil }
             guard validAgentPath(e.root), !e.ambiguous else { throw AgentError.store }
             return SessionLock(path:e.root,code:"session_uncertain",id:e.eventID)

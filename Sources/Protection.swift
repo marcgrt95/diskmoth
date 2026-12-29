@@ -79,11 +79,17 @@ extension AgentStore {
 struct Protection: Codable {
     var paths: [String] = []
     var unreadable = false
+    var hookGap: Bool?
+    var blockedMessage: String {
+        hookGap == true
+            ? dm("DiskMoth fehlen Sitzungsmeldungen. Bis zum vollständigen Abgleich bleiben Löschungen gesperrt.")
+            : dm("Die Liste „Behalten“ ist nicht lesbar. Löschungen bleiben gesperrt.")
+    }
     var preferences: [Preference] = []
     var policyRevision = 0
     var locks: [SessionLock]? = nil { didSet { lookup = locks.map { RuleIndex(locks:$0) } } }
     private(set) var lookup: RuleIndex? = nil
-    private enum CodingKeys: String, CodingKey { case paths, unreadable, preferences, policyRevision, locks }
+    private enum CodingKeys: String, CodingKey { case paths, unreadable, hookGap, preferences, policyRevision, locks }
 
     func matchingLock(_ path: String) -> SessionLock? {
         if let lookup { return lookup.match(path) }
@@ -114,9 +120,15 @@ struct Protection: Codable {
         do {
             let db = try AgentStore(folder)
             result.policyRevision = try db.revision()
-            result.locks = try SessionGuard.locks(db,now:now,forecastOnly:forecastOnly)
+            let gap = HookDelivery.gapTime(folder) != nil
+            result.locks = try SessionGuard.locks(db,now:now,forecastOnly:forecastOnly,readingGap:gap)
             result.preferences = try db.preferences().filter { ($0.until ?? Int.max) > now }
             if try db.revision() != result.policyRevision { result.unreadable = true }
+            // Only a fully loaded policy may support advisory analysis during a gap.
+            if gap && !result.unreadable {
+                result.hookGap = true
+                result.unreadable = true
+            }
         } catch let error as AgentError where error.code == "notInitialized" {
             return result
         } catch { result.unreadable = true }
@@ -144,7 +156,7 @@ struct Protection: Codable {
     }
 
     func reason(for path: String) -> String? {
-        if unreadable { return dm("Die Liste „Behalten“ ist nicht lesbar. Löschungen bleiben gesperrt.") }
+        if unreadable { return blockedMessage }
         if let match = paths.first(where: { overlaps(path, $0) }) {
             return dm("Steht auf deiner Liste „Behalten“ · ") + match
         }
@@ -153,7 +165,7 @@ struct Protection: Codable {
 
     func decision(_ path: String, kind: String, eligible: Bool) -> PolicyDecision {
         if unreadable || paths.contains(where: { overlaps(path,$0) }) || protectedMaterial(path) {
-            return PolicyDecision(verdict: "protected", reasonCodes: [unreadable ? "policy_unreadable" : "keep"])
+            return PolicyDecision(verdict: "protected", reasonCodes: [hookGap == true ? "hook_gap" : unreadable ? "policy_unreadable" : "keep"])
         }
         let matches = preferences.filter { $0.matches(path, kind) }
         if let keep = matches.first(where: { $0.effect == "keep" }) {
