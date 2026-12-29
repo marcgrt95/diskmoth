@@ -79,7 +79,7 @@ struct StackGate {
 
     private func evaluate(_ path: String,_ seal: StackSeal?,changed: Int,born: Int?,projectProof: String?) -> Hold? {
         if let code = Self.outside(path) { return Hold(code:code) }
-        guard !protection.unreadable || (projectProof != nil && projectGap) else { return Hold(code:"policy_unreadable") }
+        guard !protection.unreadable else { return Hold(code:"policy_unreadable") }
         // A copy or an unpacked archive keeps old dates. Only the last change of the item itself is honest.
         let changed = max(changed,Self.touched(path))
         let own = folded(path), project = ProjectRoot(path)

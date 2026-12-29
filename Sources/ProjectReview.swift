@@ -79,11 +79,10 @@ struct ProjectReview: Codable {
     /// Inspect only explicitly requested review trees. No background hashing.
     static func inspect(_ path: String, view: StorageView, deadline: Date,
                         cancelled: @escaping () -> Bool) -> ProjectReview? {
-        guard let root = place(path), let scan = view.scan, let db = view.database, !view.protection.unreadable || view.protection.hookGap == true,
+        guard let root = place(path), let scan = view.scan, let db = view.database, !view.protection.unreadable,
               var gate = try? StackGate(view,db:db) else { return nil }
         var result = ProjectReview(), todo = [(path,0)], apps = [String](), exports = [String]()
         result.hookGap = view.protection.hookGap == true || gate.projectGap
-        if result.hookGap { result.next = "await_hook_reconciliation" }
         let fm = FileManager.default
         var left = 12000, receiptBudget = 256
         func stop() -> Bool { cancelled() || Date() >= deadline }
@@ -168,7 +167,7 @@ struct ProjectReview: Codable {
         func record(_ file: String,_ proof: String,_ seal: StackSeal,_ own: Int64?,_ witness: String?) {
             guard !stop(), !marked(file), let current = try? StackSeal.read(file,deadline:deadline,cancelled:cancelled),
                   current.seal == seal.seal else { result.partial = true; return }
-            let hold = result.hookGap ? "hook_gap" : view.protection.unresolvedKindRule(file) ? "policy_unresolved" :
+            let hold = view.protection.unresolvedKindRule(file) ? "policy_unresolved" :
                 gate.projectHold(file,current,proof:proof)?.code
             if hold == nil { result.scopedSessions = max(result.scopedSessions,
                 (view.protection.locks ?? []).filter { $0.code == "session_uncertain" && $0.covers(file) }.count) }
@@ -195,7 +194,7 @@ struct ProjectReview: Codable {
         // A claim or a new task may have arrived while hashing.
         guard !groups.isEmpty else { return result }
         guard !stop(), let current = try? StackGate(view,db:db) else { result.partial = true; return result }
-        if current.projectGap { result.hookGap = true; result.next = "await_hook_reconciliation" }
+        if current.projectGap { result.hookGap = true }
         gate = current
         gate.observe(groups.values.flatMap { $0.map { $0.0 } })
         for group in groups.values where group.count > 1 {

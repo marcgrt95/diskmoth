@@ -100,6 +100,7 @@ struct Protection: Codable {
     // Plans still bind all IDs, lock states and live generations in planDigest.
     var coverageKey: String {
         var policy = self
+        policy.hookGap = nil
         policy.locks = nil
         let paths = Set((locks ?? []).map { lock in
             let mixed = lock.code == "mixed_parent"
@@ -111,6 +112,7 @@ struct Protection: Codable {
 
     func planDigest(for paths: [String]) throws -> String {
         var scoped = self
+        scoped.hookGap = nil
         scoped.locks = (locks ?? []).filter { lock in paths.contains(where:lock.covers) }
         return digest([try encoded(scoped)])
     }
@@ -120,15 +122,12 @@ struct Protection: Codable {
         do {
             let db = try AgentStore(folder)
             result.policyRevision = try db.revision()
-            let gap = HookDelivery.gapTime(folder) != nil
-            result.locks = try SessionGuard.locks(db,now:now,forecastOnly:forecastOnly,readingGap:gap)
+            var gap = false
+            result.locks = try SessionGuard.locks(db,now:now,forecastOnly:forecastOnly,onGap:{ gap = true })
             result.preferences = try db.preferences().filter { ($0.until ?? Int.max) > now }
             if try db.revision() != result.policyRevision { result.unreadable = true }
-            // Only a fully loaded policy may support advisory analysis during a gap.
-            if gap && !result.unreadable {
-                result.hookGap = true
-                result.unreadable = true
-            }
+            // Delivery completeness is telemetry, never a user preference or session lock.
+            if gap && !result.unreadable { result.hookGap = true }
         } catch let error as AgentError where error.code == "notInitialized" {
             return result
         } catch { result.unreadable = true }
@@ -165,7 +164,7 @@ struct Protection: Codable {
 
     func decision(_ path: String, kind: String, eligible: Bool) -> PolicyDecision {
         if unreadable || paths.contains(where: { overlaps(path,$0) }) || protectedMaterial(path) {
-            return PolicyDecision(verdict: "protected", reasonCodes: [hookGap == true ? "hook_gap" : unreadable ? "policy_unreadable" : "keep"])
+            return PolicyDecision(verdict: "protected", reasonCodes: [unreadable ? "policy_unreadable" : "keep"])
         }
         let matches = preferences.filter { $0.matches(path, kind) }
         if let keep = matches.first(where: { $0.effect == "keep" }) {

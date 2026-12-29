@@ -227,6 +227,6 @@ Use `agent check --path "$PWD/review/lab" --compare --json` on one project direc
 In the owning session, register each new synthetic TIFF using `kind=review-evidence`, `purpose=synthetic-tiff-v1` and `retain=until-finish`. Only a successful session and the same file generation qualify. A raster log alone calls for owner review. Neither a declaration nor an advisory finding grants deletion permission.
 
 
-Bei fehlenden Hook-Meldungen zeigt der explizite Projektvergleich weiter Befunde mit `hookGap: true`. `hook_gap` sperrt die Freigabe bis zum vollständigen Scan nach der Lücke und einer leeren Warteschlange. Eine beschädigte Schutzliste blockiert weiterhin auch den Vergleich.
+Bei fehlenden Hook-Meldungen zeigt der explizite Projektvergleich weiter Befunde mit `hookGap: true`. `hook_gap` warnt vor fehlenden Meldungen. Bekannte Aufgaben schützen ihre Pfade. Andere Vorschläge bleiben prüfbar. Eine beschädigte Schutzliste blockiert weiterhin auch den Vergleich.
 
-If hook events are missing, explicit project comparisons still report findings with `hookGap: true`. Deletion stays blocked until a full scan after the gap and an empty queue. Invalid protection data still blocks comparison.
+If hook events are missing, explicit project comparisons still report findings with `hookGap: true`. The warning does not block unrelated checks. Known tasks still protect their paths. Invalid protection data still blocks comparison.

@@ -40,7 +40,9 @@ struct SessionGuard {
         return String(usage.ri_proc_start_abstime)
     }
 
-    static func locks(_ db: AgentStore, now: Int, forecastOnly: Bool = false, readingGap: Bool = false) throws -> [SessionLock] {
+    static func locks(_ db: AgentStore, now: Int, forecastOnly: Bool = false, onGap: () -> Void = {}) throws -> [SessionLock] {
+        // A worker commits the session before unlinking the envelope. Read in that order.
+        let pending = try HookDelivery.queueLocks(db,onGap:onGap)
         let sql = """
             SELECT s.id,t.canonicalPath,s.heartbeatAt,s.state,s.endedAt,s.recheckAt,t.device,t.inode
             FROM sessions s LEFT JOIN session_roots t ON t.sessionID=s.id
@@ -54,7 +56,7 @@ struct SessionGuard {
             return SessionLock(path:row[1],code:row[4].isEmpty ? (uncertain ? "session_uncertain":"session_active") : "cooldown",id:row[0],
                                movedDevice:moved ? device:nil,movedInode:moved ? row[7]:nil)
         }
-        result += try HookDelivery.queueLocks(db,readingGap:readingGap)
+        result += pending
         let held = try db.rows("""
             SELECT id,canonicalPath,reviewState FROM artifacts
             WHERE reviewState='pending' OR retain IN ('keep','unknown')

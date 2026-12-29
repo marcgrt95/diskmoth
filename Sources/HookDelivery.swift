@@ -178,13 +178,13 @@ struct HookDelivery: Codable {
         return try process("attach")
     }
 
-    static func queue(_ db: AgentStore, readingGap: Bool = false) throws -> [HookDelivery] {
+    static func queue(_ db: AgentStore) throws -> [HookDelivery] {
         let dir = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
         var info = stat()
         if lstat(dir.path,&info) != 0 && errno == ENOENT { return [] }
         guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o777 == 0o700 else { throw AgentError.store }
         let files = try FileManager.default.contentsOfDirectory(atPath:dir.path)
-        guard readingGap || !files.contains("overflow"), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
+        guard !files.contains("overflow"), files.filter({ $0.hasSuffix(".json") }).count <= 4096 else { throw AgentError.store }
         var events = [HookDelivery]()
         for name in files where name.hasSuffix(".json") {
             let fd = open(dir.appendingPathComponent(name).path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
@@ -289,12 +289,38 @@ struct HookDelivery: Codable {
         _ = unlinkat(fd,"overflow",0)
     }
 
-    static func queueLocks(_ db: AgentStore, readingGap: Bool = false) throws -> [SessionLock] {
-        try queue(db,readingGap:readingGap).compactMap { e in
-            guard e.phase != "end", e.task != "read" else { return nil }
-            guard validAgentPath(e.root), !e.ambiguous else { throw AgentError.store }
-            return SessionLock(path:e.root,code:"session_uncertain",id:e.eventID)
+    // Read only the routing fields. A damaged observation is not a damaged keep list.
+    // The health report still decodes the complete payload and reports transport faults.
+    static func queueLocks(_ db: AgentStore, onGap: () -> Void = {}) throws -> [SessionLock] {
+        struct Route: Decodable {
+            let root: String
+            let eventID, phase, task: String?
+            let ambiguous: Bool?
         }
+        let dir = db.directory.deletingLastPathComponent().appendingPathComponent("hooks-v3")
+        let fd = open(dir.path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW)
+        guard fd >= 0 else { if errno != ENOENT { onGap() }; return [] }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd,&st) == 0, st.st_uid == getuid(), st.st_mode & 0o777 == 0o700,
+              let names = try? FileManager.default.contentsOfDirectory(atPath:dir.path) else { onGap(); return [] }
+        let files = names.filter { $0.hasSuffix(".json") }
+        if files.count > 4096 || names.contains("overflow") { onGap() }
+        var locks = [SessionLock]()
+        for name in files {
+            let file = openat(fd,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK)
+            guard file >= 0 else { onGap(); continue }
+            defer { close(file) }
+            guard fstat(file,&st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1,
+                  st.st_uid == getuid(), st.st_mode & 0o777 == 0o600, st.st_size <= 65000,
+                  let bytes = try? FileHandle(fileDescriptor:file,closeOnDealloc:false).read(upToCount:65001),
+                  bytes.count == st.st_size, let row = try? JSONDecoder().decode(Route.self,from:bytes),
+                  validAgentPath(row.root) else { onGap(); continue }
+            if row.eventID == nil || row.phase == nil || row.task == nil || row.ambiguous != false { onGap() }
+            if row.phase == "end" || row.task == "read" { continue }
+            locks.append(SessionLock(path:row.root,code:"session_uncertain",id:row.eventID ?? name))
+        }
+        return locks
     }
 }
 
