@@ -5,6 +5,15 @@ struct HealthTests {
     static func main() throws {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
+        let schedule54 = RootSchedule()
+        let missed54 = RunMeasurement.Value(state:"partial",bytes:nil,identity:nil)
+        schedule54.record(["a":missed54],at:100)
+        precondition(!schedule54.due("a",at:109) && schedule54.due("b",at:101))
+        precondition(schedule54.due("a",at:110) && schedule54.due("a",at:99))
+        schedule54.record(["a":missed54],at:110)
+        precondition(!schedule54.due("a",at:129) && schedule54.due("a",at:130))
+        schedule54.record(["a":RunMeasurement.Value(state:"measured",bytes:0,identity:"test")],at:130)
+        precondition(schedule54.due("a",at:131))
         let archive = try Archive(folder)
         try timelineBatches(Archive(folder.appendingPathComponent("batches")))
         // Missed timers must not cause a simultaneous burst. A manual
@@ -59,6 +68,13 @@ struct HealthTests {
         let warming = BackgroundReads(start:100)
         precondition(warming.rate(at:100) == 2 && warming.rate(at:120) == 2 && warming.rate(at:145) == 4)
         precondition(warming.reserve(1<<20,now:100) == 0 && warming.reserve(1<<20,now:100) == 0.5)
+        let sharedLimit = BackgroundReads(start:0)
+        sharedLimit.setHidden(true)
+        precondition(sharedLimit.reserve(1 << 20,now:150) == 0)
+        precondition(sharedLimit.reserve(1 << 20,now:150) == 2)
+        sharedLimit.setHidden(false)
+        precondition(sharedLimit.reserve(1 << 20,now:154) == 0)
+        precondition(sharedLimit.reserve(1 << 20,now:154) == 0.25)
         try backgroundReads()
         try rules(archive)
         try diskAccess(archive)

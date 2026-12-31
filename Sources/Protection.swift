@@ -82,7 +82,7 @@ struct Protection: Codable {
     var hookGap: Bool?
     var blockedMessage: String {
         hookGap == true
-            ? dm("DiskMoth fehlen Sitzungsmeldungen. Bis zum vollständigen Abgleich bleiben Löschungen gesperrt.")
+            ? dm("DiskMoth fehlen Sitzungsmeldungen. Der Löschdialog bleibt geschlossen. Eigene Ausgaben kannst du jetzt nach den Projektregeln prüfen.")
             : dm("Die Liste „Behalten“ ist nicht lesbar. Löschungen bleiben gesperrt.")
     }
     var preferences: [Preference] = []

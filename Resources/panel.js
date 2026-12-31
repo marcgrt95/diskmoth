@@ -2509,7 +2509,12 @@ function residuePanel() {
   if (mixed) matches.sort((a,b)=>size(b)-size(a));
   const sum = matches.reduce((n,r)=>n+size(r),0);
   const title = {review:translateUI("Prüfen"),protected:translateUI("Geschützt"),selection:translateUI("In der Auswahl"),recent:translateUI("Kürzlich geändert")};
+  const priorities = board.priorities;
+  const shortlist = priorities?.items?.length && !project && !kind && mode==='7' ?
+    `<div class="res-priorities"><h3>${esc(priorities.title)}</h3><p class="hint">${esc(priorities.note)}</p>
+      ${priorities.items.map(item=>`<details class="res-row"><summary><span class="res-name"><b>${esc(item.project)}</b> · ${esc(kinds[item.kind]?.[0] ?? item.kind)}<span class="path">${esc(item.path)}</span></span><strong>${fmt(item.allocatedBytes)}</strong></summary><p class="hint">${esc(item.next)}</p></details>`).join('')}</div>` : '';
   return `<section class="card residue">
+    ${shortlist}
     <div class="goal-top"><div><span class="label">${translateUI("Projektbestand · {0}", (stamp(summary.scanAt)))}</span></div><div class="res-total"><strong>${fmt(sum)}</strong><small> ${translateUI("belegt · Gruppen · {0}", (matches.length))}</small></div></div>
     <p class="hint">${translateUI("Jede Datei zählt hier einmal. Sie kann auch unter den Maßnahmen auftauchen. Das Alter allein sagt nichts darüber aus, ob du sie löschen kannst.")}</p>
     ${mode==='videos'?`<p class="hint">${translateUI("Nur erkannte Videos in Projektgruppen. Private Unterordner und Mediatheken sind ausgenommen. Dateizahl und Alter in der Zeile gelten für die gesamte Gruppe.")}</p>`:''}
@@ -2519,7 +2524,7 @@ function residuePanel() {
     ${Number.isInteger(summary.traced)?`<p class="hint res-scope">${translateUI("Alle Gruppen · {0} direkt einem Lauf zugeordnet · {1} zum Schreiben geöffnet · {2} zeitgleich mit Aufgaben · {3} mit Verweisen, Hardlinks oder mehreren Meldungen · {4} mit offener Herkunft", (summary.traced), (summary.sampled ?? 0), (summary.concurrent ?? 0), (summary.shared), (summary.unknown))}</p>`:''}
     ${gitHint(summary.gitProgress)}
     ${(summary.otherLimits ?? summary.inspectionLimited)?`<p class="hint">${translateUI("Angaben zur Herkunft oder zu Verknüpfungen fehlen teilweise.")}</p>`:''}
-    ${!summary.evidenceAt ? `<p class="hint">${translateUI("Aktivität noch ungeprüft. Bis zur Prüfung bleiben die Gruppen geschützt.")}</p>` : ''}
+    ${!summary.evidenceAt ? `<p class="hint">${translateUI("Aus dem Inventar geht nicht hervor, ob die Datei noch genutzt wird. DiskMoth bietet keinen Löschdialog an. Du kannst die Nutzung jetzt im Projekt prüfen.")}</p>` : ''}
     ${summary.incomplete ? `<p class="hint">${translateUI("Lücken im Vollscan · {0}{1}{2}.", (summary.coverageGaps), (Number.isInteger(summary.inventoryGaps)?` ${translateUI("· davon")} `+summary.inventoryGaps+` ${translateUI("in bekannten Projekt- und Werkzeugordnern")}`:''), (summary.omittedFiles?` ${translateUI("· Weitere Dateien ·")} `+summary.omittedFiles+` ${translateUI("mit")} `+fmt(summary.omittedBytes)+` ${translateUI("ohne Einzelgruppe")}`:''))}</p>` : ''}
     ${mixed?`<p class="hint">${translateUI("Die Summe enthält nur Dateien, die mindestens 30 Tage alt sind.")}</p>`:''}
     ${matches.slice(0,residueFilter.limit).map(row=>{

@@ -103,20 +103,25 @@ extension AgentStore {
             WHERE r.endedAt IS NULL AND s.state='active' AND r.sampledAt<=?
             AND s.heartbeatAt>=? ORDER BY r.sampledAt LIMIT 32
             """,[String(at-5),String(at-300)])
-        for row in ids { try sample(row[0],free:free,at:at,written:nil,minimumGap:5) }
+        guard !ids.isEmpty else { return }
+        try transaction {
+            for row in ids { try updateSample(row[0],free:free,at:at,written:nil,minimumGap:5) }
+        }
     }
 
     func sample(_ run: String, free: Int64?, at: Int, written: UInt64?, minimumGap: Int = 0) throws {
-        try transaction {
-            var values = try samples(run)
-            if minimumGap > 0 && at-values.last < minimumGap { return }
-            values.add(free,at:at)
-            try self.run("""
-                UPDATE runs SET freeMinimum=?,sampleCount=?,maxGap=?,sampledAt=?,ioBytes=coalesce(?,ioBytes)
-                WHERE id=? AND endedAt IS NULL
-                """,[values.minimum.map(String.init),String(values.count),String(values.maxGap),String(values.last),
-                     written.map(String.init),run])
-        }
+        try transaction { try updateSample(run,free:free,at:at,written:written,minimumGap:minimumGap) }
+    }
+
+    private func updateSample(_ run: String, free: Int64?, at: Int, written: UInt64?, minimumGap: Int) throws {
+        var values = try samples(run)
+        if minimumGap > 0 && at-values.last < minimumGap { return }
+        values.add(free,at:at)
+        try self.run("""
+            UPDATE runs SET freeMinimum=?,sampleCount=?,maxGap=?,sampledAt=?,ioBytes=coalesce(?,ioBytes)
+            WHERE id=? AND endedAt IS NULL
+            """,[values.minimum.map(String.init),String(values.count),String(values.maxGap),String(values.last),
+                 written.map(String.init),run])
     }
 }
 

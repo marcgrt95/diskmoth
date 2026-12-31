@@ -101,6 +101,9 @@ extension StorageService {
             data["items"] = rows.map { ["candidateId":$0.id,"path":$0.path,"kind":$0.kind,
                 "privateBytes":nullable($0.option.privateBytes),"retainedEstimate":nullable($0.option.retainedEstimate)] as JSONObject }
         }
+        if !quality, let residues {
+            data["priorities"] = try jsonValue(ProjectPriorities(report:residues,policy:v.protection,db:v.database,scan:v.scan))
+        }
         return AgentResponse(data,warnings:audit.findings.prefix(3).map(\.code))
     }
 }

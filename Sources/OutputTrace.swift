@@ -22,13 +22,27 @@ struct TraceObject: Codable {
 }
 
 extension AgentStore {
+    // Missing starts and partial samples cannot rule out a second writer.
+    // Include old databases trimmed by maintenance without a schema migration.
+    func sampledWindow(from: String, to: String) throws -> Bool {
+        try scalar("""
+            SELECT 1 FROM run_steps s WHERE s.endedAt>=CAST(? AS INTEGER)
+              AND coalesce(s.startedAt,s.endedAt)<=CAST(? AS INTEGER)
+              AND s.basis='hook' AND EXISTS (
+                SELECT 1 FROM output_traces t WHERE t.stepID=s.stepID
+                  AND t.change='firstObserved' AND t.evidence='observed' LIMIT 1 OFFSET 31)
+            LIMIT 1
+            """,[from,to]) != nil
+    }
+
     func recordStep(_ e: HookDelivery, objects: [TraceObject], packet: Data? = nil, run id: String, late: Bool) throws {
         guard let tool = e.toolKey else { throw AgentError.invalid }
         let step = digest([id,tool]), at = String(e.occurredAt)
         let opening = e.phase == "step_begin"
-        let old = try rows("SELECT startedAt,endedAt,coverage FROM run_steps WHERE stepID=?",[step]).first
+        let old = try rows("SELECT startedAt,endedAt,coverage,task FROM run_steps WHERE stepID=?",[step]).first
         if old?[1].isEmpty == false || opening && old != nil { return }
         var unknown = late || e.partial || (old == nil && !opening) || old?[2] == "baseline_missing"
+        if let old, (old[3] == "read") != (e.task == "read") { unknown = true }
         let initial = unknown ? "baseline_missing":"missing_end"
         try run("""
             INSERT OR IGNORE INTO run_steps(stepID,runID,toolKey,task,variant,platform,configuration,basis,startedAt,coverage,updatedAt)
@@ -38,8 +52,11 @@ extension AgentStore {
         // A wide, authenticated sample already contains all identities, sizes and
         // paths. Keep one immutable packet instead of inserting and deleting
         // thousands of indexed rows. Both operations share the receipt transaction.
-        if opening, !unknown, objects.count >= 2000, let packet,
-           let body = String(data:packet,encoding:.utf8), body.utf8.count == packet.count {
+        // Inline events used to dirty thousands of SQLite index pages twice.
+        // Persist only one authenticated baseline, including an absent focused target.
+        if opening && ((packet != nil && objects.count >= 2000) || e.focus != nil || (e.receiver == 54 && !objects.isEmpty) || (e.receiver == 53 && objects.count >= 32)) {
+            let body = try packet.map { String(decoding:$0,as:UTF8.self) } ?? encoded(objects)
+            guard body.utf8.count <= 1048576 else { throw AgentError.invalid }
             // Packed paths are already checked for uniqueness by HookObjects.
             try run("""
                 CREATE TABLE IF NOT EXISTS hook_baselines(
@@ -49,7 +66,11 @@ extension AgentStore {
             // A previous binary (or a missing packet) must not treat a
             // pre-existing file as newly created. Only verified packets lift this.
             try run("UPDATE run_steps SET coverage='baseline_missing' WHERE stepID=?",[step])
-            try run("INSERT INTO hook_baselines VALUES(?,?,?)",[step,digest([step,e.root,body]),body])
+            // Bind the missing-baseline flag to the receipt. Older readers
+            // reject this checksum and conservatively retain missing coverage.
+            let parts = [step,e.root,body] + (e.focus.map { ["focus",$0] } ?? [])
+            let checksum = digest(unknown ? ["partial"] + parts : parts)
+            try run("INSERT INTO hook_baselines VALUES(?,?,?)",[step,checksum,body])
             return
         }
         let prior: [[String]]
@@ -57,22 +78,25 @@ extension AgentStore {
             prior = []
         } else if try scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_baselines'") != nil,
                   let row = try rows("SELECT checksum,packet FROM hook_baselines WHERE stepID=?",[step]).first {
-            if row[1].utf8.count <= 1048576, digest([step,e.root,row[1]]) == row[0],
+            let parts = [step,e.root,row[1]] + (e.focus.map { ["focus",$0] } ?? [])
+            let partial = row[1].utf8.count <= 1048576 && digest(["partial"] + parts) == row[0]
+            if row[1].utf8.count <= 1048576, partial || digest(parts) == row[0],
                let saved = try? JSONDecoder().decode(HookObjects.self,from:Data(row[1].utf8)),
-               saved.reference == nil, (2000...16384).contains(saved.wrappedValue.count),
+               saved.reference == nil, saved.wrappedValue.count <= 16384,
                TraceObject.validBatch(saved.wrappedValue,e.root) {
                 prior = saved.wrappedValue.map { o in
                     [digest([archiveID,e.root + "/" + o.path]),o.object,o.generation,
                      o.stampOnly == true ? "" : String(o.bytes),o.path]
                 }
                 guard Set(prior.map { $0[0] }).count == prior.count else { throw AgentError.store }
-                unknown = late || e.partial || old == nil
+                unknown = partial || late || e.partial || old == nil || ((old?[3] == "read") != (e.task == "read"))
             } else {
                 unknown = true
                 prior = []
             }
             try run("DELETE FROM hook_baselines WHERE stepID=?",[step])
         } else {
+            if e.focus != nil { unknown = true }
             prior = try rows("SELECT pathKey,objectID,generation,beforeBytes,relativePath FROM output_traces WHERE stepID=?",[step])
         }
         var byPath = Dictionary(uniqueKeysWithValues:prior.map { ($0[0],$0) })
@@ -92,13 +116,18 @@ extension AgentStore {
                 INSERT INTO output_traces(stepID,pathKey,objectID,generation,rootKey,relativePath,beforeBytes,afterBytes,
                   relation,evidence,writerKey,firstAt,lastAt,conflict,change,updatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """
-        typealias Execute = ([String?]) throws -> [[String]]
-        func write(_ insertTrace: Execute, _ peersForPath: Execute) throws {
+        // Check every path for known peers. Keep incomplete coverage if
+        // a prior bounded sample may have dropped the matching path.
+        let comparable = !opening && (!objects.isEmpty || !prior.isEmpty)
+        let uncertainPeer = comparable ? try sampledWindow(from:start,to:at) : false
+        var examples = 0
+        func record(_ insert: ([String?]) throws -> [[String]],
+                    _ findPeers: ([String?]) throws -> [[String]]) throws {
             func trace(_ path: String, _ key: String, _ object: String, _ generation: String, _ before: String?,
                        _ after: String?, _ change: String, _ declared: Bool) throws {
-                let peers: [[String]] = opening ? [] : try peersForPath([key,step,at,at,start])
+                let peers: [[String]] = try findPeers([key,step,at,at,start])
                 let shared = !opening && !peers.isEmpty
-                let relation = shared ? "conflicting":unknown ? "unknown":declared ? "exact":"time_only"
+                let relation = shared ? "conflicting":(unknown || uncertainPeer) ? "unknown":declared ? "exact":"time_only"
                 if shared {
                     for peer in peers {
                         try run("UPDATE output_traces SET conflict='writers',relation='conflicting',revision=revision+1 WHERE stepID=? AND pathKey=?",[peer[0],key])
@@ -108,7 +137,11 @@ extension AgentStore {
                 conflict = conflict || shared
                 exact = exact || relation == "exact"
                 changed = true
-                _ = try insertTrace([step,key,object,generation,rootKey,path,before,after,relation,
+                if !opening && change == "firstObserved" && !declared {
+                    guard examples < 32 else { return }
+                    examples += 1
+                }
+                _ = try insert([step,key,object,generation,rootKey,path,before,after,relation,
                           declared ? "declared":"observed",tool,start,at,shared ? "writers":nil,change,at])
             }
             for (index,o) in objects.enumerated() {
@@ -121,19 +154,20 @@ extension AgentStore {
                 try trace(o.path,key,o.object,o.generation,before,opening || stampOnly ? nil:String(o.bytes),
                           !opening && stampOnly ? "directory_stamp":change,o.declared && !stampOnly)
             }
+            if opening { return }
             // A link may now occupy a previously sampled path. Never infer a
             // removal from that absence. Other observed files remain comparable.
-            if !opening && !unknown && (e.excludedLinks ?? 0) == 0 {
+            if !unknown && (e.excludedLinks ?? 0) == 0 {
                 for (_,r) in byPath where !r[3].isEmpty { try trace(r[4],r[0],r[1],r[2],r[3],"0","removed",false) }
             }
         }
         try withStatement(insertSQL) { insert in
-            if opening { try write(insert, { _ in [] }) }
-            else { try withStatement(peersSQL) { peers in try write(insert,peers) } }
+            if opening { try record(insert) { _ in [] } }
+            else { try withStatement(peersSQL) { try record(insert,$0) } }
         }
         if opening { return }
         let uncertainAbsence = (e.excludedLinks ?? 0) > 0 && byPath.values.contains { !$0[3].isEmpty }
-        let coverage = conflict ? "shared":unknown ? "baseline_missing":uncertainAbsence ? "partial":exact ? "exact":
+        let coverage = conflict ? "shared":unknown ? "baseline_missing":uncertainPeer ? "partial":uncertainAbsence ? "partial":exact ? "exact":
             !changed && e.task == "read" ? "no_output":"unknown"
         try run("UPDATE run_steps SET endedAt=?,outcome=?,coverage=?,updatedAt=?,revision=revision+1 WHERE stepID=?",
                 [at,e.outcome,coverage,at,step])

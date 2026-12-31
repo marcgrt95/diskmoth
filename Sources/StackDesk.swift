@@ -802,7 +802,8 @@ final class StackDesk {
     static func recheckDelay(_ duration: Double) -> Double {
         min(60,max(5,4*duration))
     }
-    func wake() {
+    private var nextHiddenPreview = 0.0
+    func wake(visible: Bool = true) {
         guard read({ if wakeQueued { return false }; wakeQueued = true; return true }) else { return }
         queue.async { [self] in
             flag { wakeQueued = false }
@@ -811,7 +812,9 @@ final class StackDesk {
             // Only idle-time previews back off. The approval clock above,
             // a new scan and explicit requests stay independent.
             let start = elapsed()
-            guard start >= nextRecheck else { return }
+            guard start >= nextRecheck, visible || start >= nextHiddenPreview else { return }
+            // Never delay an approved check above. Coalesce only speculative retries.
+            if !visible { nextHiddenPreview = start + 300 }
             recheck()
             let end = elapsed()
             nextRecheck = end + Self.recheckDelay(end-start)

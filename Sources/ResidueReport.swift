@@ -16,6 +16,7 @@ struct ResidueReport: Codable {
         let oldBytes30: Int64
         var trace: ProjectTrace?
         var videos: ResidueIndex.Videos?
+        var requiresPolicyCheck: Bool?
     }
 
     struct Summary: Codable {
@@ -168,11 +169,11 @@ struct ResidueReport: Codable {
             else if trace?.git == "tracked" { reason = "versioned" }
             else if trace?.temporary == true { reason = "copy" }
             else if protection.decision(path,kind:key.kind,eligible:true).verdict == "protected" { reason = "policy" }
+            else if part.linked { reason = "linked" }
             else if evidence == nil { reason = "unverified" }
             else if busy.contains(key.location.root) { reason = "activity" }
             else if since.contains(where:{ overlaps(path,$0) }) { reason = "changed" }
             else if blocked { reason = "policy" }
-            else if part.linked { reason = "linked" }
             else if age == nil { reason = "unknown_age" }
             else if listed { reason = "selected" }
             else if (age ?? 0) < 7 { reason = "new" }
@@ -197,7 +198,9 @@ struct ResidueReport: Codable {
             }
             result.append(Row(path:path,project:key.location.project,worktree:key.location.worktree,kind:key.kind,
                 allocatedBytes:part.bytes,files:part.files,newest:age == nil ? nil : part.newest,ageDays:age,
-                state:state,reason:reason,oldBytes30:part.oldBytes30,trace:trace,videos:part.videos))
+                state:state,reason:reason,oldBytes30:part.oldBytes30,trace:trace,videos:part.videos,
+                requiresPolicyCheck:reason == "policy" && !part.linked && !listed && age != nil &&
+                    !busy.contains(key.location.root) && !since.contains(where:{ overlaps(path,$0) }) ? true:nil))
         }
         let details = result.compactMap(\.trace)
         sessionStorage = index.supplements == ResidueIndex.supplementVersion ? storage : nil
@@ -346,5 +349,75 @@ extension StorageView {
         if report.summary.incomplete { warnings.append("partial_inventory") }
         if report.summary.evidenceAt == nil { warnings.append("activity_unverified") }
         return AgentResponse(response,warnings:warnings)
+    }
+}
+
+// A read-only route into project checks. No plan IDs or reclaim estimate.
+// The last inventory can be useful even when there is no session history.
+struct ProjectPriorities: Codable {
+    struct Option: Codable {
+        let project, path, kind, basis, next: String
+        let allocatedBytes: Int64
+        let ageDays: Int?
+        let activity: String
+    }
+    let scanAt: Int
+    let items: [Option]
+    let grantsDeletion: Bool
+    let note: String
+    let title: String
+
+    init(report: ResidueReport, policy: Protection, db: AgentStore?, scan: Scan?) {
+        scanAt = report.summary.scanAt
+        grantsDeletion = false
+        note = AgentScope.sizeNote
+        title = AgentScope.heading
+        var results = [Option]()
+        let declarations = (try? db?.projectHandoffs(through:report.summary.scanAt)) ?? []
+        let declared = Dictionary(declarations.map { ($0[0],$0) },uniquingKeysWith:{ _,_ in [] })
+        let kinds: Set<String> = ["godot","xcode","web","python","compiled","bundle","scratch","tool-cache","packages","review","tests"]
+        let ranked = report.rows.filter {
+            kinds.contains($0.kind) && $0.allocatedBytes > 0 &&
+            (["inspect","new","unverified"].contains($0.reason) || $0.requiresPolicyCheck == true) && $0.videos == nil &&
+            $0.trace?.matches("failed") != true && $0.trace?.changedAfterRun != true && $0.trace?.references == nil &&
+            $0.trace?.matches("concurrent") != true && $0.trace?.matches("shared") != true
+        }.sorted {
+            if $0.allocatedBytes != $1.allocatedBytes { return $0.allocatedBytes > $1.allocatedBytes }
+            return ($0.path,$0.kind) < ($1.path,$1.kind)
+        }
+        for row in ranked.prefix(80) {
+            let path = row.path
+            guard !privateAgentPath(path), validAgentPath(path),
+                  !results.contains(where:{ overlaps($0.path,path) }),
+                  row.trace?.lacksManifest != true || declared[path] != nil,
+                  let stamp = ArtifactStamp.read(path), stamp.modified <= report.summary.scanAt,
+                  let project = ProjectRoot(path), project.path != path,
+                  !StackMarks.marked(path,upTo:project.path) else { continue }
+            let decision = policy.decision(path,kind:row.kind,eligible:true)
+            let scoped = row.requiresPolicyCheck == true
+            if scoped {
+                guard let scan, policy.ownerCanReview(path,codes:decision.reasonCodes,scan:scan) else { continue }
+            } else if decision.verdict != "candidate" { continue }
+            var kept = false
+            RuleIndex.walk(path) { name in
+                guard isUnder(name,project.path) else { return }
+                var info = stat()
+                if lstat(name+"/.keep",&info) == 0 || (errno != ENOENT && errno != ENOTDIR) { kept = true }
+            }
+            guard !kept else { continue }
+            let record = declared[path] ?? []
+            let linked = record.count == 5 && record[1] == stamp.generation
+            let known = linked && record[2] == "reproducible-v1"
+            guard known || !["review","tests"].contains(row.kind) || row.state == "review" else { continue }
+            guard let guidance = ResidueReport.kinds[row.kind]?.last else { continue }
+            let hint = known ? AgentScope.handoff : linked ? AgentScope.cache : guidance
+            let next = scoped ? AgentScope.session + " " + hint : hint
+            results.append(Option(project:row.project,path:path,kind:row.kind,
+                basis:known ? "completed_declaration":linked ? "completed_cache":"inventory",next:next,
+                allocatedBytes:row.allocatedBytes,ageDays:row.ageDays,
+                activity:scoped ? "owner_check":row.reason == "unverified" ? "unknown":"recheck"))
+            if results.count == 5 { break }
+        }
+        items = results
     }
 }

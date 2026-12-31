@@ -1,9 +1,29 @@
 import Foundation
 
 enum AgentScope {
+    static let heading = dm("Projektdateien prüfen – die größten zuerst")
+    static let sizeNote = dm("Die Größen zeigen, wie viel Platz die Dateien belegen. Wie viel davon frei wird, ist offen. Schütze Originale, Belege und laufende Arbeiten.")
+    static let cache = dm("DiskMoth hat den Cache automatisch zur Prüfung übernommen. Damit ist keine Löschung erlaubt. Unabhängig vom Löschdialog kannst du den Cache jetzt nach den Projektregeln prüfen.")
+    static let handoff = dm("Die Sitzung hat diese Ausgabe während des Laufs ausdrücklich als reproduzierbar gemeldet. Die Meldung wird nach erfolgreichem Abschluss sichtbar. Prüfe vor dem Löschen Herkunft, Verweise und aktuelle Nutzung. Das kannst du auch ohne Löschdialog tun.")
     static let note = dm("DiskMoth entscheidet nur über Aktionen in der App. In der zuständigen Projektsitzung kannst du eigene, ungenutzte und reproduzierbare Ausgaben nach den Projektregeln selbst prüfen. Laufende Arbeiten, fremde Daten, Belege und Originale bleiben geschützt.")
     static let session = dm("Nur für den App-Dialog gelten diese Sperrgründe – aktive Projektsitzung, unklarer Kontakt oder 15 Minuten Ruhezeit.")
     static let review = dm("In der zuständigen Projektsitzung kannst du eigene Testausgaben jetzt ohne Wartezeit und ohne DiskMoth-Dialog prüfen und nach den Projektregeln entfernen. Prüfe zuerst Herkunft, Verweise, Schutzmarker und Nutzung. Entferne nur, was du reproduzieren kannst und nachweislich niemand mehr nutzt. Behalte Originale, laufende Arbeiten und Belege.")
+}
+
+struct QuickReview: Encodable {
+    let free: Int64?
+    let scope: String
+    struct Item: Encodable {
+        let path, label: String
+        let privateBytes: Int64?
+        init(_ value: CleanupPlan.Option) {
+            path = value.path
+            label = value.label
+            privateBytes = value.privateBytes
+        }
+    }
+    let dialog: [Item]
+    let priorities: ProjectPriorities?
 }
 
 struct AgentReport: Encodable {
@@ -64,6 +84,7 @@ struct AgentReport: Encodable {
     let cleanup: CleanupPlan?
     let candidates: [Candidate]
     let review: [Review]
+    let priorities: ProjectPriorities?
     let leftovers: ResidueReport.Summary?
     let manualFindings: [Advice.Finding]
     let exportInventoryLimited: Bool
@@ -141,6 +162,7 @@ func agentReport(archive: Archive, now: Int = epoch(), fresh: Bool = false,
     let pending = currentFree.flatMap { current in measuredFree.map { max(0, $0 - current) } }
     let package = view.merge(), stacks = StackReport.summary(archive)
     let recovery = view.recovery(folders:cleanup?.suggestedBytes,package:package,stacks:stacks.evidence)
+    let inventory = view.residues()
     return AgentReport(at: now, free: currentFree, target: settings.reserve, cleanupMode:settings.cleanupMode,
                        missing: view.missing,
                        pulseAt: pulses.last?.at, latestPathAt: lastProbe?.at ?? latest?.at,
@@ -149,11 +171,16 @@ func agentReport(archive: Archive, now: Int = epoch(), fresh: Bool = false,
                        stacks: stacks.brief, recovery: recovery, probeBalance: latest.flatMap { probeBalance(scan: $0, probes: recent) },
                        pendingFreeLoss: pending, projects: details.projects, projectWatch: watch,
                        trend: SpaceTrend(pulses, now: now),
-                       changes: changes, protection: Protection.read(from: archive.folder), cleanup: cleanup, candidates: Array(candidates.prefix(5)), review: review, leftovers:view.residues()?.summary, manualFindings: advice?.manualFindings ?? [], exportInventoryLimited:latest?.exportsLimited == true)
+                       changes: changes, protection: Protection.read(from: archive.folder), cleanup: cleanup, candidates: Array(candidates.prefix(5)), review: review, priorities:inventory.map { ProjectPriorities(report:$0,policy:view.protection,db:view.database,scan:view.scan) }, leftovers:inventory?.summary, manualFindings: advice?.manualFindings ?? [], exportInventoryLimited:latest?.exportsLimited == true)
 }
 
 func printAgentReport(_ report: AgentReport) {
     print(report.actionScope)
+    if let top = report.priorities, !top.items.isEmpty {
+        print(top.title)
+        print(top.note)
+        for option in top.items { print("\(format(option.allocatedBytes)) · \(option.path) · \(option.next)") }
+    }
     print("DiskMoth · \(clock(report.at, day: true))")
     print(capacityLine(free:report.free,target:report.target,missing:report.missing))
     if let line = report.recovery.line { print(line) }

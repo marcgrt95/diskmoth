@@ -16,7 +16,24 @@ Prüfe die Vorschläge und entscheide selbst, was weg kann. DiskMoth zeigt dir v
   <img src="https://github.com/user-attachments/assets/99dba6ec-5d24-4f57-b455-4e6fe15ea46a" alt="DiskMoth mit Mondfalter in der Seitenleiste. Die Ansicht Aufräumen zeigt den Speicherverlauf und Vorschläge mit Beispieldaten.">
 </picture>
 
-## DiskMoth 5.0 · Build 53
+## DiskMoth 5.0 · Build 54
+
+**Kurzabfrage für Codex und Claude**
+
+`assistent --top --json` liest den vorhandenen Bestand. `dialog` zeigt bis zu fünf Vorschläge der App nach geschätztem privatem Gewinn. `priorities.items` listet bis zu fünf getrennte Projektpfade nach belegter Größe. `allocatedBytes` ist kein freier Gewinn. Die Listen lassen sich nicht addieren. Prüfe Alter, Herkunft, Verweise, Nutzung und Wiederherstellung im Projekt. Bei `activity: owner_check` gilt die Sitzungsregel für den Dialog. Eine neue Messung oder ein Aufruf der App ist für die Projektprüfung freiwillig. Dasselbe Inventar nutzen das Fenster, `agent status`, `agent cleanup` und die zugehörigen MCP-Werkzeuge.
+
+**Übergabe am Ende eines Laufs**
+
+Die Sitzung kann ihre eigenen Ausgaben mit `agent register --session ID --path PFAD --kind test-export --purpose reproducible-v1 --retain until-finish --json` melden. Wie bei allen Änderungen an der Sitzung braucht sie ihren Besitznachweis über die Standardeingabe. Das geht auch für `package-cache` und `import-cache`. Nach erfolgreichem Ende zeigt `projectHandoff` bis zu fünf Hinweise zur Prüfung. DiskMoth unterscheidet ausdrücklich gemeldete Ausgaben (`completed_declaration`) von automatisch erkannten neuen Caches (`completed_cache`). Ersetzte und gemeinsam beanspruchte Ausgaben zählen nicht. Der Hinweis gilt für den gemeldeten Stand. Einzelne Dateien können sich seitdem geändert haben. Die Übergabe erteilt keine Löschrechte.
+
+**Hintergrundbetrieb und Messgrenzen**
+
+Die App lädt die Oberfläche beim ersten Öffnen. Bei geschlossenem Fenster teilen sich die automatischen Dateivergleiche ein Lesebudget von 512 KiB pro Sekunde. Das gilt für die verglichenen Daten, zusätzliche Systemzugriffe sind möglich. Die Vorschau großer Stapel kann dadurch länger dauern. Die App bündelt Messwerte und verschiebt erfolglose Vergleiche je Pfad um bis zu zwei Minuten. Sitzungen mit unklarem Kontakt zählen weiter bei Überschneidungen. Ein ausbleibender Messwert bleibt offen. Der Empfänger für Build 54 erkennt einfache Leseaufrufe und vergleicht bei eindeutigen Ausgabezielen nur deren Stand vor und nach dem Aufruf. Weitere Nebenausgaben sind dabei nicht erfasst. Eine Zuordnung belegt das gemeldete Ziel und den beobachteten Unterschied, keine alleinige Verursachung. [Hinweise zum optionalen Update der Hooks](Tools/Hooks/README.md).
+
+Die isolierte Prüfung `python3 -B Tests/field54.py BINARY` nutzt den lokalen Build aus `.build` und einen eigenen temporären Verlauf.
+
+**Build 54 for local tools.** Run `assistent --top --json` for up to five app suggestions and five independent project checks. Only the first list estimates reclaimable space. Never add the lists together. Active sessions and missing reports do not prohibit independent checks under the project’s own rules. A successful session can hand off reproducible outputs with the existing registration command, purpose `reproducible-v1` and retention `until-finish`. Check `projectHandoff` for owner declarations and automatically detected caches. Neither grants deletion rights. The optional hook update compares explicit output targets only. Side effects elsewhere may be absent.
+
 
 DiskMoth unterstützt Codex und Claude auf Wunsch. Die zuständige Projektsitzung darf eigene, belegbar reproduzierbare und ungenutzte Ausgaben nach ihren Projektregeln selbst beurteilen. Der Bestätigungsdialog gilt für Aktionen in DiskMoth. Eine aktive Sitzung, eine Meldelücke und die 15 Minuten Ruhezeit erfordern keine Wartezeit für die Projektprüfung.
 

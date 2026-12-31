@@ -79,9 +79,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         } else {
             window.center()
         }
-        if let page = Bundle.main.url(forResource: "index", withExtension: "html") {
-            web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
-        }
+        if testing { loadPage() }
 
         do {
             let archive = try Archive()
@@ -166,6 +164,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
 
     @objc private func showFromMenu() {
         show()
+        openLoad = menuLoad && !ready && board.pendingDialogs.isEmpty
         if menuLoad && ready && board.pendingDialogs.isEmpty {
             web.evaluateJavaScript("window.storageHealth()")
         }
@@ -184,7 +183,16 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         }
     }
 
+    private var pageRequested = false
+    private var openLoad = false
+    private func loadPage() {
+        guard !pageRequested, let page = Bundle.main.url(forResource:"index",withExtension:"html") else { return }
+        pageRequested = true
+        web.loadFileURL(page,allowingReadAccessTo:page.deletingLastPathComponent())
+    }
+
     @objc private func show() {
+        loadPage()
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         monitor?.setWatching(true)
@@ -232,11 +240,13 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
 
     private func pauseDetails() {
         endPreview()
+        monitor?.setWatching(false)
         monitor?.setHealthVisible(false)
     }
 
     private func resumeDetails() {
         guard canShowPreview else { return }
+        monitor?.setWatching(true)
         monitor?.setHealthVisible(loadExpanded)
         sendLoad()
     }
@@ -257,6 +267,10 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true
+        if openLoad && window.isVisible && board.pendingDialogs.isEmpty {
+            web.evaluateJavaScript("window.storageHealth()")
+        }
+        openLoad = false
         loadExpanded = false
         monitor?.setHealthVisible(false)
         sentResidue = nil
@@ -320,7 +334,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
     }
 
     private func sendState() {
-        guard ready, window.isVisible else { return }
+        guard ready, window.isVisible, testing || canShowPreview else { return }
         var state = board
         if state.residueKey == sentResidue { state.residues = nil }
         else {
@@ -339,7 +353,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
 
     /// The scan with all entries is large. It goes to the page once per scan, not with every pulse.
     private func sendScan(force: Bool) {
-        guard ready, window.isVisible else { return }
+        guard ready, window.isVisible, testing || canShowPreview else { return }
         monitor?.currentScan { [weak self] scan in
             guard var scan else { return }
             scan.residue = nil

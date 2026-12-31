@@ -452,7 +452,10 @@ vm.runInContext(`
     messages:{inspect:'Prüfen'},rows:[{kind:'web',allocatedBytes:g,files:20,newest:200,ageDays:12,oldBytes30:100,path:evil,project:'<Demo>',reason:'inspect',state:'review'}]};
   board.residues.rows[0].trace={signals:['shared'],firstSeen:555,observations:1,comparison:'baseline',
     origin:{client:'codex',task:evil,evidence:'declared',relation:'ancestor'},references:[{project:evil,kind:'symlink'}]};
+  board.priorities={title:'Top54',note:evil,items:[{project:evil,kind:'web',path:evil,next:evil,allocatedBytes:g}]};
   const deepCard=residuePanel();
+  assert.ok(deepCard.includes('Top54') && !deepCard.includes(evil));
+  delete board.priorities;
   assert.ok(deepCard.includes('Symbolischer Link') && deepCard.includes('Agentenmeldung'));
   assert.ok(deepCard.includes("davon 2 in bekannten Projekt- und Werkzeugordnern"));
   assert.ok(deepCard.includes('&lt;Demo&gt;') && deepCard.includes('12 T.'));

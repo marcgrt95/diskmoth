@@ -12,6 +12,30 @@ struct SessionSummary: Codable {
     let sampleCount, maxGap: Int
 }
 
+extension AgentStore {
+    // Reuse the source ledger. Keep observed caches separate from explicit owner statements.
+    // These are inspection hints only, never deletion capabilities or mutable run results.
+    func projectHandoffs(through at: Int, session: String? = nil) throws -> [[String]] {
+        var parameters = [String(at)]
+        if let session { parameters.append(session) }
+        return try rows("""
+            SELECT DISTINCT a.canonicalPath,a.generation,src.purpose,a.id,a.kind FROM artifacts a
+            JOIN artifact_sources src ON src.artifactID=a.id
+            JOIN sessions s ON s.id=src.sessionID
+            WHERE a.replacedAt IS NULL AND a.reviewState='released'
+              AND a.retain='until-finish' AND a.kind IN ('test-export','package-cache','import-cache')
+              AND (src.purpose='reproducible-v1' OR
+                   (src.purpose='coding' AND a.kind IN ('package-cache','import-cache')))
+              AND src.evidenceKind='declared' AND src.retain=a.retain AND src.kind=a.kind
+              AND s.state='succeeded' AND s.endedAt<=?
+              AND NOT EXISTS (SELECT 1 FROM artifact_sources other
+                              WHERE other.artifactID=a.id AND other.sessionID<>s.id)
+              \(session == nil ? "" : "AND s.id=?")
+            ORDER BY s.endedAt DESC, a.id LIMIT 200
+            """,parameters)
+    }
+}
+
 extension StorageService {
     func finishSession(_ session: SessionRecord, db: AgentStore, outcome: String, observedOrphan: Bool = false) throws -> AgentResponse {
         // Resolve Git outside the write transaction. Inside it, compare the
@@ -177,13 +201,21 @@ extension StorageService {
         result["netAllocated"] = nullable(Int64(row[2]))
         result["observedPeak"] = nullable(balance.observedPeak)
         result["sharedBytes"] = nullable(balance.sharedBytes)
+        let handoff = (try? db.projectHandoffs(through:current.now,session:id)) ?? []
+        result["projectHandoff"] = Array(handoff.lazy.filter {
+            !privateAgentPath($0[0]) && ArtifactStamp.read($0[0])?.generation == $0[1]
+        }.prefix(5).map { ["artifactID":$0[3],"kind":$0[4],
+                           "basis":$0[2] == "reproducible-v1" ? "completed_declaration":"completed_cache",
+                           "next":"project_review"] })
         result["pendingReview"] = waiting
         result["estimatedCandidates"] = candidates.count
         result["protected"] = outputs.count - candidates.count
         result["candidateIDs"] = candidates.prefix(10).map(\.id)
         result["nextCheckAt"] = nullable(due)
         result["blockers"] = blockers
-        result["next"] = waiting > 0 ? "review_in_app" : due != nil ? "wait_for_evidence" :
+        result["dialogNext"] = waiting > 0 ? "review_in_app" : due != nil ? "wait_for_evidence" : "check"
+        result["projectReview"] = "project_rules_now"
+        result["next"] = waiting > 0 ? "review_in_app" : due != nil ? "project_rules_now" :
             current.evidence != "current" ? "refresh" : candidates.isEmpty ? "keep" : "candidates"
         result["source"] = ["observedPeak":"APFS samples","netAllocated":"comparable roots including shared",
                             "comparableGrowth":"observed roots excluding shared, not causal"]

@@ -17,6 +17,7 @@ struct Board: Codable {
     var reviewCount = 0
     var mission: Mission?
     var reserve: StorageService.ReservePanel?
+    var priorities: ProjectPriorities?
     var budgetWarnings: [BuildBudget.Warning] = []
     var inbox: CleanupInbox?
     var sessions: [SessionOverview] = []
@@ -199,6 +200,21 @@ final class Monitor {
     private var auditChecks = [CleanupCheck]()
     private var checkedRevision: String?
     private var plannedBuild: String?
+    private var lastComparison = 0
+    private func compareChangedProjects(_ result: Scan) {
+        let since = lastComparison
+        // Never relabel a previous comparison with a new scan timestamp.
+        if Archive.testLocation == nil, !watching, watcher.running, !gapPending,
+           since > 0, (0..<3600).contains(result.at-since),
+           board.merge?.state != "index_missing", board.merge?.comparing == false,
+           !watcher.hot(since:since-3).contains(where:{ TwinRoot($0.path) != nil }) {
+            desk.refresh()
+            return
+        }
+        lastComparison = result.from
+        desk.compare(result)
+    }
+
     private var lastMerge = 0, lastMergeRetry = 0
     private lazy var lifeline = Lifeline(archive)
     // The merge and stack queues emit many progress updates. They affect the
@@ -322,8 +338,9 @@ final class Monitor {
     func setWatching(_ visible: Bool) {
         queue.async { [self] in
             watching = visible
+            if Archive.testLocation == nil { BackgroundReads.shared.setHidden(!visible) }
             updateSampling()
-            if visible { panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing, !startup.pending(.stacks) { stackDesk.refresh() } }
+            if visible { board.residueKey = nil; panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing, !startup.pending(.stacks) { stackDesk.refresh() } }
             if visible, !startup.pending(.advice), let scan, board.advice?.scanAt != scan.at, !board.advising { refreshAdvice(scan) }
         }
     }
@@ -376,6 +393,7 @@ final class Monitor {
                 }
             }
         }
+        if Archive.testLocation == nil { BackgroundReads.shared.setHidden(true) }
         watcher.start([scanRoot == dataRoot ? "/" : scanRoot])
         queue.async { [self] in
             archive.publishDiskAccess(DiskAccessProbe.measure())
@@ -467,7 +485,10 @@ final class Monitor {
             guard let self, !self.closing else { return }
             self.signalPending = false
             self.drain()
-            if !self.executing, !self.startup.pending(.stacks) { self.stackDesk.wake(); self.stackDesk.refresh() }
+            if !self.executing, !self.startup.pending(.stacks) {
+                self.stackDesk.wake(visible:self.watching || Archive.testLocation != nil)
+                if self.watching { self.stackDesk.refresh() }
+            }
             self.panelRevision &+= 1
             self.publish()
         }
@@ -499,9 +520,9 @@ final class Monitor {
         }
     }
 
-    private static let storeTaken = dm("Ein anderes Programm belegt gerade den Speicher für Aufträge. DiskMoth misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen.")
-    private static let storeLocked = dm("Der Speicher für Aufträge ist gesperrt. DiskMoth misst weiter und versucht es automatisch erneut. Solange die Sperre besteht, kannst du nichts löschen.")
-    private static let storeAway = dm("DiskMoth kann gerade nicht auf deine Aufträge zugreifen. Es misst weiter und versucht es automatisch erneut. Bis dahin kannst du nichts löschen.")
+    private static let storeTaken = dm("DiskMoth kann gerade keine Löschdialoge öffnen. Du kannst dein Projekt unabhängig davon prüfen.")
+    private static let storeLocked = dm("DiskMoth kann gerade keine Löschdialoge öffnen. Du kannst dein Projekt unabhängig davon prüfen.")
+    private static let storeAway = dm("DiskMoth kann gerade keine Löschdialoge öffnen. Du kannst dein Projekt unabhängig davon prüfen.")
     private static let revisionLost = dm("DiskMoth konnte die Messwerte für den nächsten Vergleich nicht speichern.")
     private static let returnLost = dm("DiskMoth konnte nicht prüfen, ob gelöschte Inhalte wieder da sind.")
     private static let tasksLost = dm("DiskMoth konnte die offenen Aufgaben nicht prüfen. Ihre Dateien bleiben bis zur nächsten Prüfung geschützt.")
@@ -1234,7 +1255,7 @@ final class Monitor {
         if publishing { pendingInputs = inputs; return }
         // Only coalesce identical background updates. Any new evidence,
         // policy, proposal or result bypasses the periodic reconciliation.
-        if !watching, Archive.testLocation == nil, inputs == publishedInputs,
+        if Archive.testLocation == nil, inputs == publishedInputs,
            DispatchTime.now() < nextReconcile { return }
         publishing = true
         revisions.async { [self] in
@@ -1380,7 +1401,20 @@ final class Monitor {
             scanAt:board.scanAt,protection:board.protection,free:board.free)
     }
 
-    private func publish() {
+    private var lastProjection = 0
+    private func publish(capacityOnly: Bool = false) {
+        // Preserve the menu and all measurements. Rebuild the hidden window
+        // only on an explicit invalidation or a periodic reconciliation.
+        if capacityOnly && !watching && Archive.testLocation == nil && !executing &&
+           board.pendingDialogs.isEmpty && board.message == nil && (0..<60).contains(epoch()-lastProjection) {
+            board.now = epoch()
+            board.trend = SpaceTrend(pulses,now:board.now)
+            board.rate = board.trend?.perMinute ?? 0
+            let copy = board
+            DispatchQueue.main.async { self.update(copy) }
+            return
+        }
+        lastProjection = epoch()
         let now = epoch()
         board.now = now
         let latest = probes.last { $0.at >= (scan?.at ?? 0) && $0.since >= (scan?.at ?? 0) && $0.at <= now && !$0.roots.isEmpty }
@@ -1428,6 +1462,9 @@ final class Monitor {
             board.residueKey = reportRevision
             board.residues = scan.flatMap { ResidueReport(scan:$0,index:$0.residue,advice:board.advice,
                 protection:board.protection,options:board.cleanup?.options ?? [],actions:board.actions) }
+            board.priorities = board.residues.map {
+                ProjectPriorities(report:$0,policy:board.protection,db:try? AgentStore(archive.folder),scan:scan)
+            }
             let candidates = StorageView.candidates(advice:board.advice,cleanup:board.cleanup,archive:archive)
             let audit = CoverageAudit(scan:scan,report:board.residues,advice:board.advice,
                                       options:board.cleanup?.options ?? [],candidates:candidates,previous:archive.auditHistory(),
@@ -1511,21 +1548,40 @@ final class Monitor {
                 try SessionGuard.reconcileLeases(db,now:at,uptime:uptime)
                 try ReuseEvidence.verifyNext(db,now:at)
                 let suspects = try db.rows(AgentStore.sessionQuery + """
+                     LEFT JOIN contact_checks c ON c.sessionID=s.id
                      WHERE s.endedAt IS NULL AND (s.heartbeatAt<=? OR s.heartbeatAt>? OR s.state='uncertain')
+                     ORDER BY coalesce(c.lastCheckedAt,0),s.id LIMIT 24
                     """,[String(at-300),String(at)]).map(SessionRecord.init)
                 guard !suspects.isEmpty else { return }
-                let activity = Activity.capture(under:suspects.map(\.root))
+                let activity = Activity.capture(under:Array(Set(suspects.map(\.root))))
+                var contacts = [(SessionRecord,String?)]()
                 let service = StorageService(archive:archive)
                 for s in suspects {
                     let seconds = min(Int(uptime-began),watcher.quiet(under:s.root) ?? Int.max)
                     let blocker = SessionGuard.blocker(s,now:at,activity:activity,
                         quietFor:watcher.running ? seconds:nil,period:period,db:db)
-                    try db.run("""
-                      INSERT INTO contact_checks(sessionID,blocker,lastCheckedAt,nextCheckAt) VALUES(?,?,?,?)
-                      ON CONFLICT(sessionID) DO UPDATE SET blocker=excluded.blocker,lastCheckedAt=excluded.lastCheckedAt,
-                      nextCheckAt=excluded.nextCheckAt,revision=revision+1
-                      """,[s.id,blocker ?? "second_observation",String(at),String(at+60)])
-                    try SessionGuard.observe(s,service:service,db:db,quiet:blocker == nil,uptime:uptime)
+                    contacts.append((s,blocker))
+                }
+                // No filesystem or Git work while holding the SQLite write lock.
+                try db.transaction {
+                    for (s,blocker) in contacts {
+                        try db.run("""
+                          INSERT INTO contact_checks(sessionID,blocker,lastCheckedAt,nextCheckAt)
+                          SELECT id,?,?,? FROM sessions WHERE id=? AND revision=? AND endedAt IS NULL
+                          ON CONFLICT(sessionID) DO UPDATE SET blocker=excluded.blocker,lastCheckedAt=excluded.lastCheckedAt,
+                          nextCheckAt=excluded.nextCheckAt,revision=revision+1
+                          """,[blocker ?? "second_observation",String(at),String(at+60),s.id,String(s.revision)])
+                        if blocker != nil {
+                            try db.run("""
+                                UPDATE sessions SET state='uncertain',quietAt=NULL,quietUptime=NULL,revision=revision+1
+                                WHERE id=? AND revision=? AND endedAt IS NULL
+                                AND (state!='uncertain' OR quietAt IS NOT NULL OR quietUptime IS NOT NULL)
+                                """,[s.id,String(s.revision)])
+                        }
+                    }
+                }
+                for (s,blocker) in contacts where blocker == nil {
+                    try SessionGuard.observe(s,service:service,db:db,quiet:true,uptime:uptime)
                 }
             } catch {
                 failed = true
@@ -1591,6 +1647,7 @@ final class Monitor {
         }
     }
 
+    private let rootSchedule = RootSchedule()
     private func sampleBudget() {
         guard claim >= 0, !samplingBudget, board.sessions.contains(where:{ $0.state == "active" }) else { return }
         samplingBudget = true
@@ -1599,7 +1656,7 @@ final class Monitor {
             guard let reading = capacity(at:scanRoot) else { return }
             if let db = try? AgentStore(archive.folder,write:true) {
                 try? db.sampleActive(free:reading.free,at:epoch())
-                try? db.sampleWindows(at:epoch())
+                try? db.sampleWindows(at:epoch(),schedule:self.rootSchedule)
             }
         }
     }
@@ -1639,6 +1696,9 @@ final class Monitor {
             lifeline.beat()
             if claim >= 0 { HookDelivery.reapSamples(archive.folder) }
             watcher.forget(before: at - 7_200)
+            if !watching && !board.scanning && !board.advising && !executing {
+                malloc_zone_pressure_relief(nil,0)
+            }
         }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {
             lastWork = at
@@ -1651,7 +1711,7 @@ final class Monitor {
             }
             refreshMerge()
             if !startup.pending(.stacks) {
-                if !executing { stackDesk.wake() }
+                if !executing { stackDesk.wake(visible:watching || Archive.testLocation != nil) }
                 if watching { stackDesk.freshen() }
             }
             if (board.merge?.unresolved ?? 0) > 0, !executing, at-lastMergeRetry >= 300 { lastMergeRetry = at; desk.retry() }
@@ -1703,7 +1763,7 @@ final class Monitor {
             && (((gapPending || hookScanDue) && at-lastGapScan >= 900) || scan == nil || age >= 3_600 || (age >= 900 && moved >= 256 * mib) || moved >= 2 * jump || age < 0) {
             beginScan(background:true)
         } else {
-            publish()
+            publish(capacityOnly:true)
         }
     }
 
@@ -1881,7 +1941,7 @@ final class Monitor {
                         stageStartup()
                     } else { startup.finish() }
                     if claim >= 0, !executing {
-                        if !startup.pending(.twins) { desk.compare(result) }
+                        if !startup.pending(.twins) { compareChangedProjects(result) }
                         if !startup.pending(.stacks) { stackDesk.check(result,expectedStamp:scanStamp) }
                         if !startup.pending(.simulators) { simDesk.refresh(measure:true) }
                     }

@@ -154,7 +154,7 @@ def install_round_trip():
     module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
     info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
     info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"53","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"54","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
     module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
     jobs = []
     module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
@@ -180,7 +180,7 @@ def install_round_trip():
             assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
         marker.write_bytes(b"a_" + b"0"*32)
         supported_info = info.read_bytes()
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="52")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="53")))
         try:
             module.main()
             raise AssertionError("old apps cannot decode the new format")
@@ -204,10 +204,10 @@ def install_round_trip():
         module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
         sys.argv = ["install","update","--confirm",module.DIGEST]
         # A receiver upgrade needs the new decoder even on a legacy worker.
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="52")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="53")))
         try:
             module.main()
-            raise AssertionError("updating the receiver requires build 53")
+            raise AssertionError("updating the receiver requires build 54")
         except SystemExit as error:
             assert "App-Version" in str(error)
         assert module.PLIST.read_bytes() == job and not module.TARGET.exists()
@@ -315,7 +315,7 @@ def complete_clients():
                 def send(event, tool=None):
                     obj = dict(hook_event_name=event,session_id="demo",turn_id="one",cwd=str(project))
                     if tool:
-                        obj.update(tool_use_id=tool,tool_name="Bash",tool_input={"command":"pwd"})
+                        obj.update(tool_use_id=tool,tool_name="Bash",tool_input={"command":"swift build"})
                     bridge.receive(client,obj)
                     worker.drain()
                     assert not worker.retry and not list(bridge.BASE.glob("*.json"))
@@ -370,7 +370,7 @@ for c in bridge.CLIENTS:
         obj = dict(hook_event_name=event,session_id="fake",turn_id=turn,cwd=str(root),prompt="secret prompt")
         if tool:
             obj.update(tool_use_id=tool,tool_name="Read" if read else "Bash",
-                       tool_input=dict(command="pwd" if tool=="wide" else "godot --export-debug macOS builds/demo.bin",token="print-secret"))
+                       tool_input=dict(command="pytest" if tool in ("wide","widePartial") else "swift build" if tool=="a" else "godot --export-debug macOS builds/demo.bin",token="print-secret"))
         bridge.receive(c,obj)
         for p in bridge.BASE.glob("*.json"):
             assert p.stat().st_size<=65536 and p.stat().st_mode & 0o777==0o600
@@ -392,7 +392,7 @@ for c in bridge.CLIENTS:
         submit("PreToolUse",tool="a",drain=False)
         queued, = bridge.BASE.glob("*.json")
         payload = bridge.read(queued)
-        assert payload["excludedLinks"] == 1 and payload["receiver"] == 53
+        assert payload["excludedLinks"] == 1 and payload["receiver"] == 54
         assert not payload["partial"] and payload["objects"]["count"] >= 1481
         for change in ({"unwanted":"secret"},{"count":2001},{"length":393217},{"checksum":"AA=="},
                        {"fields":"AAAA"},{"ids":""},{"version":2}):
@@ -405,10 +405,10 @@ for c in bridge.CLIENTS:
                 assert e.returncode == 2,e.returncode
         worker.drain()
         assert not queued.exists()
-        baseline = db.execute("""SELECT count(*) FROM output_traces t JOIN run_steps s
-            ON s.stepID=t.stepID WHERE s.endedAt IS NULL AND t.change='baseline'
-            AND t.relativePath LIKE ?""",("review/"+Path(large).name+"/%",)).fetchone()[0]
-        assert baseline == 1480, baseline
+        # The inline baseline now uses one authenticated packet.
+        packet = db.execute("SELECT packet FROM hook_baselines JOIN run_steps USING(stepID) WHERE toolKey=?",[payload["toolKey"]]).fetchone()[0]
+        assert sum(o["path"].startswith("review/"+Path(large).name+"/") for o in json.loads(packet))==1480
+        assert not db.execute("SELECT 1 FROM output_traces JOIN run_steps USING(stepID) WHERE toolKey=?",[payload["toolKey"]]).fetchone()
         (Path(large)/"probe-0000.txt").unlink()
         (Path(large)/"probe-0000.txt").symlink_to(root)
         file.write_bytes(b"new"*10000)

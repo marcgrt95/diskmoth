@@ -37,7 +37,7 @@ def exercise(binary, tree, home):
     dbfile = home/"agent/state.sqlite"
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True,isolation_level=None)) as db:
         build = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())["CFBundleVersion"]
-        assert build=="53"
+        assert build=="54"
         identity, = db.execute("SELECT archiveID FROM meta").fetchone()
         with (home/"agent/hook-window-v1").open("x") as f:
             json.dump(dict(build=build,archive=identity,since=int(time.time()),counts={}),f)
@@ -47,7 +47,7 @@ def exercise(binary, tree, home):
             def submit(name,tool=None):
                 data = dict(hook_event_name=name,session_id="demo-"+client,turn_id="one",cwd=str(root))
                 if tool:
-                    data.update(tool_use_id=tool,tool_name="Bash",tool_input={"command":"pwd"})
+                    data.update(tool_use_id=tool,tool_name="Bash",tool_input={"command":"swift build"})
                 bridge.receive(client,data)
                 worker.drain()
                 assert not worker.retry and not list(bridge.BASE.glob("*.json"))

@@ -100,6 +100,39 @@ extension AgentStore {
         let unused = Int(try scalar("PRAGMA freelist_count") ?? "") ?? 0
         let pressure = (pages-unused) * size >= 52 * 1024 * 1024
         let details = String(now - (pressure ? 1:7) * 86400)
+        // Apply the same sample limit to legacy terminal steps without a
+        // start. These cannot participate in peer matching (NULL startedAt).
+        // Keep registered, disputed, declared and pending-review evidence.
+        if pressure {
+            try run("""
+              DELETE FROM output_traces WHERE rowid IN (
+                SELECT rid FROM (
+                  SELECT t.rowid AS rid, row_number() OVER
+                    (PARTITION BY t.stepID ORDER BY t.pathKey,t.generation) AS n
+                  FROM output_traces t JOIN run_steps s ON s.stepID=t.stepID
+                  WHERE s.basis='hook' AND s.startedAt IS NULL AND s.endedAt IS NOT NULL
+                    AND t.change='firstObserved' AND t.beforeBytes IS NULL
+                    AND t.artifactID IS NULL AND t.relation='unknown' AND t.evidence='observed'
+                    AND t.conflict IS NULL AND s.runID NOT IN (
+                      SELECT src.runID FROM artifact_sources src JOIN artifacts a ON a.id=src.artifactID
+                      WHERE a.reviewState='pending' AND src.runID IS NOT NULL)
+                ) WHERE n>32)
+              """)
+        }
+        // Unmatched begin packets also exist as indexed rows, especially for
+        // partial input. Wait beyond the 24-hour delivery window. Keep actual
+        // changes, registered artifacts and runs awaiting review.
+        let cutoff = String(now - (pressure ? 86400 : 7 * 86400))
+        try run("""
+          DELETE FROM output_traces
+          WHERE change='baseline' AND artifactID IS NULL AND lastAt<?
+            AND stepID IN (
+              SELECT s.stepID FROM run_steps s JOIN runs r ON r.id=s.runID
+              WHERE s.basis='hook' AND r.endedAt<? AND s.updatedAt<?
+                AND r.id NOT IN (SELECT src.runID FROM artifact_sources src
+                  JOIN artifacts a ON a.id=src.artifactID
+                  WHERE a.reviewState='pending' AND src.runID IS NOT NULL))
+          """,[cutoff,cutoff,cutoff])
         if try scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hook_baselines'") != nil {
             try run("DELETE FROM hook_baselines WHERE stepID IN (SELECT s.stepID FROM run_steps s JOIN runs r ON s.runID=r.id WHERE (r.endedAt IS NOT NULL AND s.updatedAt<?) OR s.updatedAt<?)",[details,String(now-7*86400)])
         }

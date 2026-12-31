@@ -79,7 +79,7 @@ def exercise(path, binary, client, report):
     def submit(name,tool=None):
         data = dict(hook_event_name=name,session_id="demo",turn_id="one",cwd=str(root))
         if tool:
-            data.update(tool_use_id=tool,tool_name="Read" if tool=="read" else "Bash",tool_input={"command":"pwd"})
+            data.update(tool_use_id=tool,tool_name="Read" if tool=="read" else "Bash",tool_input={"command":"pytest"})
         bridge.receive(client,data)
         worker.drain()
         assert not worker.retry and not list(bridge.BASE.glob("*.json")), "delivery"
@@ -119,7 +119,8 @@ def exercise(path, binary, client, report):
                           WHERE endedAt IS NULL AND change='baseline' AND relativePath LIKE 'review/r/%'""").fetchone()
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='hook_baselines'").fetchone():
                         for body, in db.execute("SELECT packet FROM hook_baselines"):
-                            count += json.loads(body)["count"]
+                            batch = json.loads(body)
+                            count += len(batch) if isinstance(batch,list) else batch["count"]
                     metrics["baseline_count"]=count
                     assert count==(0 if i==-1 else 3812), (count,metrics["deadline_left_ms"])
             assert db.execute("SELECT count(*) FROM run_steps WHERE basis='hook' AND endedAt IS NOT NULL").fetchone()[0]==i+2

@@ -43,7 +43,11 @@ struct PathDescriptions {
         if let reason = policy?.reason(for:path) {
             insight.verdict = dm("Behalten")
             insight.reason = reason
-            insight.step = dm("Warte, bis die Sperre aufgehoben ist. Prüfe den Pfad dann erneut.")
+            let decision = policy?.decision(path,kind:"unknown",eligible:true)
+            let sessionOnly = decision?.reasonCodes.allSatisfy(SessionLock.context.contains) == true &&
+                policy?.unresolvedKindRule(path) == false &&
+                policy?.locks?.contains { $0.covers(path) && !SessionLock.context.contains($0.code) } != true
+            insight.step = sessionOnly ? AgentScope.session + " " + AgentScope.review : dm("Dieser Pfad ist geschützt. Hier nichts löschen.")
         }
         guard let store, !privateAgentPath(path), let row = try? store.rows("""
             SELECT a.generation,a.purpose,a.reviewState,group_concat(DISTINCT s.client)
