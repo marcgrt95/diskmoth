@@ -250,6 +250,15 @@ final class Monitor {
                 self.progressChanged()
             }
         }
+        // Arrival evidence is consumed only by stack indexing. Do not retain
+        // it for the lifetime of a scan once its matching index is durable.
+        desk.indexed = { [weak self] at, stamp in
+            guard let self else { return }
+            self.queue.async {
+                guard self.scan?.at == at, self.scanStamp == stamp else { return }
+                self.scan?.arrivals = nil
+            }
+        }
         desk.claim = { [weak self] in self?.queue.sync { self?.beginStack() ?? false } ?? false }
         desk.release = { [weak self] report in self?.endStack(report) }
         desk.alarm = { [weak self] stack,size,gain in self?.onAlarm?(stack,size,gain) }
@@ -1696,7 +1705,7 @@ final class Monitor {
             lifeline.beat()
             if claim >= 0 { HookDelivery.reapSamples(archive.folder) }
             watcher.forget(before: at - 7_200)
-            if !watching && !board.scanning && !board.advising && !executing {
+            if !watching && !board.advising && !executing {
                 malloc_zone_pressure_relief(nil,0)
             }
         }

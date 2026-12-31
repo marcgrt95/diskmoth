@@ -300,6 +300,7 @@ final class StackDesk {
     /// A run cut the check short. The rest follows after it.
     private var unfinished = false
     /// Set by the monitor. Claims the right to change files, or says no while something else runs.
+    var indexed: ((Int,String) -> Void)?
     var claim: (() -> Bool)?
     var release: ((StackRun.Report?) -> Void)?
     var alarm: ((Stack,OwnSize,Int64?) -> Void)?
@@ -523,6 +524,10 @@ final class StackDesk {
             }
             attempts.removeAll()
             adopt(archive.stacks().flatMap { StackEvidence.current($0,in:archive) ? $0:nil })
+            if let scan, let expectedStamp, let index,
+               StackEvidence.matches(index,latest:scan.at,stamp:expectedStamp) {
+                indexed?(scan.at,expectedStamp)
+            }
             render()
             guard let index else { return }
             var rules = StackRules.read(archive)

@@ -71,9 +71,15 @@ final class ScanPacing {
     private let lock = NSLock()
     private var requested = false
     func expedite() { lock.lock(); requested = true; lock.unlock() }
-    func pause() {
+    // Charge actual thread CPU, not time spent waiting on the filesystem.
+    // The automatic walker gets 0.25% of total CPU (bounded on small Macs).
+    static let share = min(0.08,max(0.02,Double(ProcessInfo.processInfo.activeProcessorCount)*0.0025))
+    static func delay(cpu: Double, elapsed: Double) -> Double {
+        min(0.25,max(0,cpu/share-elapsed))
+    }
+    func pause(seconds: Double = 0.035) {
         lock.lock(); let needed = !requested; lock.unlock()
-        if needed { BackgroundReads.shared.checkpoint(); Thread.sleep(forTimeInterval:0.035) }
+        if needed { BackgroundReads.shared.checkpoint(); Thread.sleep(forTimeInterval:seconds) }
     }
 }
 
@@ -483,11 +489,15 @@ private final class Walker {
 
     private func work(_ mine: Int) {
         var slice = DispatchTime.now()
+        var consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         while true {
             // Yield between listings, outside both the lock and the stall watchdog.
             if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(12) {
-                pacing.pause()
+                let used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                pacing.pause(seconds:ScanPacing.delay(cpu:Double(used &- consumed)/1e9,
+                             elapsed:Double(DispatchTime.now().uptimeNanoseconds &- slice.uptimeNanoseconds)/1e9))
                 slice = .now()
+                consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             }
             let keepGoing = autoreleasepool { () -> Bool in
                 lock.lock()
