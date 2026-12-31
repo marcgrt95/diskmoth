@@ -70,9 +70,9 @@ enum HealthProbeTests {
         }
         try db.run("DELETE FROM hook_events WHERE eventID NOT LIKE '%_2__'")
         func codex() throws -> JSONObject { rows(try reader.health(days:7,now:now))[0] }
-        func expect(_ state: String) throws {
+        func expect(_ state: String, _ detail: String = "", line: Int = #line) throws {
             let c = try codex()
-            precondition(c["state"] as? String == state)
+            precondition(c["state"] as? String == state,"line \(line) \(detail) expected \(state), got \(c)")
         }
         try expect("ok")
         for (change,undo) in [
@@ -86,9 +86,9 @@ enum HealthProbeTests {
             ("INSERT INTO run_steps(stepID,runID,toolKey,basis) VALUES('extra','R_codex_2','extra','hook')","DELETE FROM run_steps WHERE stepID='extra'")
         ] {
             try db.run(change)
-            try expect("partial")
+            try expect("partial",change)
             try db.run(undo)
-            try expect("ok")
+            try expect("ok",undo)
         }
         let edge = try HookCoverage.read(reader,client:"codex",since:now-119,through:now)
         precondition(edge.neutralTurns == 1 && edge.brokenTurns == 0 && !edge.consistent)
@@ -178,6 +178,12 @@ enum HealthProbeTests {
         precondition((past["clients"] as! [JSONObject])[0]["diagnosis"] as? String == "failing")
         let overflow = faults.deletingLastPathComponent().appendingPathComponent("overflow")
         try Data("1".utf8).write(to:overflow)
+        // The wall clock must never decide which side of the build boundary this fixture lands on.
+        try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(active.since-1))],ofItemAtPath:overflow.path)
+        try expect("ok")
+        let pastGap = try reader.health(days:7,now:now)
+        precondition((pastGap["decision"] as! JSONObject)["queued"] is NSNull)
+        try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:Double(active.since))],ofItemAtPath:overflow.path)
         try expect("unknown")
         try FileManager.default.removeItem(at:overflow)
         try writeFaults(["one":old,"two":old])

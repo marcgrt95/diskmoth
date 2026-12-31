@@ -202,7 +202,7 @@ final class Archive {
         guard let scan = load(Scan.self, "\(at).scan") else { return nil }
         cacheLock.lock()
         cache.append((at, scan))
-        if cache.count > 4 { cache.removeFirst() }
+        if cache.count > 2 { cache.removeFirst() }
         cacheLock.unlock()
         return scan
     }

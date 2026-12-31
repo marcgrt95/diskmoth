@@ -94,6 +94,45 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
+    def test_idle_ownership(self):
+        for client, event, turn in (("codex","PreToolUse","a"),("claude","UserPromptSubmit",""),("claude","PreToolUse","b")):
+            self.client=client
+            start=self.send("UserPromptSubmit",turn_id=turn)
+            records=b.read(b.BASE/"turns")
+            for row in records.values():
+                row["at"]-=b.IDLE+1
+            b.atomic(b.BASE/"turns",records)
+            fresh=self.send(event,turn_id=turn,tool_use_id="new")
+            self.assertNotEqual(fresh["turnKey"],start["turnKey"],(client,event))
+            self.assertEqual(fresh["seq"],1)
+            self.assertFalse(fresh["ambiguous"])
+
+    def test_targeted_and_read(self):
+        (self.root/"review").mkdir()
+        (self.root/"review"/"noise").touch()
+        for client in b.CLIENTS:
+            self.client=client
+            self.send("UserPromptSubmit",turn_id="focus")
+            def row(phase, cmd, key):
+                return self.send(phase,turn_id="focus",tool_use_id=key,tool_input={"command":cmd})
+            for cmd in ("cat review/noise","rg needle","ls","pwd"):
+                result=row("PreToolUse",cmd,cmd)
+                self.assertEqual((result["task"],result["objects"]),("read",[]))
+            for cmd in ("cat x > review/y","cat x && touch review/y","rg --pre foo bar"):
+                self.assertNotEqual(row("PreToolUse",cmd,cmd)["task"],"read")
+            dest=self.root/"builds"/client
+            dest.parent.mkdir(exist_ok=True)
+            cmd="swiftc a.swift -o builds/"+client
+            before=row("PreToolUse",cmd,"create")
+            dest.write_text("test")
+            after=row("PostToolUse",cmd,"create")
+            self.assertEqual(before["focus"],after["focus"])
+            self.assertEqual(before["objects"],[])
+            self.assertEqual([o["path"] for o in after["objects"]],["builds/"+client])
+            self.assertTrue(after["objects"][0]["declared"])
+            self.assertNotIn("focus",row("PreToolUse","swiftc a -o review/../foo","escape"))
+            self.assertNotIn("focus",row("PreToolUse","swiftc a -o review/private.mov","media"))
+
     def test_pressure_keeps_both_clients(self):
         # Reproduce an 8 MiB burst without touching any real archive.
         for n in range(8):
@@ -104,7 +143,7 @@ class Receiver(unittest.TestCase):
         sample=dict(version=1,fields="a"*100000)
         for client in b.CLIENTS:
             b.enqueue(client,"PreToolUse","step_begin","s","extra","key",int(b.time.time()),
-                      None,[str(self.root)],{str(self.root):("coding","unknown",sample,False,None,0)})
+                      None,[str(self.root)],{str(self.root):("coding","unknown",sample,False,None,0,None)})
             packet,=[f for f in b.BASE.glob("*.json") if f.stat().st_size>2 and b.read(f)["seq"]==1 and b.read(f)["phase"]=="step_begin"]
             reduced=b.read(packet)
             self.assertTrue(reduced["partial"])
@@ -125,7 +164,7 @@ class Receiver(unittest.TestCase):
         sample=dict(version=1,fields="a"*900000)
         for i in range(6):
             b.enqueue("codex","PreToolUse","step_begin","s","turn",str(i),int(b.time.time()),
-                      None,names,{k:("coding","unknown",sample,False,None,0) for k in names})
+                      None,names,{k:("coding","unknown",sample,False,None,0,None) for k in names})
         rows=[b.read(f) for f in b.BASE.glob("*.json")]
         self.assertEqual(len(rows),12)
         for root in names:
@@ -168,7 +207,7 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
-            self.assertEqual(row["receiver"],53)
+            self.assertEqual(row["receiver"],54)
             self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
         for i in range(2500):

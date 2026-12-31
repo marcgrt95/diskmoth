@@ -19,7 +19,7 @@ struct SessionLock: Codable {
     var reason: String {
         switch code {
         case "session_active": return dm("Eine Aufgabe arbeitet in diesem Ordner.")
-        case "session_uncertain": return dm("Der Kontakt ist abgebrochen. Die Prüfung der Aktivität steht aus.")
+        case "session_uncertain": return dm("Es ist unklar, ob DiskMoth die Sitzung noch erreicht. Der Löschdialog bleibt geschlossen. Eigene Ausgaben kannst du jetzt nach den Projektregeln prüfen.")
         case "mixed_parent": return dm("Der Ordner enthält geschützte oder geänderte Ergebnisse.")
         case "pending_review": return dm("Die Abnahme dieser Ausgabe steht in der App noch aus.")
         case "reuse_locked": return dm("Eine Lesesperre schützt den Testbuild.")
@@ -27,7 +27,7 @@ struct SessionLock: Codable {
         case "recent_build": return dm("Geschützter Testbuild dieser Variante.")
         case "build_unverified": return dm("Build, Variante oder erfolgreicher Abschluss nicht eindeutig belegt.")
         case "release_build": return dm("Release oder Original bleibt geschützt.")
-        case "cooldown": return dm("Die Aufgabe ist beendet. Die nächste Prüfung nach der Ruhezeit steht aus.")
+        case "cooldown": return dm("DiskMoth wartet nach Sitzungsende 15 Minuten, bevor es den Löschdialog anbietet. Eigene Ausgaben kannst du schon jetzt nach den Projektregeln prüfen.")
         default: return dm("Die Aufbewahrungsregel schützt diese Ausgabe.")
         }
     }

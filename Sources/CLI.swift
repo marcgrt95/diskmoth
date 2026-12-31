@@ -331,7 +331,8 @@ DiskMoth – Diagnose im Terminal
   agent sessions [--project NAME] | runs [--project NAME] [--since 24h] | run --id R | summary --session S
   messen [--wait 1…300] --client codex|claude --task TYP [--variant NAME] [--pfad PFAD …] [--json] -- BEFEHL …
   mcp                 Lokaler MCP-Server über stdin und stdout
-  assistent [--json] [--frisch]
+  assistent [--json] [--frisch] [--top]
+      --top zeigt je Liste bis zu fünf Einträge. Die Größe der Projektdateien zeigt den belegten Platz. Wie viel davon frei wird, ist offen. Du kannst eigene Dateien auch ohne Löschdialog jetzt nach den Projektregeln prüfen.
       --frisch prüft die Belege zum letzten Vollscan erneut.
       Aktueller freier Platz, zuletzt gemessener Zuwachs und Kandidaten zur Löschprüfung. Liest nur.
   projekte [--stunden 6|24|168] [--projekt NAME] [--json] [--frisch]
@@ -387,7 +388,8 @@ DiskMoth — terminal diagnostics
   agent sessions [--project NAME] | runs [--project NAME] [--since 24h] | run --id R | summary --session S
   messen [--wait 1…300] --client codex|claude --task TYPE [--variant NAME] [--pfad PATH …] [--json] -- COMMAND …
   mcp                 Local MCP server over stdin and stdout
-  assistent [--json] [--frisch]
+  assistent [--json] [--frisch] [--top]
+      --top shows up to five entries per list. Project file sizes show the space occupied. How much you can free up is uncertain. You can check your own files now under the project rules, even without a deletion dialog.
   projekte [--stunden 6|24|168] [--projekt NAME] [--json] [--frisch]
   loeschpruefung [--json] PATH [PATH …]
   empfehlungen [--json]
@@ -438,7 +440,7 @@ func runCommandLine(_ args: [String]) -> Bool {
     switch command {
     case "diagnose", "--status": options = ["--json", "--frisch", "--stunden", "--von", "--bis"]
     case "messen": options = ["--json", "--wait", "--pfad", "--client", "--task", "--variant"]
-    case "assistent": options = ["--json", "--frisch"]
+    case "assistent": options = ["--json", "--frisch", "--top"]
     case "projekte": options = ["--json", "--frisch", "--stunden", "--projekt"]
     case "loeschpruefung": options = ["--json","--compare"]
     case "empfehlungen", "marke", "vergleich": options = ["--json"]
@@ -456,7 +458,7 @@ func runCommandLine(_ args: [String]) -> Bool {
         guard argument.hasPrefix("-") else { rest.append(argument); continue }
         guard options.contains(argument) else { fail(dm("Unbekannte Option „\(argument)“ für „\(command)“.")) }
         guard argument == "--pfad" || values[argument] == nil else { fail(dm("Option „\(argument)“ ist doppelt angegeben.")) }
-        if ["--json", "--frisch", "--compare"].contains(argument) {
+        if ["--json", "--frisch", "--compare", "--top"].contains(argument) {
             values[argument] = []
         } else {
             guard let value = input.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
@@ -539,6 +541,24 @@ func runCommandLine(_ args: [String]) -> Bool {
         if json { emit(report) } else { printProjects(report, project: name, cleanup: plan) }
     case "assistent":
         guard rest.isEmpty else { fail(dm("Verwendung: assistent [--json]")) }
+        if values["--top"] != nil {
+            let view = StorageView(open(),now:epoch(),free:capacity(at:scanRoot)?.free,
+                                   fresh:values["--frisch"] != nil)
+            let top = view.residues().map { ProjectPriorities(report:$0,policy:view.protection,db:view.database,scan:view.scan) }
+            let options = Array((view.cleanup?.options ?? []).filter(\.suggested)
+                .sorted { ($0.privateBytes ?? 0) > ($1.privateBytes ?? 0) }.prefix(5))
+            if json { emit(QuickReview(free:view.free,scope:AgentScope.note,dialog:options.map(QuickReview.Item.init),priorities:top)) }
+            else {
+                print(AgentScope.note)
+                for option in options { print("\(option.path) · \(option.label)") }
+                if let top {
+                    print(top.title)
+                    print(top.note)
+                    for option in top.items { print("\(format(option.allocatedBytes)) · \(option.path) · \(option.next)") }
+                }
+            }
+            return true
+        }
         let report = agentReport(archive: open(), fresh: values["--frisch"] != nil)
         if json { emit(report) } else { printAgentReport(report) }
     case "loeschpruefung":

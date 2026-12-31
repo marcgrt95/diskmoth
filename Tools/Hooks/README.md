@@ -12,9 +12,9 @@ Geprüft sind Codex 0.179.0 und Claude Code 2.1.310. Die Vorschau zeigt die Vers
 
 Öffne DiskMoth vor der Einrichtung und warte auf die erste Messung. Die Hooks brauchen die Kennung des Verlaufs, damit der Start und die weiteren Schritte derselben Aufgabe zugeordnet bleiben.
 
-Erst nach Prüfung und mit installierter App ab DiskMoth 5.0 Build 53 die angezeigte Kennung für `apply --confirm KENNUNG` einsetzen. Die Vorschau zeigt beide Clients. Den geänderten Codex-Hooks über den vorgesehenen Dialog vertrauen. Bereits laufende Aufgaben mit dem alten Worker abschließen. Für die Rücknahme derselben Version nach Abschluss aller neuen Aufgaben `rollback --confirm KENNUNG` verwenden. Die Rücknahme ersetzt nur die eigenen Einträge. Fremde Hooks bleiben erhalten. Die Archivdaten bleiben liegen.
+Erst nach Prüfung und mit installierter App ab DiskMoth 5.0 Build 54 die angezeigte Kennung für `apply --confirm KENNUNG` einsetzen. Die Vorschau zeigt beide Clients. Den geänderten Codex-Hooks über den vorgesehenen Dialog vertrauen. Bereits laufende Aufgaben mit dem alten Worker abschließen. Für die Rücknahme derselben Version nach Abschluss aller neuen Aufgaben `rollback --confirm KENNUNG` verwenden. Die Rücknahme ersetzt nur die eigenen Einträge. Fremde Hooks bleiben erhalten. Die Archivdaten bleiben liegen.
 
-Wer die Hooks aus Build 41 bis 52 nutzt, führt `/usr/bin/python3 -I -S Tools/Hooks/install.py preview` aus und danach `update --confirm KENNUNG` statt `apply`. Prüfe die sechs Codex-Hooks im vorgesehenen Dialog. Der Worker bleibt aktiv. Bei laufenden Aufgaben kann sich noch die vorige Version melden. Mit `undo-update --confirm KENNUNG` wechselst du zurück. Für den vollständigen Rückbau wartest du anschließend, bis alle Aufgaben beendet sind, und nutzt den vorigen Installer.
+Wer die Hooks aus Build 41 bis 53 nutzt, führt `/usr/bin/python3 -I -S Tools/Hooks/install.py preview` aus und danach `update --confirm KENNUNG` statt `apply`. Prüfe die sechs Codex-Hooks im vorgesehenen Dialog. Der Worker bleibt aktiv. Bei laufenden Aufgaben kann sich noch die vorige Version melden. Mit `undo-update --confirm KENNUNG` wechselst du zurück. Für den vollständigen Rückbau wartest du anschließend, bis alle Aufgaben beendet sind, und nutzt den vorigen Installer.
 
 Mit Build 48 zeigt `agent health --json` unter `data.sinceUpdate.clients` pro Client, welche Empfänger seit dem Update Schritte gemeldet haben. `receiver` ist `current`, `legacy` (ohne aktuelle Kennung), `mixed` oder `unobserved`. `currentSignals` und `legacySignals` zählen Start und Ende separat. `baselineReasons` unterscheidet unvollständige Eingaben (`input`), fehlende Kennungen (`identity`), begrenzte Dateimessungen (`index`), Übertragungsgrenzen (`transport`) und ältere Meldungen ohne Grund (`legacy`). Eine stille Sitzung belegt keine vollständige Erfassung.
 
@@ -53,6 +53,10 @@ Vier bestätigte Phasen können zu verschiedenen Aufgaben gehören. Für einen v
 Ab Build 52 erkennt der Empfänger auch gruppierte Branches wie `~/Worktrees/demo/feature/layout`. Er endet am ersten Checkout und prüft höchstens acht Ebenen unter `Worktrees`. Bei der Übergabe an einen bereits laufenden Worker vor Build 52 stellt die App die geprüfte Ordneridentität kurz in `project_folders` bereit. Sie gehört weder zur manuellen Auswahl noch zu einer Löschfreigabe. Der Worker behält die Nachweise laufender Sitzungen. Für die Erfassung sind pro Schritt und Richtung höchstens 550 ms für den Index vorgesehen.
 
 Vollständige Ausgangsmessungen ab 2.000 Einträgen mit separater Messdatei bleiben bis zum Abschluss als ein Paket in der lokalen Datenbank. Die App prüft die Prüfsumme und speichert beim Abschluss nur die Unterschiede. Alte Einzelzeilen kann sie weiterhin vergleichen. Bei 64 manuell ausgewählten Projektordnern benötigt ein älterer Worker für gruppierte Worktrees einen freien Platz. Der neue Worker braucht keine Übergabezeile.
+
+## Build 54
+
+Der Empfänger erkennt einzelne Leseaufrufe und eindeutige Ausgabeziele in builds, build, review, test-results und tmp. Er führt keine Befehle aus dem Eingabetext aus. Bei einem Zielwechsel zwischen Beginn und Ende bleibt die Ausgangsmessung offen. Nach vier Stunden ohne Meldung beginnt der nächste Werkzeugaufruf einen eigenen Abschnitt. Der bisherige Worker behält die Nachweise laufender Sitzungen. Die Aktualisierung bleibt freiwillig.
 
 ## Build 53
 

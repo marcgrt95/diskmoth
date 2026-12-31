@@ -97,7 +97,7 @@ final class MCPServer {
                 guard active(key,ticket,finish:true) else { return }
                 let data = response.object["data"] as? JSONObject ?? [:]
                 let failure = response.object["error"] as? JSONObject
-                var brief = failure ?? data.filter { ["sessionID","runID","outcome","pendingReview","observedPeak","comparableGrowth","free","missing","remaining","count","total","state","planID","jobID","next","final","freeDelta","pendingFreeLoss","latestPathAt","scan","decision","unexplained","peakMedian","peakP90","expectedFreeLow","n","partial","nextChecks"].contains($0.key) }
+                var brief = failure ?? data.filter { ["sessionID","runID","outcome","projectHandoff","projectReview","dialogNext","pendingReview","observedPeak","comparableGrowth","free","missing","remaining","count","total","state","planID","jobID","next","final","freeDelta","pendingFreeLoss","latestPathAt","scan","decision","unexplained","peakMedian","peakP90","expectedFreeLow","n","partial","nextChecks"].contains($0.key) }
                 if let items = data["items"] as? [JSONObject], op == .check {
                     if let review = items.first?["projectReview"] as? JSONObject {
                         brief["projectReview"] = review.filter { $0.key != "findings" }
@@ -109,7 +109,7 @@ final class MCPServer {
                 }
                 if let insight = data["insight"] as? JSONObject { brief["verdict"] = insight["verdict"] }
                 if op == .status || op == .cleanup {
-                    for field in ["cleanupMode","target","recovery","targetGB","freeGB","missingGB",
+                    for field in ["cleanupMode","target","recovery","priorities","targetGB","freeGB","missingGB",
                                   "estimatedRecoverableGB","stackGB","mergeGB","estimatedTotalGB",
                                   "remainingAfterAllGB","basis","approvalRequired"] {
                         if let value = data[field] { brief[field] = value }

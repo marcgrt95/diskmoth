@@ -98,6 +98,10 @@ extension StorageService {
             guard path != session.root, isUnder(path,session.root), ArtifactInput.kinds.contains(input.kind),
                   ArtifactInput.retention.contains(input.retain), sessionKey(input.purpose),
                   let stamp = ArtifactStamp.read(path), stamp.device == session.device else { throw AgentError.invalid }
+            if input.purpose == "reproducible-v1" {
+                guard !observedOnly, input.retain == "until-finish",
+                      ["test-export","package-cache","import-cache"].contains(input.kind) else { throw AgentError.invalid }
+            }
             if input.purpose == "synthetic-tiff-v1" {
                 guard !observedOnly, input.kind == "review-evidence", input.retain == "until-finish",
                       ProjectReview.synthetic(path,since:started) else { throw AgentError.invalid }

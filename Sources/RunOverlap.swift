@@ -11,17 +11,52 @@ enum RunOverlap {
     }
 }
 
+// Confined to the monitor session queue. Never extrapolate missing bytes.
+final class RootSchedule {
+    private var retries: [String:(after:Int, delay:Int)] = [:]
+    func due(_ path: String, at: Int) -> Bool {
+        guard let item = retries[path] else { return true }
+        return at >= item.after || at < item.after-item.delay
+    }
+    func record(_ values: [String:RunMeasurement.Value], at: Int) {
+        retries = retries.filter { $0.value.after >= at-300 }
+        for (path,value) in values {
+            if value.bytes != nil { retries[path] = nil; continue }
+            let delay = min(120,2*(retries[path]?.delay ?? 5))
+            retries[path] = (at+delay,delay)
+        }
+    }
+}
+
 extension AgentStore {
     /// Checkpoint immediately at boundaries. A sample taken under a different peer set
     /// starts a new interval and cannot close the old one retroactively.
-    func checkpoint(at: Int, values: [String:RunMeasurement.Value], closing: String? = nil) throws {
+    func checkpoint(at: Int, values: [String:RunMeasurement.Value], closing: String? = nil, periodic: Bool = false) throws {
         let active = try rows("""
           SELECT r.id,t.rootID,t.path,t.identity,s.heartbeatAt,s.state FROM runs r
           JOIN run_roots t ON t.runID=r.id JOIN sessions s ON s.id=r.sessionID WHERE r.endedAt IS NULL
           """)
         let boot = SessionIdentity.bootTime().map(String.init) ?? ""
+        // Periodic reads touch only sampled roots. Keep *all* potential
+        // peers including stale sessions for attribution and every boundary.
+        let paths = Dictionary(uniqueKeysWithValues:Set(active.map { $0[2] }).map { ($0,folded($0)) })
+        let groups = Dictionary(grouping:active) { $0[2] }
+        var nearby = [String:[[String]]]()
+        let byIdentity = Dictionary(grouping:active.filter { !$0[3].isEmpty }) { $0[3] }
         for a in active {
-            let peers = active.filter { $0[0] != a[0] && RunOverlap.same(a[2],$0[2],a[3],$0[3]) }
+            if periodic && (values[a[2]] == nil || a[5] != "active" || !(0..<300).contains(at-(Int(a[4]) ?? 0))) { continue }
+            let path = paths[a[2]]!
+            if nearby[path] == nil {
+                nearby[path] = groups.flatMap { key, rows in
+                    let other = paths[key]!
+                    return isUnder(path,other) || isUnder(other,path) ? rows : []
+                }
+            }
+            var peers = nearby[path]!.filter { $0[0] != a[0] }
+            for other in byIdentity[a[3]] ?? [] where other[0] != a[0] {
+                let name = paths[other[2]]!
+                if !isUnder(path,name) && !isUnder(name,path) { peers.append(other) }
+            }
             let uncertain = ([a]+peers).contains { $0[5] != "active" || !(0..<300).contains(at-(Int($0[4]) ?? 0)) }
             let sharing = uncertain || boot.isEmpty || (a[3].isEmpty && values[a[2]]?.state != "absent") ? "uncertain":peers.isEmpty ? "exclusive":"shared"
             let previous = try rows("""
@@ -65,16 +100,20 @@ extension AgentStore {
         }
     }
 
-    func sampleWindows(at: Int, service: StorageService? = nil) throws {
+    func sampleWindows(at: Int, service: StorageService? = nil, schedule: RootSchedule? = nil) throws {
         let work = try rows("""
           SELECT t.path,min(coalesce(w.updatedAt,0)) AS last FROM run_roots t JOIN runs r ON r.id=t.runID
           LEFT JOIN run_windows w ON w.runID=t.runID AND w.rootID=t.rootID AND w.toSeq IS NULL
-          WHERE r.endedAt IS NULL GROUP BY t.path ORDER BY last,t.path LIMIT 8
-          """)
-        guard !work.isEmpty else { return }
-        let paths = work.map { $0[0] }
-        let values = (Archive.testLocation == nil ? nil:service?.testMeasurement?(paths)) ?? RunMeasurement.measure(paths,budget:1.5)
-        try transaction { try checkpoint(at:at,values:values) }
+          JOIN sessions s ON s.id=r.sessionID
+          WHERE r.endedAt IS NULL AND s.state='active' AND s.heartbeatAt>? AND s.heartbeatAt<=?
+          GROUP BY t.path ORDER BY last,t.path LIMIT 512
+          """,[String(at-300),String(at)])
+        let paths = Array(work.lazy.map { $0[0] }.filter { schedule?.due($0,at:at) ?? true }.prefix(8))
+        guard !paths.isEmpty else { return }
+        let values = (Archive.testLocation == nil ? nil:service?.testMeasurement?(paths)) ??
+            RunMeasurement.measure(paths,budget:1.5)
+        try transaction { try checkpoint(at:at,values:values,periodic:true) }
+        schedule?.record(values,at:at)
     }
 
     func saveQuality(_ balance: SessionSummary) throws {

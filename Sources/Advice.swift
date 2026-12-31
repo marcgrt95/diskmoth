@@ -1215,7 +1215,7 @@ final class Adviser {
                       let hash, !recent,
                       measures[index].members[row].manifest.map({ $0 == hash }) ?? true else {
                     measures[index].members[row].verdict = "geschützt"
-                    measures[index].members[row].reasons = [recent ? dm("In diesem Ordner wurden kürzlich Dateien geändert. Ruhezeit abwarten.") : Date() >= manifestEnd ? dm("Zeitlimit erreicht. Diesen Pfad einzeln prüfen und erneut messen.") : dm("Zusätzliche Dateien, Verknüpfungen oder eine Lücke in der Prüfung. Ordner behalten.")]
+                    measures[index].members[row].reasons = [recent ? dm("Die Datei wurde kürzlich geändert. DiskMoth bietet vorerst keinen Löschdialog an. Du kannst die Änderung jetzt im Projekt prüfen.") : Date() >= manifestEnd ? dm("Zeitlimit erreicht. Diesen Pfad einzeln prüfen und erneut messen.") : dm("Zusätzliche Dateien, Verknüpfungen oder eine Lücke in der Prüfung. Ordner behalten.")]
                     continue
                 }
                 measures[index].members[row].manifest = hash

@@ -14,6 +14,15 @@ final class BackgroundReads: @unchecked Sendable {
     static let block = 1 << 20
     private let lock = NSLock()
     private var next = 0.0
+    private var hidden = false
+
+    // Only the app monitor participates. CLI, foreground verification and
+    // confirmed operations never run on this shared preview timeline.
+    func setHidden(_ value: Bool) {
+        lock.lock()
+        hidden = value
+        lock.unlock()
+    }
 
     func reserve(_ bytes: Int, now: Double) -> Double {
         lock.lock()
@@ -22,7 +31,8 @@ final class BackgroundReads: @unchecked Sendable {
         // An alias probe asks for only 16 bytes but opens a file and can
         // fault an entire page. Bound the number of these operations too.
         let charge = max(bytes,16 * 1024)
-        next = start + Double(charge)/Double(rate(at:start) * Self.block)
+        let limit = hidden ? Self.block / 2 : rate(at:start) * Self.block
+        next = start + Double(charge)/Double(limit)
         return start-now
     }
 

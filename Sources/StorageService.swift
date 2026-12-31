@@ -140,6 +140,7 @@ struct StorageView {
                        "suggestedPrivateBytes":"APFS private/estimated@evidence","projects":"blocks/measured or approximate"]
         ]
         if let report = residues() {
+            result["priorities"] = try jsonValue(ProjectPriorities(report:report,policy:protection,db:database,scan:scan))
             result["leftovers"] = try jsonValue(report.summary)
             if report.summary.inspectionLimited { warnings.append("inspection_limited") }
             if report.summary.incomplete { warnings.append("partial_inventory") }

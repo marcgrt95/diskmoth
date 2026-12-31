@@ -282,13 +282,67 @@ def safe_name(name):
             and name.lower().rsplit(".",1)[-1] not in PRIVATE)
 
 
-def index(root, declared, deadline, excluded=None):
+def classify_step(payload, root):
+    """Recognize only single, literal invocations. Never evaluate shell or JS."""
+    task, variant, declared = classify(payload, root)
+    tool = payload.get("tool_input") or {}
+    name = str(payload.get("tool_name","")).lower()
+    command = tool.get("command",tool.get("cmd"))
+    code = tool.get("code",tool.get("input"))
+    if name in ("functions.exec","exec","code_mode") and isinstance(code,str):
+        match = re.fullmatch(r'\s*(?:text\(\s*)?await tools\.exec_command\((\{[^\n]*\})\)\s*\)?;?\s*',code)
+        if match:
+            try:
+                spec = json.loads(match[1])
+                if isinstance(spec,dict):
+                    return classify_step(dict(payload,tool_name="exec_command",tool_input=spec),root)
+            except ValueError:
+                pass
+    words = []
+    if name in ("bash","exec_command","functions.exec_command","shell","shell_command") and isinstance(command,str):
+        if not re.search(r"[;&|<>$\x60\n*()\\{}]",command) and len(command)<32768:
+            try:
+                words=shlex.split(command)
+            except ValueError:
+                words=[]
+            if words:
+                exe=words[0]
+                if exe in ("pwd","ls","cat","head","tail","wc","du","df","stat","uname","whoami","readlink",
+                           "/bin/ls","/bin/cat","/usr/bin/head","/usr/bin/tail"):
+                    task="read"
+                if exe=="rg" and not any(w.startswith(("--pre","--hostname-bin","--search-zip","-z")) for w in words):
+                    task="read"
+                if exe=="swiftc" or (exe in ("xcrun","/usr/bin/xcrun") and words[1:2]==["swiftc"]):
+                    task="swift"
+                    if "-o" in words[:-1]:
+                        declared.add(words[words.index("-o")+1])
+    base = tool.get("workdir") or tool.get("cwd") or payload.get("cwd")
+    targets=set()
+    absolute = {v for v in [*words,tool.get("file_path"),tool.get("output"),tool.get("output_path")]
+                if isinstance(v,str) and v.startswith("/")}
+    for rel in declared:
+        path = root / rel if str(root / rel) in absolute else Path(rel)
+        if not path.is_absolute():
+            if not isinstance(base,str) or not Path(base).is_absolute():
+                continue
+            path=Path(base)/path
+        if not path.is_relative_to(root) or ".." in path.parts:
+            continue
+        parts=path.relative_to(root).parts
+        if len(parts)>=2 and parts[0] in ("builds","review","test-results","build","tmp") and all(safe_name(p) for p in parts):
+            targets.add("/".join(parts))
+    return task,variant,targets
+
+
+def index(root, declared, deadline, excluded=None, focused=False):
     objects, partial, remaining = [], False, 16384
     size = 0
     device = root.stat().st_dev
     stack = [root / p for p in reversed(("builds","review","test-results","build","tmp"))]
     # Package trees may contain millions of files. A stamp is a hint, never a byte delta.
-    for rel in OUTPUTS:
+    if focused:
+        stack = []
+    for rel in (() if focused else OUTPUTS):
         if rel == "builds":
             continue
         p = root / rel
@@ -324,12 +378,17 @@ def index(root, declared, deadline, excluded=None):
             return objects, True
         remaining -= 1
         try:
+            if focused and p.parent.resolve() != p.parent:
+                partial = True
+                continue
             st = p.lstat()
             if st.st_dev != device or st.st_uid != os.getuid() or stat.S_ISLNK(st.st_mode) or p.resolve() != p:
                 partial = True
                 continue
             if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
                 observe(rel,st)
+            elif focused and not stat.S_ISDIR(st.st_mode):
+                partial = True
             elif stat.S_ISDIR(st.st_mode):
                 fd = os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
                 try:
@@ -671,13 +730,14 @@ def receive(client, payload):
     samples = {}
     for i,name in enumerate(current):
         root = Path(name)
-        task,variant,declared = classify(payload,root)
+        task,variant,declared = classify_step(payload,root)
+        focused = bool(declared) and phase.startswith("step") and not payload.get("_partial") and task!="read"
         until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
         excluded = []
-        objects,partial = index(root,declared,until,excluded) if phase.startswith("step") and task!="read" else ([],False)
+        objects,partial = index(root,declared,until,excluded,focused) if phase.startswith("step") and task!="read" else ([],False)
         gap = "input" if payload.get("_partial") else "index" if partial else None
         objects,partial = wire_objects(objects,bool(gap),extended=True)
-        samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded)
+        samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded),hashed("focus",*sorted(declared)) if focused else None
     with locked():
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
@@ -729,6 +789,13 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
     turns = {k:v for k,v in turns.items() if now - v["at"] < 86400}
     group = hashed(principal,turn)
     previous = turns.get(group)
+    # The resident worker forgets idle proofs. A late Post must not revive
+    # authority, nor bind the next prompt to an owner that no longer exists.
+    if previous and sid and (previous.get("idle") or now-previous["at"]>=IDLE):
+        if phase in ("begin","step_begin"):
+            previous = dict(id=uuid.uuid4().hex,roots=[],seq=0,ended=False,ambiguous=False)
+        else:
+            previous["idle"] = True
     if event == "SessionEnd":
         # A session notification is a fallback, never the beginning of a turn.
         # Codex normally omits turn_id here, even after an acknowledged Stop.
@@ -798,7 +865,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
     outgoing = []
     for name in current:
         turn_key = hashed(state["id"],name)
-        task,variant,objects,partial,gap,excluded = samples.get(name,("unknown","unknown",[],False,None,0))
+        task,variant,objects,partial,gap,excluded,focus = samples.get(name,("unknown","unknown",[],False,None,0,None))
         tool_key = None
         ambiguous = bool(state["ambiguous"])
         if phase.startswith("step"):
@@ -814,7 +881,9 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous,receiver=53,gap=gap,excludedLinks=excluded)
+                    ambiguous=ambiguous,receiver=54,gap=gap,excludedLinks=excluded)
+        if focus:
+            data["focus"] = focus
         size = len(encode(data))
         target = BASE / ("%022d-%s.json" % (time.time_ns(),uuid.uuid4().hex))
         snapshot = None

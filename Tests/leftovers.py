@@ -86,6 +86,17 @@ for folder in [project,tree,web,root/"Developer/example",root/"Library/Caches/Cy
     for p in folder.rglob("*"):
         if p.is_file() and not p.is_symlink(): unique[p.stat().st_ino]=p.stat().st_blocks*512
 assert sum(unique.values())==allrows["matchingBytes"],(sum(unique.values()),allrows)
+priorities = json.loads(subprocess.check_output([binary,"assistent","--top","--json"]))["priorities"]
+assert not priorities["grantsDeletion"]
+assert 0 < len(priorities["items"]) <= 5, priorities
+assert priorities == agent("status")["priorities"] == agent("cleanup")["priorities"]
+selected = []
+for item in priorities["items"]:
+    p = pathlib.Path(item["path"])
+    assert item["next"] and "privateBytes" not in item and "candidateId" not in item
+    assert not any(p == q or q in p.parents or p in q.parents for q in selected)
+    assert not any(x in str(p) for x in ("Original Media","secret.mov",".fcpbundle","CoreSimulator","MobileSync","session.log"))
+    selected.append(p)
 summary = agent("status")["leftovers"]
 assert summary==allrows["summary"]==json.loads(subprocess.check_output([binary,"assistent","--json"]))["leftovers"]
 assert agent("leftovers","--path",str(cache))["live"]["git"]=="ignored"
