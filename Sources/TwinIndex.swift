@@ -166,6 +166,11 @@ final class TwinIndexer {
     private var stopped = false, late = false
     private var readBytes: Int64 = 0
     private var candidates: [[TwinIndex.File]]?
+    // The candidate list is immutable for one indexer. Resume at the first
+    // unresolved bucket. Live merge checks still revalidate every file.
+    private var prefixGroups = [TwinIndex.Group]()
+    private var prefixCount = 0, prefixExamined = 0
+    private var prefixBytes: Int64 = 0
     /// Short looks of this scan. Without them a portion could spend its time on the same looks again.
     private var looks = [String:String]()
     // Pace only automatic comparisons. No sleep in user-requested checks or merge verification.
@@ -302,68 +307,79 @@ final class TwinIndexer {
     }
 
     func build(scanAt: Int,portion seconds: TimeInterval = .infinity) throws -> TwinIndex {
-        let sizes = try collected()
+        let sizes = try autoreleasepool { try collected() }
         late = false
         portion = seconds.isFinite ? Date().addingTimeInterval(seconds):.distantFuture
-        var groups = [TwinIndex.Group](), examined = 0, open = false, done: Int64 = 0
+        var groups = prefixGroups, examined = prefixExamined, open = false, done = prefixBytes
         let total = sizes.reduce(Int64(0)) { $0+$1[0].size*Int64($1.count) }
         // An imported digest or a rebuilt book may lack short samples.
         // Never let repairs consume an entire slice of a large comparison.
         var repairs = 8
-        for group in sizes {
+        for group in sizes.dropFirst(prefixCount) {
             guard running() else { break }
-            var hashes = [String:String](), samples = [String:[TwinIndex.File]]()
-            for file in group {
-                if let hash = try cached(file) { hashes[file.path] = hash }
-                else if !reading() { open = true }
-                else if file.size <= 262_144 { samples["",default:[]].append(file) }
-                else if let sample = sampleDigest(file) {
-                    samples[sample,default:[]].append(file)
-                }
-            }
-            // A warm group often has just one new file. Exclude a singleton
-            // only when *every* cached full digest has a known, different
-            // three-block sample. A match always needs the full SHA-256.
-            var knownSamples = Set<String>(), missingSample = false
-            if !hashes.isEmpty, samples.values.contains(where:{ $0.count == 1 }) {
-                // After a verified merge the clone has a new inode but the
-                // same full digest. Prefer the sample of any indexed copy
-                // before scheduling I/O, regardless of iteration order.
-                var uncovered = Set(hashes.values)
-                if group[0].size > 262_144 {
-                    for file in group {
-                        guard let hash = hashes[file.path], uncovered.contains(hash),
-                              let sample = looks[file.path] ?? book.digest(file,sample:true) else { continue }
-                        knownSamples.insert(sample)
-                        uncovered.remove(hash)
-                        if uncovered.isEmpty { break }
-                    }
-                    let start = readBytes
-                    for file in group where !uncovered.isEmpty {
-                        guard repairs > 0, readBytes-start+3*65536 <= file.size else { break }
-                        guard let hash = hashes[file.path], uncovered.contains(hash) else { continue }
-                        repairs -= 1
-                        guard reading(), let sample = sampleDigest(file) else { break }
-                        knownSamples.insert(sample)
-                        uncovered.remove(hash)
+            try autoreleasepool {
+                var hashes = [String:String](), samples = [String:[TwinIndex.File]]()
+                for file in group {
+                    if let hash = try cached(file) { hashes[file.path] = hash }
+                    else if !reading() { open = true }
+                    else if file.size <= 262_144 { samples["",default:[]].append(file) }
+                    else if let sample = sampleDigest(file) {
+                        samples[sample,default:[]].append(file)
                     }
                 }
-                missingSample = !uncovered.isEmpty
-            }
-            for (sample,list) in samples where list.count > 1 || missingSample || knownSamples.contains(sample) {
-                for file in list {
-                    guard reading() else { open = true; break }
-                    guard let hash = read(file,sample:false) else { continue }
-                    if file.size < TwinIndex.large { book.note(file,hash) }
-                    else { try db.run("INSERT OR REPLACE INTO file_hashes VALUES(?,?,?,?,?,?,?,?,?)",file.key+[hash,String(epoch())]) }
-                    hashes[file.path] = hash
+                // A warm group often has just one new file. Exclude a singleton
+                // only when *every* cached full digest has a known, different
+                // three-block sample. A match always needs the full SHA-256.
+                var knownSamples = Set<String>(), missingSample = false
+                if !hashes.isEmpty, samples.values.contains(where:{ $0.count == 1 }) {
+                    // After a verified merge the clone has a new inode but the
+                    // same full digest. Prefer the sample of any indexed copy
+                    // before scheduling I/O, regardless of iteration order.
+                    var uncovered = Set(hashes.values)
+                    if group[0].size > 262_144 {
+                        for file in group {
+                            guard let hash = hashes[file.path], uncovered.contains(hash),
+                                  let sample = looks[file.path] ?? book.digest(file,sample:true) else { continue }
+                            knownSamples.insert(sample)
+                            uncovered.remove(hash)
+                            if uncovered.isEmpty { break }
+                        }
+                        let start = readBytes
+                        for file in group where !uncovered.isEmpty {
+                            guard repairs > 0, readBytes-start+3*65536 <= file.size else { break }
+                            guard let hash = hashes[file.path], uncovered.contains(hash) else { continue }
+                            repairs -= 1
+                            guard reading(), let sample = sampleDigest(file) else { break }
+                            knownSamples.insert(sample)
+                            uncovered.remove(hash)
+                        }
+                    }
+                    missingSample = !uncovered.isEmpty
+                }
+                for (sample,list) in samples where list.count > 1 || missingSample || knownSamples.contains(sample) {
+                    for file in list {
+                        guard reading() else { open = true; break }
+                        guard let hash = read(file,sample:false) else { continue }
+                        if file.size < TwinIndex.large { book.note(file,hash) }
+                        else { try db.run("INSERT OR REPLACE INTO file_hashes VALUES(?,?,?,?,?,?,?,?,?)",file.key+[hash,String(epoch())]) }
+                        hashes[file.path] = hash
+                    }
+                }
+                examined += hashes.count
+                for (hash,equal) in Dictionary(grouping:group.filter { hashes[$0.path] != nil },by:{ hashes[$0.path]! }) where equal.count > 1 {
+                    groups.append(.init(digest:hash,files:equal))
+                }
+                if !open && !stopped {
+                    done += group[0].size*Int64(group.count)
+                    progress(done,total)
+                    if automatic && seconds.isFinite {
+                        prefixCount += 1
+                        prefixExamined = examined
+                        prefixBytes = done
+                        prefixGroups.append(contentsOf:groups.dropFirst(prefixGroups.count))
+                    }
                 }
             }
-            examined += hashes.count
-            for (hash,equal) in Dictionary(grouping:group.filter { hashes[$0.path] != nil },by:{ hashes[$0.path]! }) where equal.count > 1 {
-                groups.append(.init(digest:hash,files:equal))
-            }
-            if !open { done += group[0].size*Int64(group.count); progress(done,total) }
         }
         let partial = stopped ? "cancelled":open ? "time_limit":nil
         if partial == nil { book.keep(sizes.joined()) } else { book.save() }

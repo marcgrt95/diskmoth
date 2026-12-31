@@ -130,6 +130,8 @@ final class AgentStore {
         let flags = (write ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY) | SQLITE_OPEN_NOFOLLOW
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { throw Self.unavailable }
         sqlite3_busy_timeout(db, 2000)
+        // Set only on a brand new file, before schema reads. Never VACUUM a live archive.
+        if !present { try run("PRAGMA page_size=1024") }
         try run("PRAGMA foreign_keys=ON")
         try run("PRAGMA trusted_schema=OFF")
         let version = try scalar("PRAGMA user_version")

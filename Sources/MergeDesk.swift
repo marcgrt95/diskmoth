@@ -55,7 +55,13 @@ final class MergeDesk {
     private func read(_ value: () -> Bool) -> Bool { lock.lock(); defer { lock.unlock() }; return value() }
 
     /// Compares files of the current scan. Known versions cost no reading, so a stop loses little.
-    func compare(_ scan: Scan, automatic: Bool = true) {
+    func compare(_ source: Scan, automatic: Bool = true) {
+        // The reader needs only the exclusion list and scan timestamp.
+        var slim = source
+        slim.arrivals = nil
+        slim.residue = nil
+        slim.entries = []
+        let scan = slim
         var mine = 0
         flag { stopIndex = false; round += 1; mine = round }
         queue.async(qos:automatic ? .utility : .userInitiated,flags:.enforceQoS) { [self, mine] in
@@ -80,7 +86,7 @@ final class MergeDesk {
     /// Between two portions a merge, a refresh or a newer scan gets its turn.
     private func portion(_ indexer: TwinIndexer,_ at: Int) {
         // A stopped comparison keeps the previous result. Its versions are checked live anyway.
-        let index = try? indexer.build(scanAt:at,portion:Self.portion)
+        let index = autoreleasepool { try? indexer.build(scanAt:at,portion:Self.portion) }
         if let index, index.partial != "cancelled" || archive.twins() == nil { try? archive.save(index) }
         if index?.partial == "time_limit" {
             return queue.async(qos:indexer.automatic ? .utility : .userInitiated,flags:.enforceQoS) { [self] in portion(indexer,at) }

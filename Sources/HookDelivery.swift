@@ -76,6 +76,31 @@ struct HookDelivery: Codable {
         // attach, before taking the write lock. Ack needs only the fingerprint.
         let (observed,packet) = action == "receive" || action == "attach" ? try observations(db) : ([],nil)
         let fingerprint = try payloadDigest()
+        // The on-disk worker queue holds the original envelope until the
+        // separate ACK. Only coalesce first deliveries with a proven live owner.
+        // On any failure, including a rollback by SQLite, use the durable
+        // two-stage receipt path below. Keep build notices on the attach path.
+        if grouped, action == "receive", phase.hasPrefix("step"), !ambiguous,
+           now-occurredAt < 86_399, let proof,
+           !(phase == "step_begin" && ["swift","xcodebuild","godot-export","gradle"].contains(task)) {
+            do {
+                let stored = try db.transaction { () -> Bool in
+                    guard try db.scalar("SELECT 1 FROM hook_events WHERE eventID=?",[eventID]) == nil,
+                          let owner = try db.scalar("SELECT id FROM sessions WHERE requestID=?",[requestID]) else { return false }
+                    let session = try db.session(owner,proof:proof)
+                    guard session.ended == nil, session.root == root, session.client == client else { return false }
+                    try db.run("""
+                        INSERT INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
+                          payloadDigest,state,attempts,updatedAt,sessionID,code,revision)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,'recorded',0,?,?,?,3)
+                        """,[eventID,client,revision,turnKey,toolKey,phase,String(seq),String(occurredAt),String(now),
+                             digest([db.archiveID,root]),fingerprint,String(now),owner,partial ? "baseline_missing":nil])
+                    try db.recordStep(self,objects:observed,packet:packet,run:session.runID,late:false)
+                    return true
+                }
+                if stored { return "recorded" }
+            } catch { /* Retry through the original receipt protocol. */ }
+        }
         // Preserve the receipt across a failed step, even if SQLITE_FULL rolls
         // back the entire second transaction. Recheck ownership under its lock.
         func process(_ action: String) throws -> String {
