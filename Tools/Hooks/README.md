@@ -54,6 +54,10 @@ Ab Build 52 erkennt der Empfänger auch gruppierte Branches wie `~/Worktrees/dem
 
 Vollständige Ausgangsmessungen ab 2.000 Einträgen mit separater Messdatei bleiben bis zum Abschluss als ein Paket in der lokalen Datenbank. Die App prüft die Prüfsumme und speichert beim Abschluss nur die Unterschiede. Alte Einzelzeilen kann sie weiterhin vergleichen. Bei 64 manuell ausgewählten Projektordnern benötigt ein älterer Worker für gruppierte Worktrees einen freien Platz. Der neue Worker braucht keine Übergabezeile.
 
+## Build 56
+
+Die Ereignisse behalten ihren eigenen Puffer von 8 MiB. Bei vielen gleichzeitigen Schritten darf die Warteschlange auf dem Laufwerk für Dateimessungen über 8 MiB hinaus wachsen. Die Obergrenze ist dann der kleinere Wert aus 64 MiB und einem Hundertachtundzwanzigstel des verfügbaren Platzes. Unter 1 GiB freiem Platz oder bei unbekanntem Speicherstand bleibt es bei 8 MiB. Bereits erfasste Messungen bleiben erhalten. Bei einem Engpass hat die Meldung des Schritts weiter Vorrang.
+
 ## Build 54
 
 Der Empfänger erkennt einzelne Leseaufrufe und eindeutige Ausgabeziele in builds, build, review, test-results und tmp. Er führt keine Befehle aus dem Eingabetext aus. Bei einem Zielwechsel zwischen Beginn und Ende bleibt die Ausgangsmessung offen. Nach vier Stunden ohne Meldung beginnt der nächste Werkzeugaufruf einen eigenen Abschnitt. Der bisherige Worker behält die Nachweise laufender Sitzungen. Die Aktualisierung bleibt freiwillig.

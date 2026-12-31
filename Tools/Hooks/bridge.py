@@ -721,7 +721,8 @@ def receive(client, payload):
         return
     phase = ("end" if event in END else "begin" if event == "UserPromptSubmit" else
              "step_begin" if event == "PreToolUse" else "step_end")
-    deadline = time.monotonic() + (.85 if client == "claude" else .55)
+    started = time.monotonic()
+    deadline = started + 1.1
     def identifier(name):
         value = payload.get(name)
         if value is not None and (not isinstance(value,str) or len(value) > 4096):
@@ -768,7 +769,7 @@ def receive(client, payload):
         samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded),hashed("focus",*sorted(declared)) if focused else None
     # Allow a parallel burst of durable writes to drain. Keep the wait
     # inside the client timeout. The worker and fault writer keep their limit.
-    with locked(min(1.15,max(.35,deadline+.65-time.monotonic()))):
+    with locked(min(1.15,max(.35,started+1.6-time.monotonic()))):
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
 
@@ -808,6 +809,19 @@ def fault(code,client="unknown"):
 
 
 def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature=None):
+    def snapshot_limit(required):
+        # Samples live on disk, never load the queue into memory. Under
+        # pressure preserve the original bound and the separate event reserve.
+        base = 8 << 20
+        if required <= base:
+            return base
+        try:
+            fs = os.statvfs(BASE)
+            free = fs.f_bavail * fs.f_frsize
+        except OSError:
+            return base
+        return max(base,min(64 << 20,free // 128))
+
     marker = ARCHIVE / "agent.initialized"
     archive_id = marker.read_text() if marker.is_file() and not marker.is_symlink() else "new"
     salt = read(BASE/"salt") if (BASE/"salt").exists() else uuid.uuid4().hex
@@ -921,7 +935,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         # Avoid dropping an entire multi-root turn when just one sample is large.
         if size > LIMIT and isinstance(objects,dict):
             blob = encode(objects)
-            if snapshots + len(blob) <= 8 * 1024 * 1024:
+            if snapshots + len(blob) <= snapshot_limit(snapshots + len(blob)):
                 snapshot = objects
                 snapshots += len(blob)
                 data["objects"] = dict(sample=target.stem,sha256=hashlib.sha256(blob).hexdigest())

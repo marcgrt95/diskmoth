@@ -163,6 +163,11 @@ class Receiver(unittest.TestCase):
             self.assertNotIn("focus",row("PreToolUse","swiftc a -o review/private.mov","media"))
 
     def test_pressure_keeps_both_clients(self):
+        from unittest.mock import patch
+        with patch.object(b.os,"statvfs",side_effect=OSError()):
+            self.check_small_volume()
+
+    def check_small_volume(self):
         # Reproduce an 8 MiB burst without touching any real archive.
         for n in range(8):
             f=b.BASE/("%022d-%032x.json"%(n,n))
@@ -189,6 +194,15 @@ class Receiver(unittest.TestCase):
         self.assertFalse((b.BASE/"overflow").exists())
 
     def test_pressure_keeps_sequence_across_roots(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        for gib,partial in ((1,True),(16,False)):
+            with self.subTest(gib=gib), patch.object(b.os,"statvfs",return_value=SimpleNamespace(f_bavail=gib<<18,f_frsize=4096)):
+                self.check_burst(partial)
+            for f in b.BASE.iterdir():
+                f.unlink()
+
+    def check_burst(self,partial):
         names=[str(self.root),str(self.root.parent/"other")]
         sample=dict(version=1,fields="a"*900000)
         for i in range(6):
@@ -198,8 +212,10 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),12)
         for root in names:
             self.assertEqual(sorted(r["seq"] for r in rows if r["root"]==root),list(range(1,7)))
-        self.assertTrue(any(r["gap"]=="transport" and r["partial"] for r in rows))
-        self.assertLessEqual(sum(f.stat().st_size for f in b.BASE.glob("*.sample")),8388608)
+        self.assertEqual(any(r["gap"]=="transport" and r["partial"] for r in rows),partial)
+        if not partial:
+            self.assertTrue(all(not r["partial"] and "sample" in r["objects"] for r in rows))
+        self.assertLessEqual(sum(f.stat().st_size for f in b.BASE.glob("*.sample")),(8 if partial else 64)<<20)
         self.assertFalse((b.BASE/"overflow").exists())
 
     def test_grouped_checkout(self):
