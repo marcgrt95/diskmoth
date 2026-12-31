@@ -94,6 +94,35 @@ class Receiver(unittest.TestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
+    def test_parallel_start(self):
+        import threading
+        fd = os.open(b.BASE,os.O_RDONLY)
+        b.fcntl.flock(fd,b.fcntl.LOCK_EX)
+        unlock = threading.Timer(.43,os.close,args=(fd,))
+        unlock.start()
+        try:
+            row=self.send("PreToolUse",tool_use_id="parallel",tool_name="Read")
+            self.assertEqual((row["phase"],row["task"],row["partial"]),("step_begin","read",False))
+        finally:
+            unlock.join()
+
+    def test_transient_directory(self):
+        from unittest.mock import patch
+        with patch.object(b,"index",side_effect=[([{"bad":True}],True),([],False)]) as probe:
+            row=self.send("PreToolUse",tool_use_id="retry")
+            self.assertEqual(probe.call_count,2)
+            self.assertFalse(row["partial"])
+            self.assertEqual(row["objects"],[])
+        with patch.object(b,"index",side_effect=FileNotFoundError()):
+            row=self.send("PreToolUse",tool_use_id="lost")
+            self.assertEqual((row["phase"],row["partial"],row["gap"]),("step_begin",True,"index"))
+
+    def test_find_command(self):
+        for cmd,read in [("find review -type f -print",True),("find review -delete",False),
+                         ("find review -exec touch tmp/out",False),("find review > tmp/log",False)]:
+            row=self.send("PreToolUse",tool_use_id=cmd,tool_input={"command":cmd})
+            self.assertEqual(row["task"]=="read",read)
+
     def test_idle_ownership(self):
         for client, event, turn in (("codex","PreToolUse","a"),("claude","UserPromptSubmit",""),("claude","PreToolUse","b")):
             self.client=client
@@ -207,7 +236,7 @@ class Receiver(unittest.TestCase):
             row=self.send(event,turn_id="one",call_id="secret-a")
             self.assertFalse(row["partial"])
             self.assertLessEqual(len(b.encode(row)),64000)
-            self.assertEqual(row["receiver"],54)
+            self.assertEqual(row["receiver"],56)
             self.assertIsNone(row["gap"])
             self.assertEqual(row["objects"]["count"],1480)
         for i in range(2500):

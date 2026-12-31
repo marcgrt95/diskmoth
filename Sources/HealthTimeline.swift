@@ -9,6 +9,29 @@ final class HealthTimeline {
     private var analysis = HealthAnalysis()
     private var stopped = false
     private var restored = false
+    private var visible = true
+
+    // Keep the latest menu reading and all unsaved frames. Reload the
+    // timeline from its journal when the window opens, even between ticks.
+    func setVisible(_ value: Bool) {
+        queue.async { [self] in
+            guard !stopped, visible != value else { return }
+            visible = value
+            if !visible {
+                restored = false
+                samples = backlog.pending.isEmpty ? Array(samples.suffix(1)) : backlog.pending
+            } else if let last = samples.last {
+                flush(now:last.at)
+            }
+            emit()
+        }
+    }
+
+    private func emit() {
+        let snapshot = samples
+        let failed = !backlog.pending.isEmpty
+        DispatchQueue.main.async { [update] in update(snapshot,failed) }
+    }
     private var retryAfter = 0.0
     private var retryDelay = 5.0
     private var backlog = HealthBacklog()
@@ -27,11 +50,11 @@ final class HealthTimeline {
             if ProcessInfo.processInfo.systemUptime >= retryAfter {
                 flush(now:frame.at)
             }
-            samples.append(frame)
-            samples = HealthFrame.compact(samples,now:frame.at)
-            let snapshot = samples
-            let saveFailed = !backlog.pending.isEmpty
-            DispatchQueue.main.async { [update] in update(snapshot,saveFailed) }
+            if visible || !backlog.pending.isEmpty {
+                samples.append(frame)
+                samples = HealthFrame.compact(samples,now:frame.at)
+            } else { samples = [frame] }
+            emit()
         }
     }
 
@@ -39,7 +62,7 @@ final class HealthTimeline {
         do {
             if history == nil { history = try HealthHistory(folder,write:true) }
             guard let store = history else { return }
-            if !restored {
+            if visible && !restored {
                 let cutoff = samples.first?.at ?? now
                 samples = try store.chart(now:now).filter { $0.at < cutoff } + samples
                 restored = true

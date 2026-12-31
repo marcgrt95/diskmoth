@@ -37,7 +37,7 @@ enum HealthFixture {
         }
         try db.run("""
           INSERT INTO hook_events(eventID,client,clientVersion,turnKey,toolKey,phase,seq,occurredAt,receivedAt,rootKey,
-            payloadDigest,sessionID,state,attempts,updatedAt) VALUES(?,?,'3.0.r54',?,?,?,?,?,?,?,'sample',?,?,0,?)
+            payloadDigest,sessionID,state,attempts,updatedAt) VALUES(?,?,'3.0.r56',?,?,?,?,?,?,?,'sample',?,?,0,?)
           """,[key+"_\(phase)",client,key,(1...2).contains(phase) ? tool:nil,
               ["begin","step_begin","step_end","end"][phase],String(phase+1),t,t,"root_"+client,
               session,pending ? "recorded":"acknowledged",t])

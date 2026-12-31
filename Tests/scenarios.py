@@ -154,7 +154,7 @@ def install_round_trip():
     module.FILES = {c:module.HOME/(c+".json") for c in bridge.CLIENTS}
     info = module.HOME / "Applications/DiskMoth.app/Contents/Info.plist"
     info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"54","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString":"5.0","CFBundleVersion":"56","CFBundleIdentifier":"io.github.marcgrt95.diskmoth"}))
     module.client_version = lambda c:(0,179,0) if c=="codex" else (2,1,310)
     jobs = []
     module.subprocess = types.SimpleNamespace(run=lambda args,**kw:jobs.append(args))
@@ -180,7 +180,7 @@ def install_round_trip():
             assert not jobs and not module.PLIST.exists() and not module.TARGET.exists()
         marker.write_bytes(b"a_" + b"0"*32)
         supported_info = info.read_bytes()
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="53")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="55")))
         try:
             module.main()
             raise AssertionError("old apps cannot decode the new format")
@@ -204,10 +204,10 @@ def install_round_trip():
         module.TARGET = module.BASE / ("bridge-"+module.DIGEST+".py")
         sys.argv = ["install","update","--confirm",module.DIGEST]
         # A receiver upgrade needs the new decoder even on a legacy worker.
-        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="53")))
+        info.write_bytes(plistlib.dumps(dict(plistlib.loads(supported_info),CFBundleVersion="55")))
         try:
             module.main()
-            raise AssertionError("updating the receiver requires build 54")
+            raise AssertionError("updating the receiver requires build 56")
         except SystemExit as error:
             assert "App-Version" in str(error)
         assert module.PLIST.read_bytes() == job and not module.TARGET.exists()
@@ -392,7 +392,7 @@ for c in bridge.CLIENTS:
         submit("PreToolUse",tool="a",drain=False)
         queued, = bridge.BASE.glob("*.json")
         payload = bridge.read(queued)
-        assert payload["excludedLinks"] == 1 and payload["receiver"] == 54
+        assert payload["excludedLinks"] == 1 and payload["receiver"] == 56
         assert not payload["partial"] and payload["objects"]["count"] >= 1481
         for change in ({"unwanted":"secret"},{"count":2001},{"length":393217},{"checksum":"AA=="},
                        {"fields":"AAAA"},{"ids":""},{"version":2}):
