@@ -16,6 +16,7 @@ BASE = HOME / ".local/share/diskmoth-hooks"
 SOURCE = Path(__file__).with_name("bridge.py").read_bytes()
 # Build 41 worker. Keep its process, original snapshot and in-memory proofs alive.
 WORKER_SHA = "34840e463c48794374d572fc36d89436fc678a45f0479cc436e785251eed8fa3"
+BUILD56_SHA = "97c7899f81d4fc221a761464181fcf88803eb7f8d7bcb501de3bc3f481c32032"
 BUILD54_SHA = "ee7cb0b8a7d523b229a7236e961a6d1c7190b191f614abb9c27bbd7b457a6e20"
 BUILD53_SHA = "1d67deeda48328ade64cf41937421186fc01e9a3c4c5d880ea7c922f854699f8"
 BUILD52_SHA = "0c07b642ae6b9da062324185dda58489004ba967d973336d13ee80785ad1868f"
@@ -117,7 +118,7 @@ def checked_bridge(path, sha):
 def update_receivers(original, undo):
     # Build 42 could be a clean install or a receiver update on a build 41 worker.
     # Pin both scripts independently and never replace the resident worker or its plist.
-    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA,BUILD48_SHA,BUILD51_SHA,BUILD52_SHA,BUILD53_SHA,BUILD54_SHA)}
+    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA,BUILD48_SHA,BUILD51_SHA,BUILD52_SHA,BUILD53_SHA,BUILD54_SHA,BUILD56_SHA)}
     if PLIST.resolve() != PLIST:
         raise ValueError("Worker wurde geändert.")
     job = plistlib.loads(PLIST.read_bytes())
