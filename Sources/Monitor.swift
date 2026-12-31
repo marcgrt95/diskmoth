@@ -347,6 +347,12 @@ final class Monitor {
     func setWatching(_ visible: Bool) {
         queue.async { [self] in
             watching = visible
+            health?.setVisible(visible || Archive.testLocation != nil)
+            if !visible && Archive.testLocation == nil {
+                board.residues = nil
+                board.priorities = nil
+                publish(capacityOnly:true)
+            }
             if Archive.testLocation == nil { BackgroundReads.shared.setHidden(!visible) }
             updateSampling()
             if visible { board.residueKey = nil; panelRevision &+= 1; publish(); refreshMerge(true); if claim >= 0, !executing, !startup.pending(.stacks) { stackDesk.refresh() } }
@@ -416,6 +422,7 @@ final class Monitor {
                 self?.onHealth?(frames,failed)
             }
             health = timeline
+            timeline.setVisible(watching || Archive.testLocation != nil)
             recorder = CapacityRecorder(initial: pulses, consumer: queue,
                 read: { capacity(at: scanRoot) },
                 inspect: { at, free in
@@ -1479,6 +1486,12 @@ final class Monitor {
                                       options:board.cleanup?.options ?? [],candidates:candidates,previous:archive.auditHistory(),
                                       checks:checkedRevision == revision ? auditChecks : [])
             board.audit = audit
+            // Audit and CLI remain independent of the window. Rebuild the
+            // display rows on open, not on every hidden capacity tick.
+            if !watching && Archive.testLocation == nil {
+                board.residues = nil
+                board.priorities = nil
+            }
             if claim >= 0, let record = audit.record {
                 do { try archive.saveAudit(record) }
                 catch { board.error = dm("Verlauf der Selbstkontrolle konnte nicht gespeichert werden.") }

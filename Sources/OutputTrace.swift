@@ -54,7 +54,7 @@ extension AgentStore {
         // thousands of indexed rows. Both operations share the receipt transaction.
         // Inline events used to dirty thousands of SQLite index pages twice.
         // Persist only one authenticated baseline, including an absent focused target.
-        if opening && ((packet != nil && objects.count >= 2000) || e.focus != nil || (e.receiver == 54 && !objects.isEmpty) || (e.receiver == 53 && objects.count >= 32)) {
+        if opening && ((packet != nil && objects.count >= 2000) || e.focus != nil || ((e.receiver == 54 || e.receiver == 56) && !objects.isEmpty) || (e.receiver == 53 && objects.count >= 32)) {
             let body = try packet.map { String(decoding:$0,as:UTF8.self) } ?? encoded(objects)
             guard body.utf8.count <= 1048576 else { throw AgentError.invalid }
             // Packed paths are already checked for uniqueness by HookObjects.

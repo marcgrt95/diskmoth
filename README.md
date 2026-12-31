@@ -16,11 +16,16 @@ Prüfe die Vorschläge und entscheide selbst, was weg kann. DiskMoth zeigt dir v
   <img src="https://github.com/user-attachments/assets/99dba6ec-5d24-4f57-b455-4e6fe15ea46a" alt="DiskMoth mit Mondfalter in der Seitenleiste. Die Ansicht Aufräumen zeigt den Speicherverlauf und Vorschläge mit Beispieldaten.">
 </picture>
 
-## DiskMoth 5.0 · Build 55
+## DiskMoth 5.0 · Build 56
+
+Bei geschlossenem Fenster behält die Menüleiste den letzten Lastwert. Die App speichert die Messungen weiter und lädt die Kurve beim Öffnen neu. Die Liste der Projektdateien wird beim Öffnen aus dem letzten Bestand aufgebaut.
+
+Der Empfänger wartet bei parallelen Meldungen kurz auf die Warteschlange. Wenn sich ein Ordner während der Claude-Messung ändert, kann der Empfänger die Stichprobe einmal im verbleibenden Zeitbudget wiederholen. Er verwirft dabei den ersten Versuch. Fehlt der Start ganz, bleibt die Zuordnung offen. Die App rekonstruiert keine Ausgangswerte aus späteren Meldungen.
+
 
 Der automatische Vollscan berücksichtigt die CPU-Zeit des Lesethreads. Je nach Auslastung kann er länger dauern. Manuelle Scans starten ohne diese Pausen. Beim automatischen Dateivergleich setzt DiskMoth die Arbeit bei der ersten offenen Größengruppe fort. Vor einer Aktion prüft die App die Dateien erneut.
 
-Die Zustandsabfrage zählt nur Empfänger 54 als aktuell. Ältere Meldungen bleiben sichtbar. Die App bündelt bei eindeutiger Zuordnung den Eingang und den Arbeitsschritt in einer Transaktion. Neue Datenbanken nutzen Seiten mit 1 KiB. Bestehende Datenbanken behalten ihre Seitengröße. `Tests/writes55.py` prüft das Wachstum des SQLite-Protokolls mit acht Schritten. Die physische Schreibrate des Macs wird dabei nicht gemessen.
+Die Zustandsabfrage zählt nur Empfänger 56 als aktuell. Ältere Meldungen bleiben sichtbar. Die App bündelt bei eindeutiger Zuordnung den Eingang und den Arbeitsschritt in einer Transaktion. Neue Datenbanken nutzen Seiten mit 1 KiB. Bestehende Datenbanken behalten ihre Seitengröße. `Tests/writes55.py` prüft das Wachstum des SQLite-Protokolls mit acht Schritten. Die physische Schreibrate des Macs wird dabei nicht gemessen.
 
 
 **Kurzabfrage für Codex und Claude**

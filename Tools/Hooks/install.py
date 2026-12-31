@@ -16,6 +16,7 @@ BASE = HOME / ".local/share/diskmoth-hooks"
 SOURCE = Path(__file__).with_name("bridge.py").read_bytes()
 # Build 41 worker. Keep its process, original snapshot and in-memory proofs alive.
 WORKER_SHA = "34840e463c48794374d572fc36d89436fc678a45f0479cc436e785251eed8fa3"
+BUILD54_SHA = "ee7cb0b8a7d523b229a7236e961a6d1c7190b191f614abb9c27bbd7b457a6e20"
 BUILD53_SHA = "1d67deeda48328ade64cf41937421186fc01e9a3c4c5d880ea7c922f854699f8"
 BUILD52_SHA = "0c07b642ae6b9da062324185dda58489004ba967d973336d13ee80785ad1868f"
 BUILD51_SHA = "00fd0d03f71bf74faa138901e615bdae2c08554cc99c95d3e03bff0606df3d8e"
@@ -116,7 +117,7 @@ def checked_bridge(path, sha):
 def update_receivers(original, undo):
     # Build 42 could be a clean install or a receiver update on a build 41 worker.
     # Pin both scripts independently and never replace the resident worker or its plist.
-    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA,BUILD48_SHA,BUILD51_SHA,BUILD52_SHA,BUILD53_SHA)}
+    known = {BASE/("bridge-"+sha[:20]+".py"):sha for sha in (WORKER_SHA,BUILD42_SHA,BUILD45_SHA,BUILD47_SHA,BUILD48_SHA,BUILD51_SHA,BUILD52_SHA,BUILD53_SHA,BUILD54_SHA)}
     if PLIST.resolve() != PLIST:
         raise ValueError("Worker wurde geändert.")
     job = plistlib.loads(PLIST.read_bytes())
@@ -141,6 +142,7 @@ def update_receivers(original, undo):
         # Only the receiver waits longer for parallel enqueues. Running workers
         # keep their original code, owner proofs and retry state.
         locks = locks.replace(b"until = time.monotonic()+.35", b"until = time.monotonic()+.07")
+        locks = locks.replace(b"timeout=.35",b"").replace(b"until = time.monotonic()+timeout",b"until = time.monotonic()+.07")
         return prefix.rstrip(), locks, serve.rsplit(b"\n    else:\n",1)[0], tail
     if worker_code(worker.read_bytes()) != worker_code(SOURCE):
         raise ValueError("Worker wurde geändert.")
@@ -233,7 +235,7 @@ def main():
         binary = HOME/"Applications/DiskMoth.app/Contents/MacOS/DiskMoth"
         info = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())
         if (info.get("CFBundleIdentifier") != "io.github.marcgrt95.diskmoth" or snapshot.exists()
-                or not str(info.get("CFBundleVersion","")).isdecimal() or int(info["CFBundleVersion"]) < 54
+                or not str(info.get("CFBundleVersion","")).isdecimal() or int(info["CFBundleVersion"]) < 56
                 or info.get("CFBundleShortVersionString") not in ("3.0","3.1","3.2","3.3","4.0","4.1","4.2","5.0")):
             raise SystemExit("App-Version oder Sicherung prüfen.")
         # A first receipt can create the archive. Without a stable archive ID, the next

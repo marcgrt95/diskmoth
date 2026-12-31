@@ -13,14 +13,14 @@ struct HookDelivery: Codable {
     var focus: String?
 
     private var revision: String {
-        guard let receiver, receiver == 48 || receiver == 51 || receiver == 52 || receiver == 53 || receiver == 54 else { return hookVersion }
+        guard let receiver, receiver == 48 || receiver == 51 || receiver == 52 || receiver == 53 || receiver == 54 || receiver == 56 else { return hookVersion }
         let reason = partial && ["input","identity","index","transport"].contains(gap ?? "") ? "." + gap! : ""
         return "3.0.r\(receiver)" + ((excludedLinks ?? 0) > 0 ? ".links" : "") + reason
     }
 
     func observations(_ db: AgentStore) throws -> ([TraceObject],Data?) {
         guard let ref = _objects.reference else { return (objects,nil) }
-        guard receiver == 51 || receiver == 52 || receiver == 53 || receiver == 54 else { throw AgentError.invalid }
+        guard receiver == 51 || receiver == 52 || receiver == 53 || receiver == 54 || receiver == 56 else { throw AgentError.invalid }
         let (rows,data) = try ref.load(db)
         guard TraceObject.validBatch(rows,root) else { throw AgentError.invalid }
         return (rows,data.first == 123 ? data:nil)
@@ -64,7 +64,7 @@ struct HookDelivery: Codable {
     }
 
     func record(_ db: AgentStore, action: String, proof: String?, now: Int, retry: Int? = nil, grouped: Bool = false) throws -> String {
-        guard focus.map({ receiver == 54 && sessionKey($0) && phase.hasPrefix("step") }) ?? true,
+        guard focus.map({ (receiver == 54 || receiver == 56) && sessionKey($0) && phase.hasPrefix("step") }) ?? true,
               ["codex","claude"].contains(client), ["begin","step_begin","step_end","end"].contains(phase),
               [eventID,turnKey,toolKey ?? "a"].allSatisfy(sessionKey), !phase.hasPrefix("step") || toolKey != nil,
               ["read","coding","unknown","swift","xcodebuild","godot-export","gradle","playwright","test"].contains(task),

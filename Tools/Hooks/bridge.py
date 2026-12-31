@@ -312,6 +312,12 @@ def classify_step(payload, root):
                     task="read"
                 if exe=="rg" and not any(w.startswith(("--pre","--hostname-bin","--search-zip","-z")) for w in words):
                     task="read"
+                # Plain inspection of source trees needs no output index.
+                if (exe in ("find","/usr/bin/find") and len(words)>1
+                        and not any(w.startswith("-") and w not in
+                            ("-name","-type","-maxdepth","-mindepth","-print","-print0","-iname","-path","-size")
+                            for w in words[1:])):
+                    task="read"
                 if exe=="swiftc" or (exe in ("xcrun","/usr/bin/xcrun") and words[1:2]==["swiftc"]):
                     task="swift"
                     if "-o" in words[:-1]:
@@ -360,7 +366,12 @@ def index(root, declared, deadline, excluded=None, focused=False):
     # never through a possibly substituted parent. Do not retain directory handles.
     seen = set()
     def observe(rel, st):
-        nonlocal size
+        nonlocal size, partial
+        try:
+            rel.encode("utf-8")
+        except UnicodeError:
+            partial = True
+            return
         obj = dict(path=rel, object=hashed(st.st_dev,st.st_ino,st.st_birthtime)[:24],
                    generation=hashed(st.st_mtime_ns,st.st_ctime_ns,st.st_size,st.st_blocks)[:24],
                    bytes=st.st_blocks*512, declared=rel in declared)
@@ -710,7 +721,7 @@ def receive(client, payload):
         return
     phase = ("end" if event in END else "begin" if event == "UserPromptSubmit" else
              "step_begin" if event == "PreToolUse" else "step_end")
-    deadline = time.monotonic() + .55
+    deadline = time.monotonic() + (.85 if client == "claude" else .55)
     def identifier(name):
         value = payload.get(name)
         if value is not None and (not isinstance(value,str) or len(value) > 4096):
@@ -730,23 +741,42 @@ def receive(client, payload):
     samples = {}
     for i,name in enumerate(current):
         root = Path(name)
-        task,variant,declared = classify_step(payload,root)
+        try:
+            task,variant,declared = classify_step(payload,root)
+        except (ValueError,TypeError,OSError,RuntimeError):
+            task,variant,declared = "unknown","unknown",set()
+            payload = dict(payload,_partial=True)
         focused = bool(declared) and phase.startswith("step") and not payload.get("_partial") and task!="read"
         until = time.monotonic()+max(0,deadline-time.monotonic())/(len(current)-i)
         excluded = []
-        objects,partial = index(root,declared,until,excluded,focused) if phase.startswith("step") and task!="read" else ([],False)
+        objects,partial = [],False
+        if phase.startswith("step") and task!="read":
+            # Never lose the event because a checkout vanished during a probe.
+            # Discard the first snapshot on retry. Combining two different
+            # directory generations could manufacture a false creation.
+            for attempt in range(2):
+                excluded.clear()
+                try:
+                    objects,partial = index(root,declared,until,excluded,focused)
+                except (OSError,ValueError,RuntimeError,UnicodeError):
+                    objects,partial = [],True
+                if (not partial or client!="claude" or attempt or len(objects)>4096
+                        or time.monotonic()+.2 >= until):
+                    break
         gap = "input" if payload.get("_partial") else "index" if partial else None
         objects,partial = wire_objects(objects,bool(gap),extended=True)
         samples[name] = task,variant,objects,partial,gap or ("transport" if partial else None),len(excluded),hashed("focus",*sorted(declared)) if focused else None
-    with locked():
+    # Allow a parallel burst of durable writes to drain. Keep the wait
+    # inside the client timeout. The worker and fault writer keep their limit.
+    with locked(min(1.15,max(.35,deadline+.65-time.monotonic()))):
         enqueue(client,event,phase,sid,turn,tool,now,identifier("agent_id"),current,samples,signature)
 
 
 @contextmanager
-def locked():
+def locked(timeout=.35):
     fd = os.open(BASE,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
-        until = time.monotonic()+.35
+        until = time.monotonic()+timeout
         while True:
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -881,7 +911,7 @@ def enqueue(client,event,phase,sid,turn,tool,now,agent,current,samples,signature
         data = dict(eventID=event_id, client=client, turnKey=turn_key, toolKey=tool_key, phase=phase,
                     root=name, task=task, variant=variant, outcome=outcome, hookVersion=VERSION,
                     seq=state["seq"], occurredAt=now, partial=partial, objects=objects,
-                    ambiguous=ambiguous,receiver=54,gap=gap,excludedLinks=excluded)
+                    ambiguous=ambiguous,receiver=56,gap=gap,excludedLinks=excluded)
         if focus:
             data["focus"] = focus
         size = len(encode(data))

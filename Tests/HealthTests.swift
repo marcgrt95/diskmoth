@@ -15,6 +15,22 @@ struct HealthTests {
         schedule54.record(["a":RunMeasurement.Value(state:"measured",bytes:0,identity:"test")],at:130)
         precondition(schedule54.due("a",at:131))
         let archive = try Archive(folder)
+        let timelineFolder = folder.appendingPathComponent("hidden")
+        try FileManager.default.createDirectory(at:timelineFolder,withIntermediateDirectories:true)
+        var windows = [[Int]]()
+        let timeline = HealthTimeline(folder:timelineFolder) { frames, failed in
+            precondition(!failed)
+            windows.append(frames.map(\.at))
+        }
+        let tick = epoch()-60
+        timeline.setVisible(false)
+        for t in [tick,tick+15,tick+30] { timeline.observe(reading(t)) }
+        timeline.setVisible(true)
+        timeline.setVisible(false)
+        timeline.stop()
+        let until = Date().addingTimeInterval(3)
+        while windows.count < 6 && Date() < until { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+        precondition(windows == [[],[tick],[tick+15],[tick+30],[tick,tick+15,tick+30],[tick+30]])
         try timelineBatches(Archive(folder.appendingPathComponent("batches")))
         // Missed timers must not cause a simultaneous burst. A manual
         // comparison pre-empts only its own slot. Shutdown drops the rest.
