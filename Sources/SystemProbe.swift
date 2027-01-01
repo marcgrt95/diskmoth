@@ -47,7 +47,8 @@ struct Pulse: Codable {
 
 /// Runs a tool with a time limit. Returns nil when it cannot start or is cut off.
 func execute(_ executable: String, _ args: [String], timeout seconds: Double = 8, cwd: String? = nil,
-             outputLimit: Int? = nil, environment: [String: String] = [:], clean: Bool = false, input: Data? = nil) -> (status: Int32, output: Data)? {
+             outputLimit: Int? = nil, environment: [String: String] = [:], clean: Bool = false, input: Data? = nil,
+             consume: ((Data) -> Void)? = nil) -> (status: Int32, output: Data)? {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = args
@@ -80,7 +81,24 @@ func execute(_ executable: String, _ args: [String], timeout seconds: Double = 8
     }
     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: timeout)
     let output: Data
-    if let outputLimit {
+    if let consume {
+        precondition(outputLimit == nil)
+        let handle = pipe.fileHandleForReading
+        do {
+            while try autoreleasepool(invoking: { () throws -> Bool in
+                guard let block = try handle.read(upToCount:65536), !block.isEmpty else { return false }
+                consume(block)
+                return true
+            }) {}
+        } catch {
+            try? handle.close()
+            if process.isRunning { process.terminate() }
+            exited.wait()
+            timeout.cancel()
+            return nil
+        }
+        output = Data()
+    } else if let outputLimit {
         let handle = pipe.fileHandleForReading
         var data = Data()
         while data.count <= outputLimit {
@@ -140,43 +158,74 @@ struct OpenHandle {
 /// lsof -F0 separates fields with NUL and records with a newline. A filename
 /// itself can contain newlines. Stream one file at a time instead of retaining
 /// every substring and a second copy of the complete process table.
-func forEachHandle(_ data: Data, _ visit: (OpenHandle) -> Void) {
-    var pid: Int32 = 0
-    var process = ""
-    var current: OpenHandle?
-    data.withUnsafeBytes { raw in
-        let bytes = raw.bindMemory(to:UInt8.self)
-        guard let base = bytes.baseAddress else { return }
-        var start = 0
-        while start < bytes.count {
-            let zero = memchr(base+start,0,bytes.count-start)
-            let end = zero.map { UnsafeRawPointer(base).distance(to:$0) } ?? bytes.count
-            var tag = start
-            start = end+1
-            while tag < end && bytes[tag] == 10 { tag += 1 }
-            guard tag < end else { continue }
-            let value = String(decoding:bytes[(tag+1)..<end],as:UTF8.self)
-            switch bytes[tag] {
-            case UInt8(ascii:"p"):
-                if let current { visit(current) }
-                current = nil
-                pid = Int32(value) ?? 0
-                process = ""
-            case UInt8(ascii:"c"): process = value
-            case UInt8(ascii:"f"):
-                if let current { visit(current) }
-                current = OpenHandle(pid:pid,process:process)
-            case UInt8(ascii:"a"): current?.access = value
-            case UInt8(ascii:"t"): current?.type = value
-            case UInt8(ascii:"D"): current?.device = value
-            case UInt8(ascii:"i"): current?.inode = value
-            case UInt8(ascii:"s"): current?.bytes = Int64(value) ?? 0
-            case UInt8(ascii:"n"): current?.path = value
-            default: break
+struct HandleReader {
+    private var pid: Int32 = 0
+    private var process = ""
+    private var current: OpenHandle?
+    private var tail = Data()
+    private(set) var valid = true
+    private(set) var received = false
+
+    mutating func feed(_ block: Data, _ visit: (OpenHandle) -> Void) {
+        guard valid, !block.isEmpty else { return }
+        received = true
+        tail.append(block)
+        // Decode only complete fields, including multi-byte file names.
+        if let end = tail.lastIndex(of:0) {
+            let ready = tail[...end]
+            tail = Data(tail[(end+1)...])
+            parse(ready,visit)
+        }
+        if tail.count > 1 << 20 { valid = false; tail = Data() }
+    }
+
+    mutating func finish(_ visit: (OpenHandle) -> Void) {
+        guard valid else { return }
+        if !tail.isEmpty { parse(tail,visit); tail = Data() }
+        if let current { visit(current) }
+        current = nil
+    }
+
+    private mutating func parse(_ data: Data, _ visit: (OpenHandle) -> Void) {
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to:UInt8.self)
+            guard let base = bytes.baseAddress else { return }
+            var start = 0
+            while start < bytes.count {
+                let zero = memchr(base+start,0,bytes.count-start)
+                let end = zero.map { UnsafeRawPointer(base).distance(to:$0) } ?? bytes.count
+                var tag = start
+                start = end+1
+                while tag < end && bytes[tag] == 10 { tag += 1 }
+                guard tag < end else { continue }
+                let value = String(decoding:bytes[(tag+1)..<end],as:UTF8.self)
+                switch bytes[tag] {
+                case UInt8(ascii:"p"):
+                    if let current { visit(current) }
+                    current = nil
+                    pid = Int32(value) ?? 0
+                    process = ""
+                case UInt8(ascii:"c"): process = value
+                case UInt8(ascii:"f"):
+                    if let current { visit(current) }
+                    current = OpenHandle(pid:pid,process:process)
+                case UInt8(ascii:"a"): current?.access = value
+                case UInt8(ascii:"t"): current?.type = value
+                case UInt8(ascii:"D"): current?.device = value
+                case UInt8(ascii:"i"): current?.inode = value
+                case UInt8(ascii:"s"): current?.bytes = Int64(value) ?? 0
+                case UInt8(ascii:"n"): current?.path = value
+                default: break
+                }
             }
         }
     }
-    if let current { visit(current) }
+}
+
+func forEachHandle(_ data: Data, _ visit: (OpenHandle) -> Void) {
+    var reader = HandleReader()
+    reader.feed(data,visit)
+    reader.finish(visit)
 }
 
 private func handles(_ data: Data) -> [OpenHandle] {
@@ -472,9 +521,8 @@ struct Activity {
             }
         }
         let seconds = min(12,deadline?.timeIntervalSinceNow ?? 12)
-        guard !roots.isEmpty, seconds > 0,
-              let result = execute("/usr/sbin/lsof", ["-nP", objects ? "-F0pcfatDin":"-F0pcfatn"], timeout:seconds) else { return activity }
-        activity.openFilesRead = result.status == 0 && !result.output.isEmpty
+        guard !roots.isEmpty, seconds > 0 else { return activity }
+        var complete = true
         let watched = Set(roots)
         let ancestors = watched.count < 24 ? Set<Substring>():Set(watched.map { $0[...] })
         func matches(_ path: String) -> Bool {
@@ -487,13 +535,13 @@ struct Activity {
             }
             return watched.contains("/")
         }
-        forEachHandle(result.output) { handle in
+        func receive(_ handle: OpenHandle) {
             guard handle.type == "REG" || handle.type == "DIR" else { return }
             if objects, handle.type == "REG" {
                 // The object counts even without a path. An entry without an object could be any file.
                 if handle.device.hasPrefix("0x"), let device = UInt32(handle.device.dropFirst(2),radix:16), let inode = UInt64(handle.inode) {
                     activity.holders["\(Int32(bitPattern:device)):\(inode)",default:[]].insert(handle.pid)
-                } else if handle.pid != getpid() { activity.openFilesRead = false }
+                } else if handle.pid != getpid() { complete = false }
             }
             guard handle.path.hasPrefix("/") else { return }
             let path = readablePath(handle.path)
@@ -501,6 +549,11 @@ struct Activity {
             activity.open.append(OpenFile(pid: handle.pid, process: handle.process, path: path,
                                           writing: handle.access == "w" || handle.access == "u"))
         }
+        var reader = HandleReader()
+        let result = execute("/usr/sbin/lsof", ["-nP", objects ? "-F0pcfatDin":"-F0pcfatn"],
+                             timeout:seconds,consume:{ reader.feed($0,receive) })
+        reader.finish(receive)
+        activity.openFilesRead = result?.status == 0 && reader.received && reader.valid && complete
         return activity
     }
 
