@@ -14,6 +14,29 @@ enum HealthProbeTests {
         precondition(handles.map(\.path) == ["/a\nb","/é","/end"] && handles[1].type == "DIR")
         precondition(handles[0].device == "0xA" && handles[0].inode == "999" && handles[0].access == "u")
         precondition(handles[0].bytes == 3_000_000_000 && handles[1].bytes == 0 && handles[2].inode.isEmpty)
+        let input = Data(stream.utf8)
+        for width in 1...input.count {
+            var reader = HandleReader(), parsed = [OpenHandle]()
+            for start in stride(from:0,to:input.count,by:width) {
+                reader.feed(input[start..<min(start+width,input.count)]) { parsed.append($0) }
+            }
+            reader.finish { parsed.append($0) }
+            precondition(reader.valid && reader.received && parsed.count == handles.count)
+            for (a,b) in zip(parsed,handles) {
+                precondition(a.pid == b.pid && a.process == b.process && a.path.utf8.elementsEqual(b.path.utf8))
+                precondition(a.type == b.type && a.device == b.device && a.inode == b.inode && a.access == b.access && a.bytes == b.bytes)
+            }
+        }
+        var bad = HandleReader()
+        bad.feed(Data(repeating:1,count:(1 << 20)+1)) { _ in fatalError() }
+        precondition(!bad.valid)
+        var large = HandleReader(), count = 0
+        let record = Data("p42\0cApp\0f9\0tREG\0n/tmp/fixture\0\n".utf8)
+        var source = Data()
+        for _ in 0..<12000 { source.append(record) }
+        let piped = execute("/bin/cat",[],input:source,consume:{ large.feed($0) { _ in count += 1 } })
+        large.finish { _ in count += 1 }
+        precondition(piped?.status == 0 && piped?.output.isEmpty == true && count == 12000 && large.valid)
         let expired = Activity.capture(under:[scanRoot],deadline:.distantPast,objects:true)
         precondition(!expired.openFilesRead && expired.processes.contains { $0.pid == getpid() })
         func device(_ inode: UInt64 = 10, changed: Int = 100, off: Bool = true) -> SimDevice {
