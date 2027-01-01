@@ -37,7 +37,8 @@ def exercise(binary, tree, home):
     dbfile = home/"agent/state.sqlite"
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True,isolation_level=None)) as db:
         build = plistlib.loads((binary.parents[1]/"Info.plist").read_bytes())["CFBundleVersion"]
-        assert build=="56"
+        source = Path(__file__).resolve().parents[1] / "Resources" / "Info.plist"
+        assert build == plistlib.loads(source.read_bytes())["CFBundleVersion"]
         identity, = db.execute("SELECT archiveID FROM meta").fetchone()
         with (home/"agent/hook-window-v1").open("x") as f:
             json.dump(dict(build=build,archive=identity,since=int(time.time()),counts={}),f)

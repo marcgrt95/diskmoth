@@ -186,6 +186,7 @@ bash Tests/scenarios.sh "$diskmoth" --release 5.0
 python3 -B Tests/portable.py "$diskmoth"
 node Tests/panel.test.js
 bash Tests/health.sh
+bash Tests/panel-io.sh
 python3 -B Tests/health-window.py "$diskmoth"
 ```
 

@@ -359,7 +359,7 @@ struct HookDelivery: Codable {
 }
 
 extension AgentStore {
-    func health(days: Int, now: Int) throws -> JSONObject {
+    func health(days: Int, now: Int, cache: PanelCoverage? = nil) throws -> JSONObject {
         let first = now-days*86400, window = HookWindow.read(self)
         // Report current deliveries even while an earlier build's gap awaits
         // reconciliation. It still invalidates the historical delivery rate.
@@ -370,7 +370,7 @@ extension AgentStore {
         let hasLog = HookDelivery.hasLog(self)
         try run("SAVEPOINT hook_health")
         do {
-            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog,priorGap:historical)
+            let result = try reportHealth(days:days,now:now,window:window,queue:queue,allFaults:faults,hasLog:hasLog,priorGap:historical,cache:cache)
             try run("RELEASE hook_health")
             return result
         } catch {
@@ -381,7 +381,7 @@ extension AgentStore {
     }
 
     private func reportHealth(days: Int,now: Int,window: HookWindow?,queue: [HookDelivery]?,
-                              allFaults: [HookDelivery.Fault]?,hasLog: Bool,priorGap: Bool) throws -> JSONObject {
+                              allFaults: [HookDelivery.Fault]?,hasLog: Bool,priorGap: Bool,cache: PanelCoverage?) throws -> JSONObject {
         let first = now-days*86400, since = String(first)
         let faults = (allFaults ?? []).filter { $0.at >= first }
         let backlogView = try HookBacklog(self,queue:queue)
@@ -395,12 +395,12 @@ extension AgentStore {
                 SELECT 1 FROM hook_events WHERE client=? AND occurredAt>=? AND occurredAt<? LIMIT 1
                 """,[client,String(min(first,update)),String(max(first,update))]) != nil
             let periods = try HookCoverage.periods(self,client:client,since:first,through:now,
-                                                   update:different ? update:nil)
+                                                   update:different ? update:nil,cache:cache)
             let pairs = periods.history
             knownPairs[client] = periods.current
             var details = [[String]]()
             if pairs.receipts == nil || periods.current.receipts == nil {
-                details = try rows("""
+                details = try cache?.details ?? rows("""
                     SELECT state,phase,code,count(*),clientVersion,sum(attempts),min(occurredAt),max(updatedAt)
                     FROM hook_events WHERE client=? AND occurredAt BETWEEN ? AND ?
                     GROUP BY state,phase,code,clientVersion,occurredAt<CAST(? AS INTEGER)

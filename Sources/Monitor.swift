@@ -341,12 +341,19 @@ final class Monitor {
     var onOutage: ((Outage) -> Void)?
     /// Another app already owns this archive.
     var onBusy: ((Int32) -> Void)?
+    private let panelDemand = PanelDemand()
+    func showSystem(_ visible: Bool) {
+        queue.async { [self] in
+            if panelDemand.show(visible && watching), visible && watching { publish() }
+        }
+    }
     private var watching = false
 
     /// The window is open. Recommendations then follow every scan.
     func setWatching(_ visible: Bool) {
         queue.async { [self] in
             watching = visible
+            if !visible { panelDemand.show(false) }
             health?.setVisible(visible || Archive.testLocation != nil)
             if !visible && Archive.testLocation == nil {
                 board.residues = nil
@@ -1455,7 +1462,7 @@ final class Monitor {
             board.sessions = (try? db.overview(now:now)) ?? []
             if watching || Archive.testLocation != nil {
                 board.reviewCount = (try? ReviewQueue.cases(db).filter { $0.state=="pending" }.count) ?? 0
-                board.traces = try? TracePanel.read(db,now:now,previous:board.traces)
+                board.traces = try? TracePanel.read(db,now:now,previous:board.traces,demand:panelDemand)
                 board.reviews = (try? db.pendingReviews()) ?? []
             }
         }

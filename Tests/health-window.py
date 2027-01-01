@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory(prefix="diskmoth-load.", dir="/private/tmp") as
             if (h.menu && h.samples.length >= 2 && !h.stale && Number.isFinite(s.cpu) &&
                 document.querySelector('#pulse-chart') && s.processCount>0)
               document.body.append('NATIVE-LOAD-OK');"""},
+        {"js": "if (!board.traces?.health) document.body.append('LIGHT-PAGE-OK'); navigate('system')"},
+        {"wait": 2},
+        {"js": "if (traceParse(board.traces?.health)?.decision && document.querySelector('.sp-readout')) document.body.append('SYSTEM-PAGE-OK')"},
         {"text": str(output)}, {"quit": True}
     ]))
     # Exercise the real session owner and its child across several samples.
@@ -60,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix="diskmoth-load.", dir="/private/tmp") as
     assert job.returncode == 0, job.stderr[:256]
     session = json.loads(job.stdout)["data"]["sessionID"]
     assert "NATIVE-LOAD-OK" in output.read_text()
+    assert "LIGHT-PAGE-OK" in output.read_text() and "SYSTEM-PAGE-OK" in output.read_text()
     assert (home/"load-v1.sqlite").is_file()
     report = cli("health")
     current = report["load"]

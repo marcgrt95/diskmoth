@@ -362,3 +362,26 @@ final class AgentStore {
         return fd
     }
 }
+
+extension AgentStore {
+    /// The buffer is borrowed only until the next sqlite3_step.
+    func visitCoverage(_ sql: String,_ args: [String],
+                       _ visit: (String,Int64,UnsafeRawBufferPointer,Bool,Bool) -> Void) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil) == SQLITE_OK else { throw failure() }
+        defer { sqlite3_finalize(stmt) }
+        for (i,value) in args.enumerated() {
+            guard sqlite3_bind_text(stmt,Int32(i+1),value,-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self)) == SQLITE_OK else { throw failure() }
+        }
+        while true {
+            switch sqlite3_step(stmt) {
+            case SQLITE_DONE: return
+            case SQLITE_ROW:
+                let id = sqlite3_column_text(stmt,0).map { String(cString:$0) } ?? ""
+                guard let bytes = sqlite3_column_blob(stmt,2) else { throw AgentError.store }
+                visit(id,sqlite3_column_int64(stmt,1),UnsafeRawBufferPointer(start:bytes,count:Int(sqlite3_column_bytes(stmt,2))),sqlite3_column_int(stmt,3) != 0,sqlite3_column_int(stmt,4) != 0)
+            default: throw failure()
+            }
+        }
+    }
+}
