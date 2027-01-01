@@ -287,6 +287,23 @@ final class Monitor {
     private var daily: ProjectReport?
     private var marks: [Int: TimelineMark] = [:]
     private var probeScans: [String: Scan] = [:]
+    // Use the existing timer. Long-running scans may take many minutes
+    // between idle points. Return only unused allocator pages off-queue.
+    private var lastRelief = -Double.infinity
+    private let reliefGate = DispatchSemaphore(value:1)
+    private func releaseIdlePages() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !watching, !executing, now-lastRelief >= 9 else { return }
+        var usage = rusage_info_v2()
+        guard read_process_usage(getpid(),&usage) == 0, usage.ri_phys_footprint > 115_000_000,
+              reliefGate.wait(timeout:.now()) == .success else { return }
+        lastRelief = now
+        DispatchQueue.global(qos:.utility).async { [reliefGate] in
+            malloc_zone_pressure_relief(nil,0)
+            reliefGate.signal()
+        }
+    }
+
     private var budgetTimer: DispatchSourceTimer?
     private var samplingBudget = false
     private var lastBeat = 0
@@ -325,7 +342,6 @@ final class Monitor {
     private var gapPending: Bool { watcher.needsScan }
     private var lastProbedEvents = 0
     private var probeFree: Int64?
-    private var incidentCount = 0
     private let jump: Int64 = {
         Int64(ProcessInfo.processInfo.environment["DISKMOTH_SPRUNG"] ?? "").map { $0 * mib } ?? gb
     }()
@@ -452,7 +468,7 @@ final class Monitor {
             probeFree = scan?.free
             let budgetTimer = DispatchSource.makeTimerSource(queue:queue)
             budgetTimer.schedule(deadline:.now()+5,repeating:.seconds(5),leeway:.milliseconds(500))
-            budgetTimer.setEventHandler { [weak self] in self?.resumeStack(); self?.sampleBudget() }
+            budgetTimer.setEventHandler { [weak self] in self?.resumeStack(); self?.sampleBudget(); self?.releaseIdlePages() }
             self.budgetTimer = budgetTimer
             budgetTimer.resume()
             buildMarks()
@@ -1510,8 +1526,8 @@ final class Monitor {
         }
         board.trend = SpaceTrend(pulses, now: now)
         board.rate = board.trend?.perMinute ?? 0
-        let found = findIncidents(pulses, minimum: jump, now: now)
         if watching || Archive.testLocation != nil {
+            let found = findIncidents(pulses, minimum: jump, now: now)
             let from = now - board.range
             let lines = series(pulses, from: from, to: now)
             var shown = marks.values.filter { $0.at >= from }
@@ -1535,7 +1551,6 @@ final class Monitor {
             board.freshness = freshness(archive: archive, pulses: pulses, now: now, events: watcher.running)
         }
         schedulePanel()
-        incidentCount = found.count
         let files = ["\(scan?.at ?? 0).scan","empfehlungen.lzfse","nachmessungen.lzfse","massnahmen.json","einstellungen.json"].map { name -> String in
             var st = stat()
             guard lstat(archive.folder.appendingPathComponent(name).path,&st) == 0 else { return "-" }
@@ -1685,7 +1700,7 @@ final class Monitor {
             guard let reading = capacity(at:scanRoot) else { return }
             if let db = try? AgentStore(archive.folder,write:true) {
                 try? db.sampleActive(free:reading.free,at:epoch())
-                try? db.sampleWindows(at:epoch(),schedule:self.rootSchedule)
+                try? db.sampleWindows(at:epoch(),schedule:self.rootSchedule,watcher:self.watcher)
             }
         }
     }
@@ -1725,9 +1740,6 @@ final class Monitor {
             lifeline.beat()
             if claim >= 0 { HookDelivery.reapSamples(archive.folder) }
             watcher.forget(before: at - 7_200)
-            if !watching && !board.advising && !executing {
-                malloc_zone_pressure_relief(nil,0)
-            }
         }
         if claim >= 0 && (at < lastWork || at-lastWork >= 14) {
             lastWork = at
@@ -1909,6 +1921,7 @@ final class Monitor {
         var configured = scanOptions(archive: archive)
         scanPacing = background && scanRoot == dataRoot ? ScanPacing() : nil
         configured.pacing = scanPacing
+        configured.scanSamples = { [weak recorder] in recorder?.scanSamples() }
         let options = configured
         scanner.async { [self] in
             let outcome = Result { () throws -> Scan in

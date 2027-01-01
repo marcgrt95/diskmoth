@@ -89,14 +89,14 @@ enum TwinRules {
             bare[folder] = hit
             return hit
         }
-        for (root,all) in Dictionary(grouping:paths,by:{ TwinRoot($0)?.path ?? "" }) where !root.isEmpty && running() {
+        for (root,all) in Dictionary(grouping:paths,by:{ path in autoreleasepool { TwinRoot(path)?.path ?? "" } }) where !root.isEmpty && running() {
             let files = all.filter { path in autoreleasepool { !stored((path as NSString).deletingLastPathComponent,root) } }
             if TwinRoot(root)?.open == true, !repository(root) { result.formUnion(loose(files,root)); continue }
             // One question for the whole folder. Without a readable repository there is no answer for any file in it.
             guard !files.isEmpty, Workspace.git(root,["rev-parse","--is-inside-work-tree"]) == "true" else { continue }
             var failures = 0
             for start in stride(from:0,to:files.count,by:2000) where running() {
-                ask(root,files[start..<min(files.count,start+2000)],&result,&failures,running)
+                autoreleasepool { ask(root,files[start..<min(files.count,start+2000)],&result,&failures,running) }
             }
         }
         return result

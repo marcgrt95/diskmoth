@@ -26,7 +26,7 @@ struct ProjectTrace: Codable {
     var comparison = "baseline"
     var previousAt: Int?
     var deltaBytes: Int64?
-    var origin: Origin?
+    @SparseEvidence var origin: Origin? = nil
     struct WriteSample: Codable {
         let app: String
         let at: Int

@@ -5,6 +5,26 @@ struct HealthTests {
     static func main() throws {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
+        var quiet = Watcher.QuietRoots()
+        let root58 = "/fixture/build"
+        func choose(_ at: Int,_ last: Int,_ available: Bool = true) -> [String] {
+            quiet.select([[root58,String(last)]],at:at,available:available)
+        }
+        precondition(choose(100,0) == [root58])
+        quiet.change("/fixture/build2/file",lost:false)
+        precondition(choose(105,100).isEmpty)
+        precondition(choose(110,100) == [root58])
+        quiet.change("/fixture/Build/sub/file",lost:false)
+        precondition(choose(115,110) == [root58])
+        quiet.change("/fixture",lost:false)
+        precondition(choose(120,115) == [root58])
+        quiet.change("/unrelated",lost:true)
+        precondition(choose(125,120) == [root58])
+        precondition(choose(130,125,false) == [root58])
+        precondition(choose(135,130) == [root58] && choose(140,0) == [root58])
+        precondition(choose(110,140) == [root58])
+        precondition(ScanPacing.adjustedShare(other:0) == ScanPacing.share)
+        precondition(ScanPacing.adjustedShare(other:1) < ScanPacing.share && ScanPacing.adjustedShare(other:1) > 0)
         let schedule54 = RootSchedule()
         let missed54 = RunMeasurement.Value(state:"partial",bytes:nil,identity:nil)
         schedule54.record(["a":missed54],at:100)
@@ -15,6 +35,7 @@ struct HealthTests {
         schedule54.record(["a":RunMeasurement.Value(state:"measured",bytes:0,identity:"test")],at:130)
         precondition(schedule54.due("a",at:131))
         let archive = try Archive(folder)
+        try compactScanChecks(archive.folder)
         let timelineFolder = folder.appendingPathComponent("hidden")
         try FileManager.default.createDirectory(at:timelineFolder,withIntermediateDirectories:true)
         var windows = [[Int]]()
@@ -444,5 +465,44 @@ struct HealthTests {
             do { _ = try ToolRegistry.parse(["health"]+args+["--json"]); fatalError() }
             catch { precondition((error as? AgentError)?.code == "invalid_arguments") }
         }
+    }
+}
+
+extension HealthTests {
+    static func compactScanChecks(_ folder: URL) throws {
+        let key = ResidueIndex.Key(location:.init(project:"test",root:scanRoot),path:scanRoot,kind:"build")
+        let part = ResidueIndex.Part(key:key)
+        let encoder = JSONEncoder()
+        let raw = try encoder.encode(part)
+        let fields = try JSONSerialization.jsonObject(with:raw) as! [String:Any]
+        precondition(fields["trace"] == nil && fields["pendingGit"] == nil && fields["sessionStorage"] == nil)
+        var copy = try JSONDecoder().decode(ResidueIndex.Part.self,from:raw)
+        copy.trace = ProjectTrace(firstSeen:10,unchangedSince:10)
+        let populated = try encoder.encode(copy)
+        let flat = try JSONSerialization.jsonObject(with:populated) as! [String:Any]
+        precondition((flat["trace"] as? [String:Any])?["firstSeen"] as? Int == 10)
+        let restored = try JSONDecoder().decode(ResidueIndex.Part.self,from:populated)
+        copy.trace?.firstSeen = 12
+        precondition(part.trace == nil && restored.trace?.firstSeen == 10 && copy.trace?.firstSeen == 12)
+        print("part stride",MemoryLayout<ResidueIndex.Part>.stride)
+        precondition(MemoryLayout<ResidueIndex.Part>.stride < 384)
+
+        let root = folder.appendingPathComponent("aggregate")
+        let fm = FileManager.default
+        try fm.createDirectory(at:root.appendingPathComponent("sub"),withIntermediateDirectories:true)
+        let file = root.appendingPathComponent("a")
+        try Data(repeating:3,count:16384).write(to:file)
+        try fm.linkItem(at:file,to:root.appendingPathComponent("sub/b"))
+        try fm.createSymbolicLink(at:root.appendingPathComponent("alias"),withDestinationURL:file)
+        try Data().write(to:root.appendingPathComponent("empty"))
+        try Data(repeating:2,count:8192).write(to:root.appendingPathComponent("sub/c"))
+        var options = ScanOptions(root:root.path,includeRoot:true)
+        let normal = try inventory(options)
+        options.totalsOnly = true
+        let small = try inventory(options)
+        precondition(normal.visible > 0 && normal.files >= 3 && normal.directories == 2)
+        precondition(normal.visible == small.visible && normal.newBytes == small.newBytes)
+        precondition(normal.files == small.files && normal.directories == small.directories)
+        precondition(normal.deniedCount == small.deniedCount && small.entries.isEmpty)
     }
 }

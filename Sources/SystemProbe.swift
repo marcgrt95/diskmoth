@@ -447,6 +447,10 @@ struct Activity {
     private static let observation = NSLock()
 
     static func capture(under roots: [String], deadline: Date? = nil, objects: Bool = false) -> Activity {
+        autoreleasepool { captureSnapshot(under:roots,deadline:deadline,objects:objects) }
+    }
+
+    private static func captureSnapshot(under roots: [String], deadline: Date?, objects: Bool) -> Activity {
         let gated = !roots.isEmpty && deadline == nil && observation.lock(before:Date().addingTimeInterval(0.35))
         defer { if gated { observation.unlock() } }
         var activity = Activity()

@@ -453,7 +453,7 @@ enum HealthProbeTests {
             precondition(c["receiver"] as? String == "legacy" && c["state"] as? String == "partial")
         }
         precondition(ScanPacing.delay(cpu:0,elapsed:0.012) == 0)
-        precondition(ScanPacing.delay(cpu:0.1,elapsed:0.012) == 0.25)
+        precondition(ScanPacing.delay(cpu:1,elapsed:0.012) == 1.5)
         precondition(ScanPacing.delay(cpu:0.1*ScanPacing.share,elapsed:0.012) > 0)
         try db.run("UPDATE hook_events SET clientVersion='3.0.r56' WHERE phase='step_begin'")
         c = try result()

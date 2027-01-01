@@ -72,10 +72,36 @@ final class ScanPacing {
     private var requested = false
     func expedite() { lock.lock(); requested = true; lock.unlock() }
     // Charge actual thread CPU, not time spent waiting on the filesystem.
-    // The automatic walker gets 0.25% of total CPU (bounded on small Macs).
-    static let share = min(0.08,max(0.02,Double(ProcessInfo.processInfo.activeProcessorCount)*0.0025))
-    static func delay(cpu: Double, elapsed: Double) -> Double {
-        min(0.25,max(0,cpu/share-elapsed))
+    // Every few seconds give other work in this process priority. Maintain
+    // progress even while busy, and do not charge CPU from other programs.
+    static let share = min(0.08,max(0.01,Double(ProcessInfo.processInfo.activeProcessorCount)*0.0018))
+    static func adjustedShare(other: Double) -> Double {
+        let cores = Double(ProcessInfo.processInfo.activeProcessorCount)
+        return min(share,max(min(0.012,cores*0.00035),cores*0.0039-other))
+    }
+    private var baseline: (time:Double,total:Double,walker:Double)?
+    private var target = ScanPacing.share
+    func rest(cpu: Double, elapsed: Double, consumed: UInt64) {
+        let time = ProcessInfo.processInfo.systemUptime
+        if baseline == nil || time-(baseline?.time ?? time) >= 3 {
+            let total = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID))/1e9
+            let walker = Double(consumed)/1e9
+            if let last = baseline {
+                let other = max(0,total-last.total-(walker-last.walker))/(time-last.time)
+                target = Self.adjustedShare(other:other)
+            }
+            baseline = (time,total,walker)
+        }
+        var delay = Self.delay(cpu:cpu,elapsed:elapsed,target:target)
+        while delay > 0 {
+            lock.lock(); let stop = requested; lock.unlock()
+            if stop { return }
+            pause(seconds:min(0.25,delay))
+            delay -= 0.25
+        }
+    }
+    static func delay(cpu: Double, elapsed: Double, target: Double = share) -> Double {
+        min(1.5,max(0,cpu/target-elapsed))
     }
     func pause(seconds: Double = 0.035) {
         lock.lock(); let needed = !requested; lock.unlock()
@@ -97,7 +123,9 @@ struct ScanOptions {
     var budget: TimeInterval?
     var pacing: ScanPacing?
     var includeRoot = false
+    var totalsOnly = false
     var sampleArchive: Archive?
+    var scanSamples: (() -> [Pulse]?)?
     var blockTest = ProcessInfo.processInfo.environment["DISKMOTH_TEST_BLOCKADE"]
 }
 
@@ -202,6 +230,8 @@ private final class Walker {
         var device: dev_t = 0
         var blocks: Int64 = 0
         var dirs: [Child] = []
+        var singleBytes: Int64 = 0, singleNew: Int64 = 0
+        var singleCount = 0
         var files: [FileRecord] = []
         var arrivals = StackCollector.Folder()
         var problems: [(String, Int32)] = []
@@ -246,7 +276,9 @@ private final class Walker {
         stacks = collector == nil ? nil:StackCollector(home:home)
         let started = epoch(options.now)
         if let collector, let archive = options.sampleArchive {
-            collector.graph.prepare(archive.pulses(),at:started)
+            autoreleasepool {
+                collector.graph.prepare(options.scanSamples?() ?? archive.pulses(),at:started)
+            }
         }
         day = epoch(Calendar.current.startOfDay(for: options.now))
         result = Scan(from: started, at: started, day: day, visible: 0, newBytes: 0,
@@ -343,6 +375,12 @@ private final class Walker {
                         }
                     }
                     let bytes = Int64(info.st_blocks) * 512
+                    if options.totalsOnly, info.st_nlink == 1 {
+                        listing.singleBytes += bytes
+                        if info.st_birthtimespec.tv_sec >= day { listing.singleNew += bytes }
+                        listing.singleCount += 1
+                        return
+                    }
                     if let text, bytes >= StackCollector.part, local_data(&info) != 0 {
                         let found = id ?? NameForm.hash(text)
                         if StackCollector.media(text) { listing.arrivals.media += bytes }
@@ -377,7 +415,7 @@ private final class Walker {
         if stack.isEmpty {
             result.visible = folder.bytes
             result.newBytes = folder.newBytes
-            if options.includeRoot {
+            if options.includeRoot && !options.totalsOnly {
                 directories.append(Entry(path: folder.visible, bytes: folder.bytes,
                                          newBytes: folder.newBytes, group: folder.group, kind: "dir"))
             }
@@ -386,6 +424,7 @@ private final class Walker {
         let parent = stack.count - 1
         stack[parent].bytes += folder.bytes
         stack[parent].newBytes += folder.newBytes
+        if options.totalsOnly { return }
         // With cache-wide shared blobs, a model directory may contain only snapshot links.
         let modelDirectory = folder.visible.contains("/.cache/huggingface/hub/models--")
             && (folder.visible as NSString).deletingLastPathComponent.hasSuffix("/.cache/huggingface/hub")
@@ -403,7 +442,7 @@ private final class Walker {
         }
         if stack.isEmpty { rootDevice = listing.device }
         for (failed, code) in listing.problems { problem(failed, code) }
-        let group = Category.folder(name: (path as NSString).lastPathComponent, path: visible,
+        let group = options.totalsOnly ? Category.other : Category.folder(name: (path as NSString).lastPathComponent, path: visible,
                                     parent: stack.last?.group ?? Category.other)
         var frame = Frame(path: path, visible: visible, group: group, bytes: listing.blocks,
                           pending: listing.dirs)
@@ -415,6 +454,9 @@ private final class Walker {
             }
         }
         result.directories += 1
+        result.files += listing.singleCount
+        frame.bytes += listing.singleBytes
+        frame.newBytes += listing.singleNew
         frame.arrivals = listing.arrivals
         frame.arrivals.repo = listing.repo
         frame.arrivals.files = listing.files.count
@@ -431,6 +473,7 @@ private final class Walker {
             let fresh = file.birth >= day ? file.bytes : 0
             frame.bytes += file.bytes
             frame.newBytes += fresh
+            if options.totalsOnly { continue }
             groupBytes += file.bytes
             groupNew += fresh
             guard file.bytes >= fileThreshold, let name = file.name else { continue }
@@ -451,6 +494,7 @@ private final class Walker {
                 recentFiles = Array(recentFiles.sorted { $0.bytes > $1.bytes }.prefix(500))
             }
         }
+        if options.totalsOnly { stack.append(frame); return }
         groups[group, default: Group(group: group)].bytes += groupBytes
         groups[group, default: Group(group: group)].newBytes += groupNew
         stack.append(frame)
@@ -492,10 +536,10 @@ private final class Walker {
         var consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         while true {
             // Yield between listings, outside both the lock and the stall watchdog.
-            if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(12) {
+            if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(2) {
                 let used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                pacing.pause(seconds:ScanPacing.delay(cpu:Double(used &- consumed)/1e9,
-                             elapsed:Double(DispatchTime.now().uptimeNanoseconds &- slice.uptimeNanoseconds)/1e9))
+                pacing.rest(cpu:Double(used &- consumed)/1e9,
+                             elapsed:Double(DispatchTime.now().uptimeNanoseconds &- slice.uptimeNanoseconds)/1e9,consumed:used)
                 slice = .now()
                 consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             }
@@ -594,5 +638,6 @@ private final class Walker {
 }
 
 func inventory(_ options: ScanOptions = ScanOptions()) throws -> Scan {
-    try Walker(options).run()
+    let walker = autoreleasepool { Walker(options) }
+    return try walker.run()
 }
