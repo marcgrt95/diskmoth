@@ -3764,6 +3764,7 @@ function navigate(page) {
     byId('brief').disabled=false;
     if (view !== page) message('healthView',page==='health');
   }
+  if (view !== page && (view === "system" || page === "system")) message("systemView",page==="system");
   view = page;
   limit = 60;
   byId('title').textContent = pages[view];

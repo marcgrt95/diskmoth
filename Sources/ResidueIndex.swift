@@ -338,15 +338,19 @@ final class ResidueCollector {
     }
 
     func finish(at: Int) -> ResidueIndex {
-        let sorted = parts.values.sorted {
+        // Finish consumes the collection. Free its hash table before sorting
+        // and decorating the retained inventory.
+        var sorted = Array(parts.values)
+        parts.removeAll(keepingCapacity:false)
+        sorted.sort {
             if $0.bytes != $1.bytes { return $0.bytes > $1.bytes }
             if $0.key.path != $1.key.path { return $0.key.path < $1.key.path }
             return $0.key.kind < $1.key.kind
         }
         for item in sorted.dropFirst(limit) { omittedBytes += item.bytes; omittedFiles += item.files }
-        var kept = Array(sorted.prefix(limit))
-        graph.decorate(&kept,at:at)
-        return ResidueIndex(supplements:ResidueIndex.supplementVersion,id:UUID().uuidString,at:at,parts:kept,omittedBytes:omittedBytes,
+        if sorted.count > limit { sorted = Array(sorted.prefix(limit)) }
+        graph.decorate(&sorted,at:at)
+        return ResidueIndex(supplements:ResidueIndex.supplementVersion,id:UUID().uuidString,at:at,parts:sorted,omittedBytes:omittedBytes,
                             omittedFiles:omittedFiles,skippedLinks:skippedLinks,sharedNames:sharedNames,limited:graph.truncated,samplesIncluded:true)
     }
 }

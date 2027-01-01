@@ -184,6 +184,11 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
     }
 
     private var pageRequested = false
+    private var systemPage = false
+    private func syncSystem() {
+        monitor?.showSystem(systemPage && canShowPreview && (testing || window.occlusionState.contains(.visible)))
+    }
+    func windowDidChangeOcclusionState(_ notification: Notification) { syncSystem() }
     private var openLoad = false
     private func loadPage() {
         guard !pageRequested, let page = Bundle.main.url(forResource:"index",withExtension:"html") else { return }
@@ -196,6 +201,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         monitor?.setWatching(true)
+        syncSystem()
         monitor?.setHealthVisible(loadExpanded)
         sendState()
         sendLoad()
@@ -247,6 +253,7 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
     private func resumeDetails() {
         guard canShowPreview else { return }
         monitor?.setWatching(true)
+        syncSystem()
         monitor?.setHealthVisible(loadExpanded)
         sendLoad()
     }
@@ -270,6 +277,8 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
         if openLoad && window.isVisible && board.pendingDialogs.isEmpty {
             web.evaluateJavaScript("window.storageHealth()")
         }
+        systemPage = false
+        syncSystem()
         openLoad = false
         loadExpanded = false
         monitor?.setHealthVisible(false)
@@ -605,6 +614,10 @@ final class StorageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNav
               let action = body["action"] as? String else { return }
         let value = body["value"]
         switch action {
+        case "systemView":
+            guard let enabled = value as? Bool else { return }
+            systemPage = enabled
+            syncSystem()
         case "healthView":
             guard let enabled = value as? Bool else { return }
             loadExpanded = enabled

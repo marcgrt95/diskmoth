@@ -146,11 +146,12 @@ struct HookCoverage {
         try periods(db,client:client,since:since,through:through,update:nil).history
     }
 
-    static func periods(_ db: AgentStore,client: String,since: Int,through: Int,update: Int?) throws
+    static func periods(_ db: AgentStore,client: String,since: Int,through: Int,update: Int?,cache: PanelCoverage? = nil) throws
             -> (history:HookCoverage,current:HookCoverage) {
         var args = [client,String(since),String(through)]
         if let update { args.append(String(update)) }
-        let rows = try db.rows(update == nil ? query:comparison,args)
+        let sql = update == nil ? query:comparison
+        let rows = try cache?.read(db,client:client,since:since,through:through,update:update,sql:sql) ?? db.rows(sql,args)
         func counts(_ row: [String]) -> Self {
             let receipts = row[5] == row[6] && row[13] == "0" ?
                 Receipts(version:row[5],counts:row[9...12].map { Int($0) ?? 0 },retries:Int(row[7]) ?? 0,last:Int(row[8]) ?? 0):nil

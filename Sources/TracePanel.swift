@@ -32,7 +32,7 @@ struct TracePanel: Codable {
         return digest(values)
     }
 
-    static func read(_ db: AgentStore, now: Int, previous: TracePanel?) throws -> TracePanel {
+    static func read(_ db: AgentStore, now: Int, previous: TracePanel?, demand: PanelDemand? = nil) throws -> TracePanel {
         let runs = try db.rows("""
           SELECT r.id,s.project,s.client,r.startedAt,r.endedAt,
                  s.revision+coalesce((SELECT sum(t.revision) FROM run_steps t WHERE t.runID=r.id),0)
@@ -43,14 +43,18 @@ struct TracePanel: Codable {
         let incidents = try db.rows("""
           SELECT id,fromAt,toAt,revision,freeStart-freeEnd FROM loss_episodes ORDER BY fromAt DESC LIMIT 50
           """).map { Choice(id:$0[0],title:format(Int64($0[4]) ?? 0),subtitle:"",from:Int($0[1]) ?? 0,to:Int($0[2]),revision:Int($0[3]) ?? 0) }
-        let last = try db.scalar("SELECT max(rowid) FROM hook_events") ?? "0"
-        let changes = [last,String(now/60),runs.prefix(8).map { String($0.revision) }.joined(separator:",")]
-        let before = healthStamp(db,changes)
-        let health: String
-        if let before, let previous, previous.healthRevision == before { health = previous.health }
-        else { health = try String(decoding:jsonBytes(db.health(days:7,now:now)),as:UTF8.self) }
-        let stable = before == healthStamp(db,changes) ? before:nil
-        var panel = TracePanel(runs:runs,incidents:incidents,health:health,healthRevision:stable ?? "")
+        let health: String, revision: String
+        if let demand {
+            health = try demand.report(db,now:now)
+            revision = ""
+        } else {
+            let key = [String(now),try db.scalar("SELECT max(rowid) FROM hook_events") ?? "0"]
+            let stamp = healthStamp(db,key)
+            if let stamp,let previous,previous.healthRevision == stamp { health = previous.health }
+            else { health = try String(decoding:jsonBytes(db.health(days:7,now:now)),as:UTF8.self) }
+            revision = stamp == healthStamp(db,key) ? (stamp ?? ""):""
+        }
+        var panel = TracePanel(runs:runs,incidents:incidents,health:health,healthRevision:revision)
         if let old = previous, let id = old.selected,
            let entry = (runs+incidents).first(where:{ $0.id == id }) {
             panel.selected = id
@@ -66,7 +70,7 @@ struct TracePanel: Codable {
 
     mutating func select(_ id: String, revision expected: Int, service: StorageService) throws {
         let db = try AgentStore(service.archive.folder)
-        let current = try Self.read(db,now:service.clock(),previous:nil)
+        let current = try Self.read(db,now:service.clock(),previous:nil,demand:PanelDemand())
         guard let entry = (current.incidents+current.runs).first(where:{ $0.id == id }), entry.revision == expected
         else { throw AgentError.conflict }
         let data: JSONObject
@@ -79,5 +83,30 @@ struct TracePanel: Codable {
         revision = expected
         detail = try String(decoding:jsonBytes(data),as:UTF8.self)
         error = nil
+    }
+}
+
+/// Only the System page consumes the weekly display. Never reuse this value
+/// for protection, CLI or MCP decisions. Coalesce UI ticks for at most 15 s.
+final class PanelDemand {
+    private var cache: PanelCoverage?
+    private var last: (at:Int,text:String)?
+    private(set) var refreshes = 0
+    var evaluated: Int { cache?.evaluated ?? 0 }
+
+    @discardableResult func show(_ visible: Bool) -> Bool {
+        guard visible != (cache != nil) else { return false }
+        cache = visible ? PanelCoverage():nil
+        last = nil
+        return true
+    }
+
+    func report(_ db: AgentStore,now: Int) throws -> String {
+        guard let cache else { return "" }
+        if let last, now >= last.at, now-last.at < 15 { return last.text }
+        let text = try String(decoding:jsonBytes(db.health(days:7,now:now,cache:cache)),as:UTF8.self)
+        last = (now,text)
+        refreshes += 1
+        return text
     }
 }
