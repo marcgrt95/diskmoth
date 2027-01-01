@@ -5,6 +5,26 @@ struct HealthTests {
     static func main() throws {
         guard let folder = Archive.testLocation, folder.path.hasPrefix("/private/tmp/"),
               Archive.permitsTestConfirmation(paths:[scanRoot + "/fixture"]) else { fatalError() }
+        var quiet = Watcher.QuietRoots()
+        let root58 = "/fixture/build"
+        func choose(_ at: Int,_ last: Int,_ available: Bool = true) -> [String] {
+            quiet.select([[root58,String(last)]],at:at,available:available)
+        }
+        precondition(choose(100,0) == [root58])
+        quiet.change("/fixture/build2/file",lost:false)
+        precondition(choose(105,100).isEmpty)
+        precondition(choose(110,100) == [root58])
+        quiet.change("/fixture/Build/sub/file",lost:false)
+        precondition(choose(115,110) == [root58])
+        quiet.change("/fixture",lost:false)
+        precondition(choose(120,115) == [root58])
+        quiet.change("/unrelated",lost:true)
+        precondition(choose(125,120) == [root58])
+        precondition(choose(130,125,false) == [root58])
+        precondition(choose(135,130) == [root58] && choose(140,0) == [root58])
+        precondition(choose(110,140) == [root58])
+        precondition(ScanPacing.adjustedShare(other:0) == ScanPacing.share)
+        precondition(ScanPacing.adjustedShare(other:1) < ScanPacing.share && ScanPacing.adjustedShare(other:1) > 0)
         let schedule54 = RootSchedule()
         let missed54 = RunMeasurement.Value(state:"partial",bytes:nil,identity:nil)
         schedule54.record(["a":missed54],at:100)

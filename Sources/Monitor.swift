@@ -293,9 +293,9 @@ final class Monitor {
     private let reliefGate = DispatchSemaphore(value:1)
     private func releaseIdlePages() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard !watching, !executing, now-lastRelief >= 15 else { return }
+        guard !watching, !executing, now-lastRelief >= 9 else { return }
         var usage = rusage_info_v2()
-        guard read_process_usage(getpid(),&usage) == 0, usage.ri_phys_footprint > 120_000_000,
+        guard read_process_usage(getpid(),&usage) == 0, usage.ri_phys_footprint > 115_000_000,
               reliefGate.wait(timeout:.now()) == .success else { return }
         lastRelief = now
         DispatchQueue.global(qos:.utility).async { [reliefGate] in
@@ -1700,7 +1700,7 @@ final class Monitor {
             guard let reading = capacity(at:scanRoot) else { return }
             if let db = try? AgentStore(archive.folder,write:true) {
                 try? db.sampleActive(free:reading.free,at:epoch())
-                try? db.sampleWindows(at:epoch(),schedule:self.rootSchedule)
+                try? db.sampleWindows(at:epoch(),schedule:self.rootSchedule,watcher:self.watcher)
             }
         }
     }

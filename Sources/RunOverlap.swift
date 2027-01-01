@@ -100,7 +100,7 @@ extension AgentStore {
         }
     }
 
-    func sampleWindows(at: Int, service: StorageService? = nil, schedule: RootSchedule? = nil) throws {
+    func sampleWindows(at: Int, service: StorageService? = nil, schedule: RootSchedule? = nil, watcher: Watcher? = nil) throws {
         let work = try rows("""
           SELECT t.path,min(coalesce(w.updatedAt,0)) AS last FROM run_roots t JOIN runs r ON r.id=t.runID
           LEFT JOIN run_windows w ON w.runID=t.runID AND w.rootID=t.rootID AND w.toSeq IS NULL
@@ -108,7 +108,8 @@ extension AgentStore {
           WHERE r.endedAt IS NULL AND s.state='active' AND s.heartbeatAt>? AND s.heartbeatAt<=?
           GROUP BY t.path ORDER BY last,t.path LIMIT 512
           """,[String(at-300),String(at)])
-        let paths = Array(work.lazy.map { $0[0] }.filter { schedule?.due($0,at:at) ?? true }.prefix(8))
+        let due = work.filter { schedule?.due($0[0],at:at) ?? true }
+        let paths = watcher?.periodicRoots(due,at:at) ?? due.prefix(8).map { $0[0] }
         guard !paths.isEmpty else { return }
         let values = (Archive.testLocation == nil ? nil:service?.testMeasurement?(paths)) ??
             RunMeasurement.measure(paths,budget:1.5)

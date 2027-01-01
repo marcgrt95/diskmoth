@@ -16,6 +16,40 @@ final class Watcher {
     private var folders: [String: HotFolder] = [:]
     private var ignored: [String]
     private(set) var running = false
+    // Only periodic observations may coalesce. A hint is never a byte value.
+    // Arm before reading so changes during enumeration also invalidate it.
+    struct QuietRoots {
+        private var sampled = [String:Int]()
+        mutating func select(_ work: [[String]], at: Int, available: Bool) -> [String] {
+            sampled = sampled.filter { at >= $0.value && at-$0.value < 9 }
+            if !available { sampled.removeAll() }
+            var selected = [String]()
+            for row in work {
+                let root = row[0]
+                if let previous = sampled[root], previous == Int(row[1]) { continue }
+                if available { sampled[root] = at }
+                selected.append(root)
+                if selected.count == 8 { break }
+            }
+            return selected
+        }
+        mutating func change(_ path: String, lost: Bool) {
+            guard !sampled.isEmpty else { return }
+            if lost { sampled.removeAll(); return }
+            let changed = path.lowercased()
+            sampled = sampled.filter { item in
+                let root = item.key.lowercased()
+                return !isUnder(changed,root) && !isUnder(root,changed)
+            }
+        }
+    }
+    private var hints = QuietRoots()
+    private var observing = false
+    func periodicRoots(_ work: [[String]], at: Int) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return hints.select(work,at:at,available:observing && gaps.isEmpty)
+    }
     private var coarse = 0
     private var gaps = [String:Int]()
     func affected(_ path: String) -> Bool {
@@ -59,6 +93,7 @@ final class Watcher {
         else { return }
         FSEventStreamSetDispatchQueue(created, queue)
         running = FSEventStreamStart(created)
+        lock.lock(); observing = running; lock.unlock()
         stream = created
     }
 
@@ -68,6 +103,7 @@ final class Watcher {
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
         self.stream = nil
+        lock.lock(); observing = false; hints = QuietRoots(); lock.unlock()
         running = false
     }
 
@@ -79,6 +115,7 @@ final class Watcher {
             let lost = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped)
             var path = readablePath(raw)
             while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+            hints.change(path,lost:index >= flags.count || flags[index] & lost != 0)
             if ignored.contains(where: { isUnder(path, $0) }) || path.contains("/Library/Logs") { continue }
             if index >= flags.count || flags[index] & lost != 0 {
                 coarse += 1

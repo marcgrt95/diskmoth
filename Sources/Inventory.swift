@@ -72,10 +72,36 @@ final class ScanPacing {
     private var requested = false
     func expedite() { lock.lock(); requested = true; lock.unlock() }
     // Charge actual thread CPU, not time spent waiting on the filesystem.
-    // The automatic walker gets 0.18% of total CPU (bounded on small Macs).
+    // Every few seconds give other work in this process priority. Maintain
+    // progress even while busy, and do not charge CPU from other programs.
     static let share = min(0.08,max(0.01,Double(ProcessInfo.processInfo.activeProcessorCount)*0.0018))
-    static func delay(cpu: Double, elapsed: Double) -> Double {
-        min(0.25,max(0,cpu/share-elapsed))
+    static func adjustedShare(other: Double) -> Double {
+        let cores = Double(ProcessInfo.processInfo.activeProcessorCount)
+        return min(share,max(min(0.012,cores*0.00035),cores*0.0039-other))
+    }
+    private var baseline: (time:Double,total:Double,walker:Double)?
+    private var target = ScanPacing.share
+    func rest(cpu: Double, elapsed: Double, consumed: UInt64) {
+        let time = ProcessInfo.processInfo.systemUptime
+        if baseline == nil || time-(baseline?.time ?? time) >= 3 {
+            let total = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID))/1e9
+            let walker = Double(consumed)/1e9
+            if let last = baseline {
+                let other = max(0,total-last.total-(walker-last.walker))/(time-last.time)
+                target = Self.adjustedShare(other:other)
+            }
+            baseline = (time,total,walker)
+        }
+        var delay = Self.delay(cpu:cpu,elapsed:elapsed,target:target)
+        while delay > 0 {
+            lock.lock(); let stop = requested; lock.unlock()
+            if stop { return }
+            pause(seconds:min(0.25,delay))
+            delay -= 0.25
+        }
+    }
+    static func delay(cpu: Double, elapsed: Double, target: Double = share) -> Double {
+        min(1.5,max(0,cpu/target-elapsed))
     }
     func pause(seconds: Double = 0.035) {
         lock.lock(); let needed = !requested; lock.unlock()
@@ -510,10 +536,10 @@ private final class Walker {
         var consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         while true {
             // Yield between listings, outside both the lock and the stall watchdog.
-            if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(4) {
+            if let pacing = options.pacing, DispatchTime.now() >= slice + .milliseconds(2) {
                 let used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-                pacing.pause(seconds:ScanPacing.delay(cpu:Double(used &- consumed)/1e9,
-                             elapsed:Double(DispatchTime.now().uptimeNanoseconds &- slice.uptimeNanoseconds)/1e9))
+                pacing.rest(cpu:Double(used &- consumed)/1e9,
+                             elapsed:Double(DispatchTime.now().uptimeNanoseconds &- slice.uptimeNanoseconds)/1e9,consumed:used)
                 slice = .now()
                 consumed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             }
