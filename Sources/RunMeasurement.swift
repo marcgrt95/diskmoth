@@ -61,6 +61,7 @@ enum RunMeasurement {
         guard info.st_mode & S_IFMT == S_IFDIR, let initial = DirectoryStamp.read(path) else { return Value(state:"partial") }
         var options = ScanOptions(root:path)
         options.includeRoot = true
+        options.totalsOnly = true
         options.budget = budget
         options.stall = min(8,budget)
         guard let scan = try? inventory(options), !scan.incomplete, scan.vanished == 0 else { return Value(state:"partial") }

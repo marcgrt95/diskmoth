@@ -48,11 +48,11 @@ struct ResidueIndex: Codable {
         var linked = false
         var unknownTime = false
         var signature: UInt64?
-        var trace: ProjectTrace?
+        @SparseEvidence var trace: ProjectTrace? = nil
         var exportSize: Int64?
-        var sessionStorage: SessionStorage?
+        @SparseEvidence var sessionStorage: SessionStorage? = nil
         var videos: Videos?
-        var pendingGit: GitInspection.Pending?
+        @SparseEvidence var pendingGit: GitInspection.Pending? = nil
     }
 
     let id: String
@@ -352,5 +352,40 @@ final class ResidueCollector {
         graph.decorate(&sorted,at:at)
         return ResidueIndex(supplements:ResidueIndex.supplementVersion,id:UUID().uuidString,at:at,parts:sorted,omittedBytes:omittedBytes,
                             omittedFiles:omittedFiles,skippedLinks:skippedLinks,sharedNames:sharedNames,limited:graph.truncated,samplesIncluded:true)
+    }
+}
+/// Large evidence records are sparse. Indirection keeps nil slots to one
+/// pointer, including during dictionary growth. Immutable boxes preserve
+/// value semantics when a later inspection updates its own copy.
+@propertyWrapper
+struct SparseEvidence<Value: Codable>: Codable {
+    private final class Box {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+    private var box: Box?
+    var wrappedValue: Value? {
+        get { box?.value }
+        set { box = newValue.map(Box.init) }
+    }
+    init(wrappedValue: Value?) { box = wrappedValue.map(Box.init) }
+    init(from decoder: Decoder) throws {
+        self.init(wrappedValue:try decoder.singleValueContainer().decode(Value?.self))
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
+// Keep the existing flat archive contract, including absent optional keys.
+extension KeyedDecodingContainer {
+    func decode<T>(_ type: SparseEvidence<T>.Type,forKey key: Key) throws -> SparseEvidence<T> {
+        SparseEvidence(wrappedValue:try decodeIfPresent(T.self,forKey:key))
+    }
+}
+extension KeyedEncodingContainer {
+    mutating func encode<T>(_ value: SparseEvidence<T>,forKey key: Key) throws {
+        try encodeIfPresent(value.wrappedValue,forKey:key)
     }
 }

@@ -622,7 +622,7 @@ final class StackDesk {
     /// Also used by a scan from the terminal, so its first answer is complete.
     static func judge(_ stack: Stack,archive: Archive,cancelled: @escaping () -> Bool = { false }) throws -> [Int:StackCheck] {
         guard stack.sign == .pile || stack.sign == .product else {
-            let snapshot = StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+            let snapshot = autoreleasepool { StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? []) }
             let locks = snapshot.value(stack)
             return Dictionary(uniqueKeysWithValues:StackRules.choices.map { keep in
                 var check = StackCheck(StackPackage(stack:stack,units:[],gain:0,possible:0,held:["managed":.init(count:stack.count,bytes:stack.bytes)],kept:[],
@@ -633,9 +633,10 @@ final class StackDesk {
             })
         }
         // Read before the long look. A lock that ends meanwhile has to count as a change afterwards.
-        let snapshot = StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? [])
+        let snapshot = autoreleasepool { StackEvidence.LockSnapshot(Protection.read(from:archive.folder,now:epoch()).locks ?? []) }
         let locks = snapshot.value(stack)
-        let db = try AgentStore(archive.folder), judge = StackJudge(StorageService(archive:archive).view(),db:db,cancelled:cancelled)
+        let db = try AgentStore(archive.folder)
+        let judge = autoreleasepool { StackJudge(StorageService(archive:archive).view(),db:db,cancelled:cancelled) }
         var start = timespec()
         guard clock_gettime(CLOCK_REALTIME,&start) == 0 else { throw AgentError.store }
         let list = try judge.packages(for:stack,keeps:StackRules.choices)

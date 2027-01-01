@@ -127,6 +127,8 @@ final class CapacityRecorder {
     }
 
     func setFast(_ enabled: Bool) { clock.async { self.fast = enabled } }
+    func scanSamples() -> [Pulse]? { snapshot()?.pulses }
+
     private func snapshot() -> Snapshot? { clock.sync { stopped ? nil : state } }
 
     /// Called by the owner before it releases the measurement lock. A late process

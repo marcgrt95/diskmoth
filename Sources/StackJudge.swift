@@ -80,13 +80,14 @@ final class StackJudge {
     /// One reading serves every choice of how many builds stay, so the numbers fit together.
     func packages(for stack: Stack,keeps: [Int],waiting: Bool = false) throws -> [Int:StackPackage] {
         _ = sp_quiet_reads()
-        let live = members(stack), at = epoch()
+        let live = autoreleasepool { members(stack) }, at = epoch()
         if pairs == nil { pairs = [:] }
-        var gate = try StackGate(v,db:db)
-        let builds = stack.sign == .pile || stack.sign == .product ? found(live):[]
+        var gate = try autoreleasepool { try StackGate(v,db:db) }
+        let builds = stack.sign == .pile || stack.sign == .product ? autoreleasepool { found(live) }:[]
         let leftovers = stack.sign == .pile && Self.temporary(stack.place) ? live:[]
-        gate.observe(builds.map(\.path)+leftovers.map(\.path))
-        let links = Self.pointers(stack.sign == .product ? "":stack.place,live), notes = Self.noted(builds.map(\.path))
+        autoreleasepool { gate.observe(builds.map(\.path)+leftovers.map(\.path)) }
+        let links = autoreleasepool { Self.pointers(stack.sign == .product ? "":stack.place,live) }
+        let notes = autoreleasepool { Self.noted(builds.map(\.path)) }
         var result = [Int:StackPackage]()
         for keep in Set(keeps) where keep >= 1 && !cancelled() {
             var units = [StackUnit](), held = [String:StackPackage.Held](), unique = [String]()
@@ -121,7 +122,7 @@ final class StackJudge {
             for (group,list) in Dictionary(grouping:builds,by:\.group).sorted(by:{ $0.key < $1.key }) {
                 let keepers = stay[group] ?? [], names = Set(keepers.map(\.path))
                 for build in list where !names.contains(build.path) && !cancelled() {
-                    offer(build.path,build.product,build.born) { _ in self.proof(build,keepers,&unique) }
+                    autoreleasepool { offer(build.path,build.product,build.born) { _ in self.proof(build,keepers,&unique) } }
                 }
             }
             for m in going where !cancelled() {
@@ -159,7 +160,7 @@ final class StackJudge {
     /// Only the app calls this, for members the person picked. Every lock still applies.
     func chosen(_ stack: Stack,paths: [String],keep: Int) throws -> StackPackage {
         _ = sp_quiet_reads()
-        let live = members(stack), at = epoch()
+        let live = autoreleasepool { members(stack) }, at = epoch()
         guard !paths.isEmpty, paths.count <= 500, Set(paths).count == paths.count, stack.sign == .pile || stack.sign == .product,
               Set(paths).isSubset(of:Set(live.map(\.path))) else {
             throw AgentError("changed",dm("Die Auswahl passt nicht mehr zum Stapel. Wähle die Pakete noch einmal aus."),4)
@@ -167,7 +168,7 @@ final class StackJudge {
         guard !Self.record(stack.place) else {
             throw AgentError("client_history",dm("Hier liegt der Verlauf deiner Aufgaben. Verwalte ihn im jeweiligen Programm."),4)
         }
-        var gate = try StackGate(v,db:db)
+        var gate = try autoreleasepool { try StackGate(v,db:db) }
         gate.observe(paths)
         let newest = Set(live.sorted { ($0.changed,$0.path) > ($1.changed,$1.path) }.prefix(max(1,keep)).map(\.path))
         let links = Self.pointers(stack.sign == .product ? "":stack.place,live)

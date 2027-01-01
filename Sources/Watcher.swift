@@ -10,7 +10,7 @@ struct HotFolder {
 /// Collects folder-level file system events. The monitor asks it which folders changed
 /// when free space jumps, and re-measures only those.
 final class Watcher {
-    private let queue = DispatchQueue(label: "io.github.marcgrt95.diskmoth.ereignisse", qos: .utility)
+    private let queue = DispatchQueue(label: "io.github.marcgrt95.diskmoth.ereignisse", qos: .utility, autoreleaseFrequency: .workItem)
     private let lock = NSLock()
     private var stream: FSEventStreamRef?
     private var folders: [String: HotFolder] = [:]
